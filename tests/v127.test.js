@@ -66,7 +66,7 @@ test('對應帳戶與起對帳日上下對齊，日期用 App 的日期選擇器
   b.run('acctFuture=()=>new Map()'); const h = b.run("bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[0],new Map())");
   assert.match(h, /<label class="bank-f"><span>對應帳戶<\/span><select[\s\S]*<label class="bank-f"><span>起對帳日<\/span><input type="date" readonly data-dp="1" data-bank-from="y" value="2026-10-28"/);
 });
-test('銀行頁重繪：內容沒變不重寫、同分頁保留捲動位置、換分頁回到頂部、記帳／連結返回回到原位置', () => {
+test('銀行頁重繪：內容沒變不重寫、同分頁與換分頁保留捲動位置、重新開啟回到頂部、記帳／連結返回回到原位置', () => {
   const b = bundle(base([{ id: 'y', name: '玉山', type: 'bank', balance: 0, bankLink: 'esun:dep:5434', bankFrom: '2026-01-01' }]));
   // innerHTML writes rebuild the scroll container, like the browser does (scrollTop back to 0)
   b.run(`acctFuture=()=>new Map();window.MozeSync={isLoggedIn:()=>true};var __w=0,__list=null;
@@ -75,7 +75,13 @@ test('銀行頁重繪：內容沒變不重寫、同分頁保留捲動位置、�
   b.run('renderBank()'); assert.equal(b.J('__w'), 1);
   b.run('__list.scrollTop=420;renderBank()'); assert.equal(b.J('__w'), 1, '內容沒變不重寫'); assert.equal(b.J('__list.scrollTop'), 420);
   b.run("acct('y').bankSkip=['esun:a'];renderBank()"); assert.equal(b.J('__w'), 2, '內容變了才重寫'); assert.equal(b.J('__list.scrollTop'), 420, '同分頁保留捲動位置');
-  b.run("window.__bank.tab='all';renderBank()"); assert.equal(b.J('__list.scrollTop'), 0, '換分頁從頂部開始');
+  b.run("window.__bank.tab='all';renderBank()"); assert.equal(b.J('__w'), 3, '換分頁會重寫'); assert.equal(b.J('__list.scrollTop'), 420, '換分頁保留捲動位置');
+  b.run("window.__bank.tab='todo';renderBank()"); assert.equal(b.J('__list.scrollTop'), 420, '換回原分頁仍保留捲動位置');
+  // 重新開啟（openBank 會清掉 __bankView）從頂部開始
+  b.run('__el.__bankView=null;renderBank()'); assert.equal(b.J('__list.scrollTop'), 0, '重新開啟從頂部開始');
+  b.run("window.__bank.tab='all';renderBank()");
+  const bf = fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8');
+  assert.match(bf, /bg\.__bankView = null;/); assert.match(bf, /return \['list', /); assert.match(bf, /'link:' \+ s\.link/);
   // 記帳返回：隱藏期間瀏覽器會把 scrollTop 歸零，返回時回到記下的位置
   b.run('__list.scrollTop=300;window.__bank.scroll=bankListTop();__el.hidden=true;__list.scrollTop=0;__el.hidden=false;renderBank()');
   assert.equal(b.J('__list.scrollTop'), 300); assert.equal(b.J('window.__bank.scroll ?? null'), null);

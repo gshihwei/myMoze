@@ -350,7 +350,7 @@ function bankViewHTML(s) {
   const tabs = `<div class="entry-tabs">${[['todo', `待處理 ${todo.length || ''}`], ['done', `已對應 ${done.length || ''}`], ['skip', `已略過 ${skip.length || ''}`], ['all', `全部明細 ${all.length || ''}`]].map(([k, l]) => `<button type="button" data-bank-tab="${k}" class="${k === s.tab ? 'active' : ''}">${l}</button>`).join('')}</div>`;
   const ready = s.tab === 'todo' ? todo.filter(i => bankClassify(i, ix).ready) : [];
   const hint = s.tab === 'todo' ? `<p class="hint">同一個帳戶、金額相同、前後 3 天內只有一筆的記錄，會自動對應。${unmapped ? `還有 ${unmapped} 筆明細的帳戶沒有對應，請先在上面選擇帳小簿帳戶。` : ''}</p>${ready.length ? `<div class="bank-auto-bar"><span>已辨識 <b>${ready.length}</b> 筆可一鍵入帳</span><button type="button" class="primary bank-auto-btn" data-bank-apply-all>全部一鍵入帳</button></div>` : ''}` : '';
-  return ['tab:' + s.tab, `<div class="recon-sheet">${head}<div class="recon-list notice-list">${heads}${tabs}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
+  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${heads}${tabs}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
 }
 function bankListTop() { return document.querySelector?.('#bankBg .recon-list')?.scrollTop || 0; }
 // Banks folded on this device (the list of sources), kept in localStorage only.
