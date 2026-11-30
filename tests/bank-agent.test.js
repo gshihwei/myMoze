@@ -345,13 +345,180 @@ test('聯邦錯誤處理：設定不完整、帳密被拒（代碼與 HTTP 4xx�
 
 test('聯邦接上命令列、說明與 App：ubot 說明、登入被拒會暫停、App 提示支援聯邦', () => {
   const out = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs')], { env: { ...process.env, ZXB_BANK_DIR: tmp }, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot/); assert.match(out, /聯邦（ubot）/); assert.match(out, /sync \[esun\|ctbc\|ubot\]/);
+  assert.match(out, /add esun \| ctbc \| ubot/); assert.match(out, /聯邦（ubot）/); assert.match(out, /sync \[esun\|ctbc\|ubot/);
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
   assert.match(cli, /ubot: \{ name: '聯邦銀行', fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
-  assert.match(cli, /'UBOT_LOGIN_FAILED'/); assert.match(cli, /createUbot\(\{ onRaw \}\)/); assert.match(cli, /esun、ctbc 或 ubot/);
+  assert.match(cli, /'UBOT_LOGIN_FAILED'/); assert.match(cli, /createUbot\(\{ onRaw \}\)/); assert.match(cli, /esun、ctbc、ubot 或 taishin/);
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /聯邦銀行/);
-  assert.match(fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行/);
+  assert.match(fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行/);
   const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'ubot.mjs'), 'utf8');
   assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '只用 Node 內建模組'); assert.match(src, /all-set-tw/);
   const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseUbot(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+});
+
+// ---- 台新銀行 (taishin): semi-automatic, the user types the picture code in a visible Edge window ----
+const tsPeriod = day(15).slice(0, 7).replace('-', '/');
+const taishinFixture = () => ({
+  deposits: {
+    twdAccounts: { RESULT: 'NORMAL', OUTPUTDATA: { SavingAccount: [{ accountNo: '2001-01-0012345-6', accountTypeName: '活期儲蓄存款', balance: '9,000' }] } },
+    fxAccounts: { error: null, data: { FCS_ACCOUNT: { A: { ACCOUNT_NO: '20020100654321', ACCOUNT_NAME: '旅遊金', FCS_ACCOUNT_DETAIL: [{ CURRENCY_CODE: 'USD', BALANCE: '100.5' }, { CURRENCY_CODE: ' ', BALANCE: '0' }] } } } },
+    twdOptions: { RESULT: 'NORMAL', OUTPUTDATA: [{ value: '20010100123456' }] },
+    twd: [{ accountNo: '2001-01-0012345-6', balance: { RESULT: 'NORMAL', OUTPUTDATA: { balance: '10,000', availbalance: '9,500' } }, transactions: [{ RESULT: 'NORMAL', OUTPUTDATA: { inNo: 1, outNo: 3, userList: [
+      { sysdate: `${ymd(day(3))} 10:05:00`, dateNew: ymd(day(3)), txnamt: '1,000', txnamtIn: '-', txnamtOut: '1,000', newbal: '10,000', memo: '跨行轉帳', message: '轉給 0081234567890123', procSeq: 12 },
+      { sysdate: ymd(day(2), ''), dateNew: ymd(day(2)), txnamt: '30000', txnamtIn: '30,000', txnamtOut: '-', newbal: '11,000', memo: '薪資', message: '' },
+      { sysdate: ymd(day(200)), dateNew: ymd(day(200)), txnamt: '5', txnamtIn: '-', txnamtOut: '5', newbal: '1', memo: '太舊' },
+      { sysdate: ymd(day(1)), dateNew: ymd(day(1)), txnamt: '0', txnamtIn: '-', txnamtOut: '0', newbal: '1', memo: '零元' },
+    ] } }] }],
+    fxOptions: { error: null, data: { ACCOUNT_OPTION: [{ value: '20020100654321' }], EMAIL: '', NEXT_NEXT_WORK_DAY: '' } },
+    fx: [{ accountNo: '20020100654321', currencyCode: 'USD', balance: { error: null, data: [{ ACCT_NO: '20020100654321', CURRENCY_CODE: 'USD', BALANCE: '120.25' }] }, transactions: { error: null, data: { TRANS_DETAILS: [
+      { TRANSACTION_DATE_TIME_DSC: `${ymd(day(4))} 09:30:00`, TX_DATE: ymd(day(4)), CCY_CODE: 'USD', DRWAMT: '-', DEPAMT: '20', ACCT_BAL: '120.25', REMARKS: '換匯' },
+      { TRANSACTION_DATE_TIME_DSC: ymd(day(4)), TX_DATE: ymd(day(4)), CCY_CODE: 'USD', DRWAMT: '-', DEPAMT: '-', ACCT_BAL: '120.25', REMARKS: '利息' },
+    ] } } }],
+  },
+  creditCard: {
+    hasCreditCard: true,
+    summary: { error: null, value: { '001': { 'OUT-STMT-BALANCE': '5,000', 'OUT-AVAIL-CREDIT': '90,000', 'OUT-CRLIMIT-PERM': '100,000', 'OUT-DTE-LST-STMT': '20261105' } } },
+    overview: { error: null, value: { carInfoList: { '001': { BillYear: tsPeriod.slice(0, 4), BillMon: tsPeriod.slice(5), StmtBalance: '5,000', LstPymtAmt: '2,000' } } } },
+    bills: [{ error: null, value: { showAccoutnYM: tsPeriod, showCbalance: '5,000', showMinPay: '500', showDueDate: ymd(day(-10)), showStmtDate: ymd(day(15)), newAcctDetailList: [{ order: '台新玫瑰卡 ****1111', detail: [
+      { showOutTXNDate: ymd(day(20)), showOutPostDate: ymd(day(19)), showOutAmt: '1,200', showOutDesc: '全聯', showOutCurrency: 'TWD' },
+      { showOutTXNDate: ymd(day(18)), showOutPostDate: ymd(day(18)), showOutAmt: '-3,000', showOutDesc: '繳款－謝謝' },
+    ] }] } }],
+    unbilled: { error: null, value: { showRB0712_SUBTOTAL: '350', unpostedTx: { '001TWD': { data: [{ cardname: '台新玫瑰卡 ****1111', txlist: [[ymd(day(5)), ymd(day(4)), '餐廳', '400', '', 'TW', '', 'TWD'], [ymd(day(6)), ymd(day(5)), '退貨', '-50', '', 'TW', '', 'TWD']] }] } } } },
+    realtime: { error: null, value: { fmtRealTxListMap: [
+      { cardname: '台新玫瑰卡 ****1111', txlist: [[ymd(day(5)), '12:30:00', '餐廳ABC', '400', 'TW', '成功', '餐廳ABC'], [ymd(day(1)), '08:00', '咖啡', '99', 'TW', '成功', '咖啡店'], [ymd(day(1)), '09:00', '失敗', '500', 'TW', '未成功', '失敗']] },
+      { cardname: '台新GoGo卡 ****2222', txlist: [[ymd(day(2)), '20:00:00', 'Uber', '150', 'TW', '成功', 'Uber']] },
+    ] } },
+  },
+});
+
+test('台新資料解析：臺外幣存款與餘額、明細正負號、信用卡帳單與負債、即時授權由已出帳／未出帳取代（同一個 id）', async () => {
+  const { parseTaishin } = await lib('taishin.mjs'), { buildFeed } = await lib('feed.mjs'), r = parseTaishin(taishinFixture());
+  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance, a.name]), [
+    ['taishin:dep:3456', 'bank', 'TWD', 10000, '台新活期儲蓄存款 末四碼 3456'], ['taishin:dep:4321:USD', 'bank', 'USD', 120.25, '旅遊金（USD） 末四碼 4321'],
+    ['taishin:card', 'card', 'TWD', -3350, '台新信用卡（末四碼 1111、2222）'],
+  ]);
+  assert.deepEqual(r.accounts[2].bill, { period: tsPeriod.replace('/', '-'), amount: 5000, min: 500, due: day(-10), closing: day(15), paid: false });
+  assert.deepEqual(r.tx.map(x => [x.acct, x.date, x.amount, x.currency, x.desc, x.status || '', x.time || '', x.card || '']), [
+    ['taishin:dep:3456', day(3), -1000, 'TWD', '跨行轉帳', '', '10:05', ''], ['taishin:dep:3456', day(2), 30000, 'TWD', '薪資', '', '', ''],
+    ['taishin:dep:4321:USD', day(4), 20, 'USD', '換匯', '', '09:30', ''],
+    ['taishin:card', day(20), -1200, 'TWD', '全聯', '', '', '1111'], ['taishin:card', day(18), 3000, 'TWD', '繳款－謝謝', '', '', '1111'],
+    ['taishin:card', day(5), -400, 'TWD', '餐廳', '', '12:30', '1111'], ['taishin:card', day(6), 50, 'TWD', '退貨', '', '', '1111'],
+    ['taishin:card', day(1), -99, 'TWD', '咖啡店', 'pending', '08:00', '1111'], ['taishin:card', day(2), -150, 'TWD', 'Uber', 'pending', '20:00', '2222'],
+  ]);
+  assert.equal(r.tx[0].party, '轉給 ****0123');
+  const feed = buildFeed(null, { source: 'taishin', name: '台新', result: r }).bank;
+  for (const full of ['20010100123456', '0012345', '20020100654321', '0081234567890123']) assert.ok(!JSON.stringify(feed).includes(full), `不含完整號碼 ${full}`);
+  // the authorisation keeps its id when it is listed as unbilled, and again when it moves onto a statement
+  const idOf = res => buildFeed(null, { source: 'taishin', name: '台新', result: res }).bank.tx.find(x => x.date === day(5) && x.amount === -400).id;
+  const pendingOnly = taishinFixture(); pendingOnly.creditCard.unbilled = { error: null, value: { unpostedTx: {} } };
+  const p = parseTaishin(pendingOnly); assert.deepEqual(p.tx.filter(x => x.date === day(5) && x.amount === -400).map(x => [x.desc, x.status]), [['餐廳ABC', 'pending']]);
+  assert.equal(idOf(p), idOf(r), '授權入帳後還是同一筆');
+  const billed = taishinFixture(), list = billed.creditCard.unbilled.value.unpostedTx['001TWD'].data[0].txlist, row = list.shift();
+  billed.creditCard.bills[0].value.newAcctDetailList[0].detail.push({ showOutTXNDate: row[0], showOutPostDate: row[1], showOutAmt: row[3], showOutDesc: row[2] });
+  assert.equal(idOf(parseTaishin(billed)), idOf(r)); assert.equal(parseTaishin(billed).tx.filter(x => x.amount === -400).length, 1, '不重複');
+  // the same purchase listed twice (a statement fetched twice) is one row
+  const dup = taishinFixture(); dup.creditCard.bills.push(structuredClone(dup.creditCard.bills[0]));
+  assert.equal(parseTaishin(dup).tx.filter(x => x.desc === '全聯').length, 1);
+});
+
+test('台新信用卡：餘額計算（繳款總覽／額度／帳單）、已繳清、無信用卡、無消費資料、外幣帳戶', async () => {
+  const { parseTaishin } = await lib('taishin.mjs'), card = f => parseTaishin(f).accounts.find(a => a.type === 'card');
+  const paid = taishinFixture(); paid.creditCard.overview.value.carInfoList['001'].LstPymtAmt = '5,000';
+  assert.deepEqual([card(paid).balance, card(paid).bill.paid], [-350, true]);
+  const noOverview = taishinFixture(); noOverview.creditCard.overview = null;
+  assert.deepEqual([card(noOverview).balance, card(noOverview).bill.paid], [-10000, undefined], '沒有繳款總覽：額度減可用額度');
+  const bare = taishinFixture(); bare.creditCard.overview = null; bare.creditCard.summary = null;
+  assert.equal(card(bare).balance, -5350, '只有帳單：帳單金額加未出帳');
+  const otherMonth = taishinFixture(); otherMonth.creditCard.overview.value.carInfoList['001'].BillMon = '13'; assert.equal(card(otherMonth).balance, -10000, '總覽月份不合法時不用');
+  const none = taishinFixture(); none.creditCard = { hasCreditCard: false, summary: null, overview: null, bills: [], realtime: null, unbilled: null };
+  const r = parseTaishin(none); assert.ok(!r.accounts.some(a => a.type === 'card') && !r.tx.some(t => t.acct === 'taishin:card'), '沒有信用卡就沒有卡片帳戶');
+  const quiet = taishinFixture(); quiet.creditCard.realtime = { error: { message: '(CRXTIKE004)無消費資料' } }; quiet.creditCard.unbilled = { error: { message: '(CRXTIKE004)無消費資料' } };
+  assert.ok(!parseTaishin(quiet).tx.some(t => t.status === 'pending')); assert.equal(card(quiet).balance, -3000);
+  const empty = taishinFixture(); empty.creditCard.bills = []; empty.creditCard.overview = null; const e = card(empty);
+  assert.equal(e.bill, undefined); assert.equal(e.balance, -10000);
+  const broken = taishinFixture(); broken.creditCard.realtime = { error: null, value: {} }; assert.throws(() => parseTaishin(broken), err => err.name === 'BankError');
+  // only foreign-currency deposits; a balance without a currency is a format change
+  const fxOnly = taishinFixture(); fxOnly.deposits.twdAccounts.OUTPUTDATA.SavingAccount = []; fxOnly.creditCard = { hasCreditCard: false };
+  assert.deepEqual(parseTaishin(fxOnly).accounts.map(a => a.id), ['taishin:dep:4321:USD']);
+  const blank = taishinFixture(); blank.deposits.fxAccounts.data.FCS_ACCOUNT.A.FCS_ACCOUNT_DETAIL[1].BALANCE = '5'; assert.throws(() => parseTaishin(blank), err => err.code === 'TAISHIN_FORMAT');
+  // without the live balance (EBF0015 accounts) the overview balance is used
+  const noLive = taishinFixture(); noLive.deposits.twd[0].balance = null; noLive.deposits.fx[0].balance = null;
+  assert.deepEqual(parseTaishin(noLive).accounts.slice(0, 2).map(a => a.balance), [9000, 100.5]);
+  assert.deepEqual(parseTaishin({}), { accounts: [], tx: [] });
+});
+
+test('台新 API 回應判斷：EBF0015 無查詢權限、無信用卡、無消費資料、登入失效、逾時', async () => {
+  const { readTaishinResponse: read, API, normalizeTaishinCurrency } = await lib('taishin.mjs');
+  const json = o => ({ ok: true, status: 200, contentType: 'application/json;charset=UTF-8', text: JSON.stringify(o), timedOut: false });
+  assert.deepEqual(read(API.summary, json({ error: null, value: { a: 1 } })), { error: null, value: { a: 1 } });
+  assert.throws(() => read(API.fxBalance, json({ error: { message: '(EBF0015)無查詢權限' } })), e => e.name === 'TaishinNoPermission');
+  assert.throws(() => read(API.twdBalance, json({ RESULT: 'ERROR', ERRORMSG: '(EBF0015)無查詢權限' })), e => e.name === 'TaishinNoPermission');
+  assert.throws(() => read(API.twdTx, json({ error: { message: '(EBF0015)無查詢權限' } })), e => e.name === 'BankError', '其他 API 的 EBF0015 是錯誤');
+  assert.throws(() => read(API.summary, json({ error: { message: '(CRX001)您目前無有效信用卡' } })), e => e.name === 'TaishinNoCreditCard');
+  assert.deepEqual(read(API.realtime, json({ error: { message: '(CRXTIKE004)無消費資料' } })).value, { fmtRealTxListMap: [] });
+  assert.deepEqual(read(API.unbilled, json({ error: { message: '(CRXTIKE004)無消費資料' } })).value, { unpostedTx: {} });
+  assert.throws(() => read(API.realtime, json({ error: { message: '系統忙碌中' } })), e => e.name === 'BankError' && e.transient === true);
+  for (const r of [json({ RESULT: 'EXPIRED' }), json({ error: { message: '請重新登入' } }), { ok: true, status: 200, contentType: 'text/html', text: '<title>登入</title>' }]) assert.throws(() => read(API.summary, r), e => e.needUser && e.code === 'TAISHIN_SESSION');
+  assert.throws(() => read(API.summary, { ok: false, status: 0, timedOut: true }), e => e.name === 'BankError' && e.transient);
+  assert.throws(() => read(API.summary, { ok: false, status: 503, contentType: '' }), e => e.transient === true);
+  assert.throws(() => read(API.summary, { ok: true, status: 200, contentType: 'application/json', text: '{bad' }), e => e.code === 'TAISHIN_FORMAT');
+  assert.deepEqual(['USD', ' usd ', '840', '美元', 'NTD', '新臺幣', '美元/日圓', '999'].map(normalizeTaishinCurrency), ['USD', 'USD', 'USD', 'USD', 'TWD', 'TWD', undefined, undefined]);
+});
+
+test('台新登入：先檢查設定、開啟網銀失敗會關閉瀏覽器、關閉視窗視為取消；等待手動登入的輪詢', async () => {
+  const { createTaishin } = await lib('taishin.mjs'), { waitForManualLogin } = await lib('browser.mjs');
+  let launched = 0;
+  for (const cfg of [{}, { userId: 'A123456789', account: 'u' }, { userId: ' ', account: 'u', password: 'p' }]) {
+    await assert.rejects(createTaishin({ launch: async () => { launched++; } }).sync(cfg), e => e.needUser && e.code === 'TAISHIN_SETUP');
+  }
+  assert.equal(launched, 0, '設定不完整就不開瀏覽器');
+  const fake = (connected, seen) => async (name, opts) => { seen.opts = [name, opts]; return { browser: { connected }, page: { goto: async () => { throw new Error('net::ERR'); } }, close: async () => { seen.closed = (seen.closed || 0) + 1; } }; };
+  const cfg = { userId: 'a123456789', account: 'user1', password: 'pw1' }, s1 = {}, s2 = {};
+  let raw; await assert.rejects(createTaishin({ launch: fake(true, s1), onRaw: d => { raw = d; } }).sync(cfg), e => e.name === 'BankError' && !e.needUser);
+  assert.deepEqual([s1.closed, raw], [1, undefined]); assert.equal(s1.opts[0], 'taishin'); assert.equal(s1.opts[1].headless, false, '一定是看得見的視窗');
+  await assert.rejects(createTaishin({ launch: fake(false, s2) }).sync(cfg), e => e.needUser && e.code === 'LOGIN_CANCELLED'); assert.equal(s2.closed, 1);
+  // waitForManualLogin: true or a non-empty object ends the wait; closing the window cancels; time runs out
+  let n = 0; class Frame {}
+  const frame = await waitForManualLogin({ connected: true }, async () => (++n < 3 ? (n === 1 ? {} : false) : new Frame()), { pollMs: 1, timeoutMs: 5000 });
+  assert.ok(frame instanceof Frame); assert.equal(n, 3);
+  assert.deepEqual(await waitForManualLogin({ connected: true }, () => ({ ok: 1 }), { pollMs: 1 }), { ok: 1 });
+  assert.equal(await waitForManualLogin(undefined, () => true, { pollMs: 1 }), true);
+  let called = 0; await assert.rejects(waitForManualLogin({ connected: false }, () => { called++; return true; }, { label: '台新銀行' }), e => e.needUser && e.code === 'LOGIN_CANCELLED' && e.message === '已取消台新銀行登入。');
+  assert.equal(called, 0);
+  const b = { connected: true }; await assert.rejects(waitForManualLogin(b, () => { b.connected = false; throw new Error('Target closed'); }, { pollMs: 1 }), e => e.code === 'LOGIN_CANCELLED');
+  await assert.rejects(waitForManualLogin({ connected: true }, () => ({}), { pollMs: 5, timeoutMs: 30, label: '台新銀行' }), e => e.needUser && e.code === 'LOGIN_TIMEOUT' && e.message === '等待台新銀行登入逾時，請重新執行同步。');
+});
+
+test('台新原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseTaishin 之前、只用 Node 內建模組與共用瀏覽器工具', () => {
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'taishin.mjs'), 'utf8');
+  assert.doesNotMatch(src, /recognizeCaptcha|tesseract|\bocr\b|screenshot|captureCaptcha|refreshCaptcha|NonSessionShuffle|login\/getToken|submitLogin|登入網銀|\.type\(/i, '不擷取、不辨識、不填寫驗證碼，也不替使用者按登入');
+  assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '沒有新的 npm 套件'); assert.match(src, /from '\.\/browser\.mjs'/); assert.match(src, /all-set-tw/);
+  assert.match(src, /waitForManualLogin\(browser/); assert.match(src, /headless: false/);
+  assert.match(src, /請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有密碼提醒請一併關閉，等待最多 3 分鐘）…/);
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseTaishin(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  assert.ok(!src.slice(src.indexOf('raw = { deposits, creditCard }'), parse).includes('cfg'), 'onRaw 拿不到帳密');
+  const br = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'browser.mjs'), 'utf8');
+  assert.match(br, /export function findEdge\(\)/); assert.match(br, /export async function launchBankBrowser\(name/); assert.match(br, /export async function waitForManualLogin\(browser, checkFn/);
+  assert.match(br, /browser-\$\{/); assert.match(br, /rmSync\(profile/);
+});
+
+test('台新接上命令列：說明列出 taishin、manual 銀行在 --auto 略過（不連雲端、不算失敗）、狀態標示手動驗證碼', async () => {
+  const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
+  const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\]/); assert.match(out, /每天自動同步（--auto）會略過台新/);
+  const cli = fs.readFileSync(cliPath, 'utf8');
+  assert.match(cli, /taishin: \{ name: '台新銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
+  assert.match(cli, /createTaishin\(\{ log, onRaw \}\)/); assert.match(cli, /if \(!opts\.auto \|\| !BANKS\[k\]\.manual\) return true;/);
+  assert.match(cli, /需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync \$\{k\}）/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台新銀行[\s\S]*需要手動輸入驗證碼的銀行[\s\S]*略過台新/);
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.bundle.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行/);
+  if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
+  const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { taishin: { userId: 'A123456789', account: 'u', password: 'p' } } });
+  for (const args of [['sync', '--auto'], ['sync', 'taishin', '--auto']]) {
+    const res = execFileSync(process.execPath, [cliPath, ...args], { env, encoding: 'utf8' }); // exit code 0, otherwise execFileSync throws
+    assert.match(res, /台新銀行：需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync taishin）/);
+    assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
+  }
+  assert.ok(!fs.existsSync(path.join(tmp, 'sync.lock')), '鎖檔已清掉');
+  assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /台新銀行（手動驗證碼，每天自動同步會略過）：已設定/);
 });
