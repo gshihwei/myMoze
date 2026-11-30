@@ -4,11 +4,11 @@
 //
 //   node cli.mjs setup               sign in to 帳小簿 cloud, then add banks (guided)
 //   node cli.mjs login               sign in to 帳小簿 cloud only
-//   node cli.mjs add esun|ctbc|ubot|taishin|sinopac      save or update one bank's login
-//   node cli.mjs remove esun|ctbc|ubot|taishin|sinopac   forget one bank's login
+//   node cli.mjs add esun|ctbc|ubot|taishin|sinopac|fubon      save or update one bank's login
+//   node cli.mjs remove esun|ctbc|ubot|taishin|sinopac|fubon   forget one bank's login
 //   node cli.mjs sync [bank] [--auto] [--show]   sync now (--auto: no questions, for the schedule; --show: show the browser).
 //                                                Every sync saves output/feed-<bank>.json and output/raw-<bank>.json.
-//                                                Banks marked manual (taishin, sinopac: the user types a picture code) are skipped by --auto.
+//                                                Banks marked manual (taishin, sinopac, fubon: the user types a picture code) are skipped by --auto.
 //   node cli.mjs schedule [07:30 ...]  sync every day at these times (Windows Task Scheduler)
 //   node cli.mjs unschedule          remove the daily task
 //   node cli.mjs status              what is set up and how the last syncs went
@@ -24,6 +24,7 @@ import { readSyncConfig, Supa } from './lib/supa.mjs';
 import { buildFeed, feedId } from './lib/feed.mjs';
 import { createCtbc } from './lib/ctbc.mjs';
 import { createEsun } from './lib/esun.mjs';
+import { createFubon } from './lib/fubon.mjs';
 import { createSinopac } from './lib/sinopac.mjs';
 import { createTaishin } from './lib/taishin.mjs';
 import { createUbot } from './lib/ubot.mjs';
@@ -34,7 +35,8 @@ const OUT_DIR = process.env.ZXB_OUT_DIR || path.join(HERE, 'output');
 const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] }, ubot: { name: '聯邦銀行', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] },
   // manual: the login needs a picture code typed by the user in a visible Edge window, so the daily schedule (--auto) skips it
   taishin: { name: '台新銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] },
-  sinopac: { name: '永豐銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代碼'], ['password', '網路密碼']] } };
+  sinopac: { name: '永豐銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代碼'], ['password', '網路密碼']] },
+  fubon: { name: '台北富邦銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] } };
 const TASK = '帳小簿銀行同步';
 // Error codes that mean the bank refused the user id or password.
 const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'UBOT_LOGIN_FAILED']);
@@ -111,6 +113,7 @@ async function syncBank(supa, secrets, bank, { auto, show }) {
     : bank === 'ubot' ? createUbot({ onRaw })
     : bank === 'taishin' ? createTaishin({ log, onRaw })
     : bank === 'sinopac' ? createSinopac({ log, onRaw })
+    : bank === 'fubon' ? createFubon({ log, onRaw })
     : createEsun({ log, show, onRaw });
   let result, error, needUser = false;
   if (cfg.paused) {

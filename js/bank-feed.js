@@ -344,7 +344,7 @@ function bankWhereHTML() {
 function bankSetupHTML() {
   return `<div class="bank-setup"><b>還沒有銀行資料</b>${bankWhereHTML()}<p>銀行同步要在你的 Windows 電腦上執行一支小程式：它在電腦上登入銀行，讀取最近三個月的明細和餘額，再寫進你的帳小簿雲端，這一頁就會出現。銀行密碼只用 Windows 加密存在那台電腦，不會上傳。</p>
   <ol><li>安裝 Node.js 22 以上（nodejs.org）</li><li>下載帳小簿程式碼，在 <code>bank-agent</code> 資料夾執行 <code>npm install</code></li><li>執行 <code>node cli.mjs setup</code>，依提示登入雲端、輸入銀行帳密</li><li>執行 <code>node cli.mjs schedule</code> 設定每天自動同步</li></ol>
-  <p class="hint">目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行（台新與永豐需在電腦上手動輸入圖形驗證碼，不會每天自動同步）。詳細說明在 <a href="https://github.com/gshihwei/myMoze/blob/main/bank-agent/README.md" target="_blank" rel="noopener noreferrer">bank-agent/README.md</a>。</p></div>`;
+  <p class="hint">目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行（台新、永豐與台北富邦需在電腦上手動輸入圖形驗證碼，不會每天自動同步）。詳細說明在 <a href="https://github.com/gshihwei/myMoze/blob/main/bank-agent/README.md" target="_blank" rel="noopener noreferrer">bank-agent/README.md</a>。</p></div>`;
 }
 function bankAcctHTML(f, b, fut) {
   const a = bankLinked(b.id), opts = bankMapOpts(b), n = (f.tx || []).filter(x => x.acct === b.id).length, sug = bankSuggest(f, b);

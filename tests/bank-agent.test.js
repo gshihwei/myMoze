@@ -505,7 +505,7 @@ test('台新原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseTa
 test('台新接上命令列：說明列出 taishin、manual 銀行在 --auto 略過（不連雲端、不算失敗）、狀態標示手動驗證碼', async () => {
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\]/); assert.match(out, /每天自動同步（--auto）會略過台新/);
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac[|\]]/); assert.match(out, /每天自動同步（--auto）會略過台新/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /taishin: \{ name: '台新銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /createTaishin\(\{ log, onRaw \}\)/); assert.match(cli, /if \(!opts\.auto \|\| !BANKS\[k\]\.manual\) return true;/);
@@ -700,12 +700,12 @@ test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual �
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
   assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac/); assert.match(out, /永豐（sinopac）/); assert.match(out, /remove esun \| ctbc \| ubot \| taishin \| sinopac/);
-  assert.match(out, /永豐銀行（sinopac）需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐/);
+  assert.match(out, /永豐銀行（sinopac）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /sinopac: \{ name: '永豐銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代碼'\], \['password', '網路密碼'\]\] \}/);
   assert.match(cli, /createSinopac\(\{ log, onRaw \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
-  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin 或 sinopac/.test(String(e.stdout) + String(e.stderr)));
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐）[\s\S]*略過台新與永豐[\s\S]*lib\/sinopac\.mjs/);
+  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac 或 fubon/.test(String(e.stdout) + String(e.stderr)));
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐[\s\S]*略過台新、永豐[\s\S]*lib\/sinopac\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行/);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
   const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { sinopac: { userId: 'A123456789', account: 'u', password: 'p' } } });
@@ -715,4 +715,282 @@ test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual �
     assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
   }
   assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /永豐銀行（手動驗證碼，每天自動同步會略過）：已設定/);
+});
+
+// ---- 台北富邦銀行 (fubon): semi-automatic, the user types the picture code (and any OTP) in a visible Edge window ----
+const rocDay = d => `${Number(d.slice(0, 4)) - 1911}/${d.slice(5, 7)}/${d.slice(8, 10)}`; // 115/11/27
+const fbTable = (id, header, rows) => `<table${id ? ` id="${id}"` : ''}><tr>${header.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const FB_A1 = '00012345678901', FB_A2 = '00011112222333', FB_USD = '00098765432109';
+const fbCombo = (acct, cur = 'TWD') => `012-00${acct}-${cur}-31`; // the menu uses 16 digits, the overview 14
+const fbOverview = () => `<html><body><form id="form1" name="form1"><input type="hidden" name="owner" value="A123456789"/>${fbTable('form1:resultGrid_DataGridBody', ['帳號', '存款類別', '幣別', '即時餘額', '可用餘額', '功能'], [
+  [FB_A1, '活期儲蓄存款', '臺幣', '12,345', '12,000', `<a onclick="go('CDSQU001')">交易明細查詢</a>`],
+  [FB_A2, '活期存款', '新臺幣', '500', '500', '<a>交易明細查詢</a>'],
+  [FB_USD, '外幣活期存款', '美金', '100.50', '100.50', ''],
+  ['00055555555555', '定期存款', '臺幣', '500,000', '-', ''],
+])}</form></body></html>`;
+const FB_TX_HEAD = ['帳務日期', '交易時間', '摘要', '支出金額', '存入金額', '即時餘額', '附註'];
+const fbTxPage = (value, start, end, rows, pageSize = 50) => `<html><body><form id="form1" name="form1"><input type="hidden" name="resultGrid:dataGridCurrentPageSize" value="${pageSize}"/>
+<script>comboAccountItems[0] = new Array("x", "${value}"); setupComboBox("form1:comboAccount", "", "${value}");</script>
+<input type="text" name="form1:startDate" id="form1:startDate" value="${start}"/><input type="text" name="form1:endDate" id="form1:endDate" value="${end}"/>
+${fbTable('form1:resultGrid_DataGridBody', FB_TX_HEAD, rows)}</form></body></html>`;
+const fbTxRows = () => [
+  [ymd(day(3)), `${ymd(day(3))} 10:05:00`, '跨行轉帳', '1,000', '-', '11,345', '轉給 0081234567890123 更多'],
+  [rocDay(day(2)), '', '薪資', '', '30,000', '41,345', ''],
+  [ymd(day(200)), '', '太舊', '5', '', '1', ''],
+  [ymd(day(1)), '', '兩欄都有', '5', '5', '1', ''],
+];
+const fbMonth = k => { const d = new Date(`${day(15)}T00:00:00Z`); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - k); return d.toISOString().slice(0, 7); };
+const fbStatus = ({ status = '未繳款', paid = '0', remaining = '5,000', autopay = '未約定', due = rocDay(day(-10)) } = {}) => `<html><body><form id="form1" name="form1">
+${fbTable('', ['本期帳單結帳日', '應繳總金額', '最低應繳金額', '繳款截止日'], [[rocDay(day(15)), '5,000', '500', due]])}
+${fbTable('', ['繳款狀態', '最近繳款日期', '已繳金額', '本期帳單剩餘應繳金額', '自動扣繳帳號'], [[status, '-', paid, remaining, autopay]])}
+<table><tr><td>正卡人信用額度</td><td>100,000</td></tr><tr><td>正卡人可用額度</td><td>90,000</td></tr></table></form></body></html>`;
+const FB_BILL_ROWS = {
+  1: [['', '正卡 末４碼１１１１', '', '', '', ''], [rocDay(day(20)), '全聯', rocDay(day(19)), 'TWD', '', '1,200'], [rocDay(day(18)), '自動扣繳 繳款', rocDay(day(18)), 'TWD', '', '-3,000'],
+    ['', '本期應繳總額', '', '', '', '5,000'], ['', '附卡 末4碼2222', '', '', '', ''], [ymd(day(25)), 'Netflix', '', 'USD', '15.99', '500']],
+  2: [['', '正卡 末４碼１１１１', '', '', '', ''], [rocDay(day(50)), '加油站', '', 'TWD', '', '800'], [rocDay(day(200)), '太舊', '', 'TWD', '', '10']],
+  3: [],
+};
+const fbBill = p => {
+  const closing = p === '1' ? day(15) : `${fbMonth(Number(p) - 1)}-15`, amount = p === '1' ? '5,000' : '3,000';
+  return `<html><body><form id="form1" name="form1"><input type="hidden" name="form1:period" value="${p}"/>
+${fbTable('', ['帳單年月', '帳單結帳日', '繳款截止日', '信用額度'], [[`${Number(closing.slice(0, 4)) - 1911}/${closing.slice(5, 7)}`, rocDay(closing), p === '1' ? rocDay(day(-10)) : rocDay(closing), '100,000']])}
+${fbTable('', ['前期應繳總額', '繳(退)金額', '本期調整金額', '本期新增', '本期應繳總額', '最低應繳金額'], [['3,000', '-3,000', '0', amount, amount, '500']])}
+${FB_BILL_ROWS[p].length ? fbTable('', ['消費日期', '說明', '入帳日期', '幣別', '外幣金額', '臺幣金額'], FB_BILL_ROWS[p]) : ''}</form></body></html>`;
+};
+const fbUnbilled = () => `<html><body><form id="form1" name="form1"><table><tr><td>預計結帳日</td><td>${rocDay(day(-15))}</td></tr><tr><td>臺幣加總金額</td><td>1,549</td></tr></table>
+${fbTable('', ['消費日期', '說明', '入帳日期', '消費卡號後四碼', '幣別', '外幣金額', '臺幣金額'], [[rocDay(day(1)), '咖啡店', '', '２２２２', 'TWD', '', '99'], [rocDay(day(2)), '退款 Uber', '', '1111', 'TWD', '', '-150'], [rocDay(day(4)), '餐廳', '', '1111', 'TWD', '', '1,600'], ['', '臺幣加總金額', '', '', '', '', '1,549']])}</form></body></html>`;
+const fubonFixture = () => ({
+  depositOverviewHtml: fbOverview(),
+  depositTransactions: [{ accountNo: `00${FB_A1}`, currency: 'TWD', pages: [fbTxPage(fbCombo(FB_A1), '', '', fbTxRows()), fbTxPage(fbCombo(FB_A1), '', '', [...fbTxRows(), [ymd(day(4)), '', 'ATM 提款', '2,000', '', '9,345', '']])] }],
+  card: { hasCreditCard: true, statusHtml: fbStatus(), billHtmls: ['1', '2', '3'].map(fbBill), unbilledHtml: fbUnbilled() },
+});
+
+test('台北富邦存款解析：臺外幣活存與餘額、略過定存、帳號去前置零、明細正負號／時間／附註、跨頁重疊去重與截斷、民國年與西元年', async () => {
+  const { parseFubon, parseFubonDepositOverview, parseFubonDepositTransactionsPage, isFubonTransactionPageTruncated, parseFubonDate, parseFubonAmount } = await lib('fubon.mjs'), { buildFeed } = await lib('feed.mjs');
+  const ov = parseFubonDepositOverview(fbOverview());
+  assert.deepEqual(ov.accounts.map(a => [a.accountNo, a.typeName, a.currency, a.balance, a.availableBalance]), [[FB_A1, '活期儲蓄存款', 'TWD', 12345, 12000], [FB_A2, '活期存款', 'TWD', 500, 500], [FB_USD, '外幣活期存款', 'USD', 100.5, 100.5]]);
+  assert.deepEqual(ov.skippedTypes, ['定期存款'], '定存略過');
+  const r = parseFubon({ ...fubonFixture(), card: { hasCreditCard: false } });
+  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance, a.name]), [
+    ['fubon:dep:8901', 'bank', 'TWD', 12345, '台北富邦活期儲蓄存款 末四碼 8901'], ['fubon:dep:2333', 'bank', 'TWD', 500, '台北富邦活期存款 末四碼 2333'],
+    ['fubon:dep:2109:USD', 'bank', 'USD', 100.5, '台北富邦外幣活期存款（USD） 末四碼 2109'],
+  ]);
+  assert.deepEqual(r.tx.map(t => [t.acct, t.date, t.time, t.amount, t.currency, t.desc, t.party || '']), [
+    ['fubon:dep:8901', day(3), '10:05', -1000, 'TWD', '跨行轉帳', '轉給 ****0123'], ['fubon:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''],
+    ['fubon:dep:8901', day(4), '', -2000, 'TWD', 'ATM 提款', ''],
+  ], '支出為負、存入為正；太舊與兩欄都有金額的列不收；重疊的頁面不重複');
+  assert.ok(r.tx.every(t => /^fubon-dep:[0-9a-f]{16}:1$/.test(t.key)));
+  const page = parseFubonDepositTransactionsPage(fbTxPage(fbCombo(FB_A1), '2026/09/01', '2026/11/30', fbTxRows(), 4));
+  assert.deepEqual([page.rows.length, page.rejected.length, page.selectedAccount, page.startDate, page.endDate], [3, 1, fbCombo(FB_A1), '2026/09/01', '2026/11/30']);
+  assert.equal(isFubonTransactionPageTruncated(page), true, '筆數達每頁上限：可能被截斷');
+  assert.equal(isFubonTransactionPageTruncated(parseFubonDepositTransactionsPage(fbTxPage('v', '', '', fbTxRows()))), false);
+  assert.deepEqual(parseFubonDepositTransactionsPage('<div>查無交易資料</div>').rows, []);
+  assert.throws(() => parseFubonDepositTransactionsPage('<html>改版了</html>'), e => e.name === 'BankError' && e.code === 'FUBON_FORMAT');
+  // two identical rows on one page are two transactions
+  const twice = fubonFixture(); twice.depositTransactions[0].pages = [fbTxPage(fbCombo(FB_A1), '', '', [fbTxRows()[1], fbTxRows()[1]])];
+  assert.deepEqual(parseFubon(twice).tx.filter(t => t.acct === 'fubon:dep:8901').map(t => t.key.slice(-2)), [':1', ':2']);
+  assert.deepEqual(['115/09/26', '2026/09/26', '115.09.26', '民國115年9月26日', '2026/02/30', '1800/01/01', '-'].map(parseFubonDate), ['2026-09-26', '2026-09-26', '2026-09-26', '2026-09-26', undefined, undefined, undefined]);
+  assert.deepEqual(['(1,234)', '1,234-', 'NT$1,234', '１，２３４', '12,34', '－', '1,234 元'].map(parseFubonAmount), [-1234, -1234, 1234, 1234, undefined, undefined, 1234]);
+  const feed = buildFeed(null, { source: 'fubon', name: '台北富邦', result: r }).bank;
+  for (const full of [FB_A1, '12345678901', '0081234567890123']) assert.ok(!JSON.stringify(feed).includes(full), `不含完整號碼 ${full}`);
+  assert.throws(() => parseFubon({ depositOverviewHtml: '<html>改版了</html>' }), e => e.code === 'FUBON_FORMAT', '什麼都解析不出來就是格式錯誤');
+  assert.deepEqual(parseFubon({}), { accounts: [], tx: [] });
+});
+
+test('台北富邦信用卡解析：額度與繳款狀態、近三期帳單與未出帳（正負號、全形末四碼）、負債餘額、無信用卡', async () => {
+  const { parseFubon, parseFubonCardStatus, parseFubonBill, parseFubonUnbilled, deriveFubonPaymentState: state, fubonPaymentStateToIsPaid: isPaid } = await lib('fubon.mjs');
+  const card = f => parseFubon(f).accounts.find(a => a.type === 'card');
+  const st = parseFubonCardStatus(fbStatus());
+  assert.deepEqual([st.hasCreditCard, st.creditLimit, st.availableCredit, st.statementClosingDate, st.statementAmount, st.minimumPayment, st.paymentDueDate, st.paymentStatus, st.paidAmount, st.remainingAmount, st.autopay],
+    [true, 100000, 90000, day(15), 5000, 500, day(-10), '未繳款', 0, 5000, false]);
+  assert.equal(parseFubonCardStatus(fbStatus({ autopay: '台北富邦012345****4321' })).autopay, true);
+  const r = parseFubon(fubonFixture()), c = card(fubonFixture());
+  assert.deepEqual([c.id, c.name, c.currency, c.balance], ['fubon:card', '台北富邦信用卡（末四碼 1111、2222）', 'TWD', -6549], '負債＝剩餘應繳＋未出帳');
+  assert.deepEqual(c.bill, { period: day(15).slice(0, 7), amount: 5000, min: 500, due: day(-10), closing: day(15), paid: false });
+  assert.deepEqual(r.tx.filter(t => t.acct === 'fubon:card').map(t => [t.date, t.amount, t.desc, t.card || '', t.status || '']), [
+    [day(20), -1200, '全聯', '1111', ''], [day(18), 3000, '自動扣繳 繳款', '1111', ''], [day(25), -500, 'Netflix', '2222', ''], [day(50), -800, '加油站', '1111', ''],
+    [day(1), -99, '咖啡店', '2222', 'pending'], [day(2), 150, '退款 Uber', '1111', 'pending'], [day(4), -1600, '餐廳', '1111', 'pending'],
+  ], '消費為負、繳款與退款為正；已出帳在前、未出帳為 pending；太舊的不收');
+  assert.ok(r.tx.filter(t => t.acct === 'fubon:card').every(t => /^fubon-card:\d{4}:\d{4}-\d{2}-\d{2}:-?\d+(?:\.\d+)?:\d+$/.test(t.key)));
+  assert.equal(parseFubonBill(fbBill('2')).period, fbMonth(1)); assert.equal(parseFubonBill('<p>查無帳單</p>'), undefined);
+  assert.deepEqual(parseFubonUnbilled(fbUnbilled()).transactions.map(t => t.cardLast4), ['2222', '1111', '1111'], '全形末四碼轉半形');
+  assert.deepEqual(parseFubonUnbilled('<p>查無未出帳消費</p>'), { total: 0, transactions: [], rejected: [] });
+  // payment states
+  const base = { statementAmount: 5000, minimumPayment: 500, paymentDueDate: day(-10) };
+  assert.deepEqual([
+    state({ ...base, paymentStatus: '已繳款', remainingAmount: 0 }), state({ ...base, paymentStatus: '未繳款', paidAmount: 5000, remainingAmount: 5000 }),
+    state({ ...base, paymentStatus: '未繳款', paidAmount: 0, remainingAmount: 5000, autopay: true }), state({ ...base, paymentDueDate: day(3), paymentStatus: '未繳款', paidAmount: 0, remainingAmount: 5000 }),
+    state({ ...base, statementAmount: -200, paymentStatus: '溢繳' }), state({ ...base, statementAmount: 0, paymentStatus: '' }),
+    state({ ...base, paymentStatus: '未繳款', paidAmount: 0, remainingAmount: 5000 }), state({ ...base, paymentStatus: '未繳款', paidAmount: 300, remainingAmount: 4700 }),
+    state({ statementAmount: 5000 }),
+  ], ['paid', 'payment_processing', 'autopay_pending', 'overdue', 'credit_balance', 'no_payment_needed', 'unpaid', 'below_minimum', 'unknown']);
+  assert.deepEqual(['paid', 'payment_processing', 'credit_balance', 'no_payment_needed', 'autopay_pending', 'overdue', 'unknown'].map(isPaid), [true, true, true, true, false, false, undefined]);
+  const paid = fubonFixture(); paid.card.statusHtml = fbStatus({ status: '已繳款', paid: '5,000', remaining: '0' });
+  assert.deepEqual([card(paid).balance, card(paid).bill.paid], [-1549, true]);
+  const auto = fubonFixture(); auto.card.statusHtml = fbStatus({ autopay: '台北富邦012345****4321' }); assert.equal(card(auto).bill.paid, false, '自動扣繳尚未扣款仍是待繳');
+  const credit = fubonFixture(); credit.card.statusHtml = fbStatus({ status: '溢繳', remaining: '-2,000' }); credit.card.unbilledHtml = '<p>查無未出帳消費</p>';
+  assert.equal(card(credit).balance, 2000, '溢繳為正數');
+  const noUnbilled = fubonFixture(); delete noUnbilled.card.unbilledHtml; assert.equal(card(noUnbilled).balance, undefined, '少了未出帳就不猜負債');
+  const badStatus = fubonFixture(); badStatus.card.statusHtml = '<html>改版了</html>';
+  assert.deepEqual([card(badStatus).balance, card(badStatus).bill.paid, card(badStatus).bill.amount], [undefined, undefined, 5000], '繳款頁看不懂時只用帳單');
+  // no credit card
+  const noCardPage = '<html><body><div class="Reminder_message">您目前無信用卡資料</div></body></html>';
+  assert.deepEqual(parseFubonCardStatus(noCardPage), { hasCreditCard: false });
+  assert.throws(() => parseFubonCardStatus('<html>改版了</html>'), e => e.code === 'FUBON_FORMAT');
+  for (const cardRaw of [{ hasCreditCard: false }, { hasCreditCard: true, statusHtml: noCardPage, billHtmls: [] }, { hasCreditCard: true, billHtmls: [] }]) {
+    const f = fubonFixture(); f.card = cardRaw; const res = parseFubon(f);
+    assert.ok(!res.accounts.some(a => a.type === 'card') && !res.tx.some(t => t.acct === 'fubon:card'), '沒有信用卡就沒有卡片帳戶');
+  }
+});
+
+test('台北富邦期間工具與表單解析：近三個月、平分期間、六個月上限、帳號選單、帳單期別', async () => {
+  const { fubonTransactionRange: range, splitFubonRange: split, exceedsFubonRangeLimit: exceeds, parseFubonTransactionAccounts, fubonBillPeriodIndex, maskIdentity } = await lib('fubon.mjs');
+  assert.deepEqual(range(new Date('2026-05-30T20:00:00Z')), { start: '2026/02/28', end: '2026/05/31' }, '台灣時間、月底截到該月最後一天');
+  assert.deepEqual(range(new Date('2026-11-30T17:00:00Z')), { start: '2026/09/01', end: '2026/12/01' });
+  assert.deepEqual(split({ start: '2026/09/01', end: '2026/09/10' }), [{ start: '2026/09/01', end: '2026/09/05' }, { start: '2026/09/06', end: '2026/09/10' }]);
+  assert.deepEqual(split({ start: '2026/09/01', end: '2026/09/02' }), [{ start: '2026/09/01', end: '2026/09/01' }, { start: '2026/09/02', end: '2026/09/02' }]);
+  assert.equal(split({ start: '2026/09/01', end: '2026/09/01' }), undefined, '單日不能再分');
+  assert.deepEqual([exceeds({ start: '2026/09/01', end: '2026/12/01' }), exceeds({ start: '2026/06/01', end: '2026/12/01' }), exceeds({ start: '2026/05/31', end: '2026/12/01' })], [false, false, true]);
+  const html = `<script>var comboAccountItems = []; comboAccountItems[0] = new Array("a", "${fbCombo(FB_A1)}");</script>
+<select id="form1:comboAccount" name="form1:comboAccount"><option value="${fbCombo(FB_USD, 'USD')}">美金</option><option value="${fbCombo(FB_A1)}">重複</option></select>`;
+  assert.deepEqual(parseFubonTransactionAccounts(html, [fbCombo(FB_A2), 'bad-value', fbCombo(FB_A1)]).map(o => [o.value, o.accountNo, o.currency]), [
+    [fbCombo(FB_A1), `00${FB_A1}`, 'TWD'], [fbCombo(FB_USD, 'USD'), `00${FB_USD}`, 'USD'], [fbCombo(FB_A2), `00${FB_A2}`, 'TWD'],
+  ], 'script、select 與 extraValues 都讀，重複的只留一個');
+  assert.deepEqual(parseFubonTransactionAccounts('<p>沒有選單</p>'), []);
+  assert.deepEqual([fubonBillPeriodIndex('<input type="hidden" name="form1:period" value="2"/>'), fubonBillPeriodIndex('<p></p>')], ['2', undefined]);
+  assert.deepEqual(maskIdentity({ a: ['x a123456789 y', 'B223456789'], b: { c: 'ZZ99887766' }, n: 5 }, ['zz99887766']), { a: ['x [身分證已遮罩] y', '[身分證已遮罩]'], b: { c: '[身分證已遮罩]' }, n: 5 });
+});
+
+// A fake web bank: frames whose in-page functions are answered by name.
+function fubonBank({ PAGES, ORIGIN, HOME_PATH, CONTEXT_FRAME_PATH, LOGIN_URL }, { expire = false } = {}) {
+  const events = [], filled = [], queries = [], navs = [];
+  class Frame { constructor(n, u, parent) { Object.assign(this, { n, u, parent, html: '', stale: false }); } url() { return this.u; } name() { return this.n; } parentFrame() { return this.parent; } async evaluate(fn, ...args) { return handle(this, fn.name, args); } }
+  const main = new Frame('', LOGIN_URL, null), context = new Frame('frame1', `${ORIGIN}${CONTEXT_FRAME_PATH}`, main), txn = new Frame('txnFrame', `${ORIGIN}${HOME_PATH}`, context);
+  const byMenu = Object.fromEntries(Object.values(PAGES).map(p => [p.menuId, p.path]));
+  const menuPage = values => `<html><body><form id="form1" name="form1"><script>${values.map((v, i) => `comboAccountItems[${i}] = new Array("a", "${v}");`).join(' ')}</script></form></body></html>`;
+  const pages = { [PAGES.depositOverview.path]: fbOverview(), [PAGES.depositTransactions.path]: menuPage([fbCombo(FB_A1), fbCombo(FB_USD, 'USD')]), [PAGES.cardStatus.path]: fbStatus(), [PAGES.cardBills.path]: fbBill('1'), [PAGES.cardUnbilled.path]: fbUnbilled() };
+  const rows = { [fbCombo(FB_A1)]: [[day(3), fbTxRows()[0]], [day(2), fbTxRows()[1]]], [fbCombo(FB_A2)]: [[day(10), [ymd(day(10)), '', '利息', '', '1', '501', '']]] };
+  const go = (f, p, html) => { f.u = `${ORIGIN}${p}`; f.html = html; f.stale = false; };
+  let firstA1 = true;
+  function handle(f, name, args) {
+    switch (name) {
+      case 'pageMarkStale': f.stale = true; return undefined;
+      case 'pageFrameState': return { ready: true, stale: f.stale, marker: true };
+      case 'pageDenied': return '';
+      case 'pageLoggedIn': return false;
+      case 'pageReady': return true;
+      case 'pageMenuHrefs': return f !== txn ? {} : Object.fromEntries(args[0].filter(w => w.menuId !== PAGES.cardUnbilled.menuId).map(w => [w.menuId, `${ORIGIN}/B2C/dispatcher?ParamValue=s1&menuId=${w.menuId}`]));
+      case 'pageReplaceSrc': { navs.push(args[1]); const u = new URL(args[1]), p = u.pathname.endsWith('/dispatcher') ? byMenu[u.searchParams.get('menuId')] : u.pathname; go(txn, p, pages[p]); return true; }
+      case 'pageHtml': return f.html;
+      case 'pageTransactionAccounts': return { html: f.html, windowValues: [], liveOptionValues: [] };
+      case 'pageApplyQuery': {
+        const [value, start, end, full] = args; queries.push([value === fbCombo(FB_A1) ? 'A1' : 'A2', start, end, full]);
+        const inRange = rows[value].filter(([d]) => d >= start.replace(/\//g, '-') && d <= end.replace(/\//g, '-')).map(([, r]) => r);
+        const truncated = value === fbCombo(FB_A1) && firstA1; firstA1 = false; // the first full-period page of A1 is full: split
+        go(f, PAGES.depositTransactions.path, fbTxPage(value, start, end, inRange, truncated ? inRange.length : 50)); return { ok: true, mode: full ? 'convenient90' : 'custom' };
+      }
+      case 'pageClickOverviewLink': events.push(`overview-link ${args[0]}`); go(f, PAGES.depositOverview.path, menuPage([fbCombo(FB_A2)])); return 'clicked';
+      case 'pageChangePeriod': go(f, PAGES.cardBills.path, fbBill(args[0])); return true;
+      case 'pageLogout': events.push('logout'); return 'official';
+      default: throw new Error(`unexpected in-page function ${name}`);
+    }
+  }
+  let polls = 0, loggedIn = false;
+  const page = {
+    goto: async url => { events.push(`goto ${url}`); }, waitForSelector: async () => undefined, waitForFunction: async fn => { events.push(`wait ${fn.name}`); },
+    evaluate: async (fn, ...args) => {
+      if (fn.name === 'pageRevealLogin') { events.push(`reveal ${args[0]}`); return true; }
+      if (fn.name === 'pageFillLogin') { filled.push(args[0]); events.push('fill'); return true; }
+      throw new Error(`unexpected page.evaluate ${fn.name}`);
+    },
+    frames: () => { if (!loggedIn && ++polls >= 3) { loggedIn = true; main.u = expire ? `${ORIGIN}/B2C/common/TimeoutError.faces` : `${ORIGIN}/B2C/common/Index.faces`; } return loggedIn ? [main, context, txn] : [main]; },
+    mainFrame: () => main, url: () => main.u, on: ev => events.push(`on ${ev}`), off: ev => events.push(`off ${ev}`),
+  };
+  const launch = async (name, opts) => { events.push(`launch ${name}`); events.opts = opts; return { browser: { connected: true }, page, close: async () => events.push('close') }; };
+  return { launch, events, filled, queries, navs };
+}
+
+test('台北富邦登入與同步流程（假瀏覽器）：先檢查設定、可見 Edge、展開登入框只帶入帳密、等手動登入、在頁框讀取存款與信用卡、登出並關閉視窗、onRaw 不含身分證與密碼', async () => {
+  const fb = await lib('fubon.mjs'), { createFubon, readFubonLoggedIn, fubonTransactionRange, splitFubonRange, ORIGIN, PAGES, LOGIN_URL } = fb;
+  let launched = 0;
+  for (const cfg of [{}, { userId: 'A123456789', account: 'u' }, { userId: ' ', account: 'u', password: 'p' }]) {
+    await assert.rejects(createFubon({ launch: async () => { launched++; } }).sync(cfg), e => e.needUser && e.code === 'FUBON_SETUP');
+  }
+  assert.equal(launched, 0, '設定不完整就不開瀏覽器');
+  const cfg = { userId: 'a123456789', account: 'user1', password: 'pw1' };
+  const broken = (connected, seen) => async (name, opts) => { seen.opts = [name, opts]; return { browser: { connected }, page: { goto: async () => { throw new Error('net::ERR'); } }, close: async () => { seen.closed = (seen.closed || 0) + 1; } }; };
+  const s1 = {}, s2 = {}; let raw0;
+  await assert.rejects(createFubon({ launch: broken(true, s1), onRaw: d => { raw0 = d; } }).sync(cfg), e => e.name === 'BankError' && !e.needUser);
+  assert.deepEqual([s1.closed, raw0, s1.opts], [1, undefined, ['fubon', { headless: false, viewport: { width: 1280, height: 900 } }]], '一定是看得見的 Edge 視窗');
+  await assert.rejects(createFubon({ launch: broken(false, s2) }).sync(cfg), e => e.needUser && e.code === 'LOGIN_CANCELLED'); assert.equal(s2.closed, 1);
+
+  // the whole flow against a fake web bank
+  const bank = fubonBank(fb), logs = []; let raw;
+  const opts = { launch: bank.launch, loginPollMs: 1, pollMs: 1, markerGraceMs: 1, homeWaitMs: 50, logoutWaitMs: 1, log: l => logs.push(l) };
+  const r = await createFubon({ ...opts, onRaw: d => { raw = d; bank.events.push('onRaw'); } }).sync(cfg);
+  assert.deepEqual(bank.filled, [{ userId: 'A123456789', account: 'user1', password: 'pw1' }], '只帶入身分證字號、使用者代號與密碼，不含驗證碼');
+  assert.deepEqual(bank.events.slice(0, 5), ['launch fubon', `goto ${LOGIN_URL}`, 'reveal CMF06', 'wait pageLoginReady', 'fill']);
+  assert.deepEqual(bank.events.opts, { headless: false, viewport: { width: 1280, height: 900 } });
+  assert.ok(logs.includes('台北富邦銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有雙重驗證或重複登入提示也請在視窗中完成，等待最多 3 分鐘）…'));
+  const tail = bank.events.filter(e => /^(on|off|logout|close|onRaw)/.test(e)); assert.deepEqual(tail, ['on dialog', 'logout', 'off dialog', 'close', 'onRaw'], '先登出、再關閉視窗，最後才交出原始資料');
+  assert.equal(bank.navs[0], `${ORIGIN}/B2C/dispatcher?ParamValue=s1&menuId=CDS0102`, '優先用選單連結');
+  assert.ok(bank.navs.includes(`${ORIGIN}${PAGES.cardUnbilled.path}?menuId=CCC0203`), '找不到選單連結才直接開路徑');
+  assert.ok(bank.events.includes('overview-link 11112222333'), '選單沒有的帳戶由存款總覽的交易明細連結進入');
+  const range = fubonTransactionRange(new Date()), [h1, h2] = splitFubonRange(range);
+  assert.deepEqual(bank.queries, [['A1', range.start, range.end, true], ['A1', h1.start, h1.end, false], ['A1', h2.start, h2.end, false], ['A2', range.start, range.end, true]], '完整期間先用近3個月，被截斷時平分重查');
+  assert.deepEqual(r.accounts.map(a => a.id), ['fubon:dep:8901', 'fubon:dep:2333', 'fubon:dep:2109:USD', 'fubon:card']);
+  assert.deepEqual(r.tx.filter(t => t.acct !== 'fubon:card').map(t => [t.acct, t.date, t.amount]), [['fubon:dep:8901', day(3), -1000], ['fubon:dep:8901', day(2), 30000], ['fubon:dep:2333', day(10), 1]]);
+  assert.equal(r.tx.filter(t => t.acct === 'fubon:card').length, 7); assert.equal(r.accounts[3].balance, -6549);
+  assert.deepEqual(Object.keys(raw), ['depositOverviewHtml', 'depositTransactions', 'card']);
+  assert.deepEqual(raw.depositTransactions.map(e => [e.accountNo, e.currency, e.pages.length]), [[FB_A1, 'TWD', 2], [FB_A2, 'TWD', 1]]);
+  assert.deepEqual([raw.card.hasCreditCard, raw.card.billHtmls.length, typeof raw.card.statusHtml, typeof raw.card.unbilledHtml], [true, 3, 'string', 'string']);
+  const rawText = JSON.stringify(raw);
+  for (const secret of ['A123456789', 'a123456789', 'pw1', 'user1', 'cookie']) assert.ok(!rawText.includes(secret), `原始資料不含 ${secret}`);
+  assert.ok(rawText.includes('[身分證已遮罩]'));
+  // readFubonLoggedIn: no ContextFrame → false; a child frame on the home page → true; else the ContextFrame decides
+  const fr = (u, parent, answer) => ({ url: () => u, parentFrame: () => parent, evaluate: async () => answer });
+  const top = fr(LOGIN_URL, null), ctx = fr(`${ORIGIN}/B2C/common/ContextFrame.faces?t=1`, top, true), ctxNo = fr(`${ORIGIN}/B2C/common/ContextFrame.faces`, top, false);
+  const pg = frames => ({ frames: () => frames, mainFrame: () => top });
+  assert.deepEqual([await readFubonLoggedIn(pg([top])), await readFubonLoggedIn(pg([top, ctxNo, fr(`${ORIGIN}${PAGES.cardBills.path}`, ctxNo)])), await readFubonLoggedIn(pg([top, ctx])), await readFubonLoggedIn(pg([top, ctxNo]))], [false, true, true, false]);
+  // a session that ends after login: stops, still logs out and closes, no raw output
+  const ended = fubonBank(fb, { expire: true }); let raw2;
+  await assert.rejects(createFubon({ ...opts, launch: ended.launch, onRaw: d => { raw2 = d; } }).sync(cfg), e => e.needUser && e.code === 'FUBON_SESSION');
+  assert.deepEqual([ended.events.includes('logout'), ended.events.at(-1), raw2], [true, 'close', undefined]);
+});
+
+test('台北富邦原始碼：沒有任何自動解驗證碼／OCR／截圖程式、不替使用者按登入、onRaw 在 parseFubon 之前、只用 Node 內建模組與共用工具', () => {
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'fubon.mjs'), 'utf8');
+  assert.doesNotMatch(src, /recognizeCaptcha|recognizeValidCaptcha|captureCaptcha|refreshCaptcha|captchaImage|doReGenCode|tesseract|\bocr\b|gemma|screenshot|jpeg|submitLogin|requestTwoFactorOtp|submitTwoFactorOtp|inputOTP|\.type\(|\.press\(|keyboard|egress|node-forge|\bzod\b/i, '不擷取、不辨識、不填寫驗證碼或 OTP');
+  assert.doesNotMatch(src, /doLogin\s*\(|doLogin\?\.\(/, '不呼叫銀行的登入函式'); assert.doesNotMatch(src, /userCaptcha['"]?\)?\.value\s*=|codeBox\.value/, '不填寫驗證碼欄位');
+  assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '沒有新的 npm 套件'); assert.match(src, /from '\.\/browser\.mjs'/); assert.match(src, /from '\.\/util\.mjs'/); assert.match(src, /from 'node:crypto'/); assert.match(src, /all-set-tw/);
+  assert.match(src, /launch\('fubon', \{ headless: false, viewport: VIEWPORT \}\)/); assert.match(src, /const VIEWPORT = \{ width: 1280, height: 900 \}/);
+  assert.match(src, /waitForManualLogin\(browser, \(\) => readFubonLoggedIn\(page\), \{ timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '台北富邦銀行' \}\)/);
+  assert.match(src, /\{ userId: cfg\.userId\.trim\(\)\.toUpperCase\(\), account: cfg\.account, password: cfg\.password \}/, '帶入頁面的只有這三個欄位');
+  assert.match(src, /請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有雙重驗證或重複登入提示也請在視窗中完成，等待最多 3 分鐘）…/);
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseFubon(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const slice = src.slice(src.indexOf('raw = maskIdentity('), src.indexOf('} catch (e) {', src.indexOf('raw = maskIdentity(')));
+  assert.ok(!/cfg\.(?:password|account)|cookies\(/.test(slice), 'onRaw 拿不到密碼、使用者代號與 Cookie');
+  assert.match(src, /finally \{[\s\S]*logoutFubon\(page[\s\S]*await close\(\);/, '一定登出並關閉視窗');
+});
+
+test('台北富邦接上命令列與 App：說明列出 fubon、--auto 略過、狀態標示手動驗證碼、App 提示支援台北富邦', async () => {
+  const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
+  const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon/); assert.match(out, /台北富邦（fubon）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\]/);
+  assert.match(out, /台北富邦銀行（fubon）需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐、台北富邦/);
+  const cli = fs.readFileSync(cliPath, 'utf8');
+  assert.match(cli, /fubon: \{ name: '台北富邦銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
+  assert.match(cli, /bank === 'fubon' \? createFubon\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createFubon \} from '\.\/lib\/fubon\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台北富邦銀行[\s\S]*sync fubon[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐、台北富邦）[\s\S]*略過台新、永豐與台北富邦[\s\S]*lib\/fubon\.mjs/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行（台新、永豐與台北富邦需在電腦上手動輸入圖形驗證碼/);
+  const { bundle } = require('./_bundle.js'), b = bundle({});
+  assert.equal(b.run("bankAllWords().fubon.test('台北富邦銀行') && bankAllWords().fubon.test('北富銀')"), true);
+  if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
+  const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { fubon: { userId: 'A123456789', account: 'u', password: 'p' } } });
+  for (const args of [['sync', '--auto'], ['sync', 'fubon', '--auto']]) {
+    const res = execFileSync(process.execPath, [cliPath, ...args], { env, encoding: 'utf8' });
+    assert.match(res, /台北富邦銀行：需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync fubon）/);
+    assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
+  }
+  assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /台北富邦銀行（手動驗證碼，每天自動同步會略過）：已設定/);
 });
