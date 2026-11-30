@@ -4,11 +4,11 @@
 //
 //   node cli.mjs setup               sign in to 帳小簿 cloud, then add banks (guided)
 //   node cli.mjs login               sign in to 帳小簿 cloud only
-//   node cli.mjs add esun|ctbc|ubot|taishin      save or update one bank's login
-//   node cli.mjs remove esun|ctbc|ubot|taishin   forget one bank's login
+//   node cli.mjs add esun|ctbc|ubot|taishin|sinopac      save or update one bank's login
+//   node cli.mjs remove esun|ctbc|ubot|taishin|sinopac   forget one bank's login
 //   node cli.mjs sync [bank] [--auto] [--show]   sync now (--auto: no questions, for the schedule; --show: show the browser).
 //                                                Every sync saves output/feed-<bank>.json and output/raw-<bank>.json.
-//                                                Banks marked manual (taishin: the user types a picture code) are skipped by --auto.
+//                                                Banks marked manual (taishin, sinopac: the user types a picture code) are skipped by --auto.
 //   node cli.mjs schedule [07:30 ...]  sync every day at these times (Windows Task Scheduler)
 //   node cli.mjs unschedule          remove the daily task
 //   node cli.mjs status              what is set up and how the last syncs went
@@ -24,6 +24,7 @@ import { readSyncConfig, Supa } from './lib/supa.mjs';
 import { buildFeed, feedId } from './lib/feed.mjs';
 import { createCtbc } from './lib/ctbc.mjs';
 import { createEsun } from './lib/esun.mjs';
+import { createSinopac } from './lib/sinopac.mjs';
 import { createTaishin } from './lib/taishin.mjs';
 import { createUbot } from './lib/ubot.mjs';
 
@@ -32,23 +33,27 @@ const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(H
 const OUT_DIR = process.env.ZXB_OUT_DIR || path.join(HERE, 'output');
 const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] }, ubot: { name: '聯邦銀行', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] },
   // manual: the login needs a picture code typed by the user in a visible Edge window, so the daily schedule (--auto) skips it
-  taishin: { name: '台新銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] } };
+  taishin: { name: '台新銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] },
+  sinopac: { name: '永豐銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代碼'], ['password', '網路密碼']] } };
 const TASK = '帳小簿銀行同步';
 // Error codes that mean the bank refused the user id or password.
 const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'UBOT_LOGIN_FAILED']);
+// Help text and hints are built from BANKS, so a new bank shows up everywhere at once.
+const IDS = Object.keys(BANKS), MANUAL = IDS.filter(k => BANKS[k].manual), short = k => BANKS[k].name.replace(/銀行$/, '');
+const BANK_LIST = `${IDS.slice(0, -1).join('、')} 或 ${IDS.at(-1)}`;
 const HELP = `帳小簿銀行同步：在這台電腦登入銀行，把最近三個月的明細和餘額寫進你的帳小簿雲端。
 
   node cli.mjs setup                    第一次使用：登入帳小簿雲端，再設定銀行
   node cli.mjs login                    重新登入帳小簿雲端
-  node cli.mjs add esun | ctbc | ubot | taishin   新增或更新玉山（esun）／中信（ctbc）／聯邦（ubot）／台新（taishin）的登入資料
-  node cli.mjs remove esun | ctbc | ubot | taishin  刪除某家銀行的登入資料
-  node cli.mjs sync [esun|ctbc|ubot|taishin]  現在同步（加 --show 會顯示玉山的瀏覽器畫面）
+  node cli.mjs add ${IDS.join(' | ')}   新增或更新${IDS.map(k => `${short(k)}（${k}）`).join('／')}的登入資料
+  node cli.mjs remove ${IDS.join(' | ')}  刪除某家銀行的登入資料
+  node cli.mjs sync [${IDS.join('|')}]  現在同步（加 --show 會顯示玉山的瀏覽器畫面）
   node cli.mjs schedule [07:30 19:30]   每天固定時間自動同步
   node cli.mjs unschedule               取消每天自動同步
   node cli.mjs status                   查看設定和最近同步的結果
 
-台新銀行（taishin）需要手動輸入圖形驗證碼：執行 node cli.mjs sync taishin 會開啟 Edge 視窗並自動帶入帳密，
-請在視窗中輸入驗證碼並按登入，之後自動讀取資料。每天自動同步（--auto）會略過台新。
+${MANUAL.map(k => `${BANKS[k].name}（${k}）`).join('、')}需要手動輸入圖形驗證碼：執行 node cli.mjs sync <銀行> 會開啟 Edge 視窗並自動帶入帳密，
+請在視窗中輸入驗證碼並按登入，之後自動讀取資料。每天自動同步（--auto）會略過${MANUAL.map(short).join('、')}。
 
 每次同步都會在 ${OUT_DIR} 存出 feed-<銀行>.json（同步結果）與 raw-<銀行>.json（銀行回傳的原始資料，含完整帳號與明細，請勿分享）。
 銀行密碼只用 Windows 加密存在這台電腦（${DIR}），不會上傳。`;
@@ -105,6 +110,7 @@ async function syncBank(supa, secrets, bank, { auto, show }) {
   const connector = bank === 'ctbc' ? createCtbc({ interact, onRaw, onDevice: async d => { secrets.banks.ctbc = { ...secrets.banks.ctbc, ...d }; await saveSecrets(secrets); } })
     : bank === 'ubot' ? createUbot({ onRaw })
     : bank === 'taishin' ? createTaishin({ log, onRaw })
+    : bank === 'sinopac' ? createSinopac({ log, onRaw })
     : createEsun({ log, show, onRaw });
   let result, error, needUser = false;
   if (cfg.paused) {
@@ -177,7 +183,7 @@ async function main(argv) {
     }
     case 'login': await cmdLogin(secrets); return 0;
     case 'add': await cmdAdd(secrets, args[0]); return 0;
-    case 'remove': if (!BANKS[args[0]]) throw new Error('要指定 esun、ctbc、ubot 或 taishin（玉山／中信／聯邦／台新）'); delete secrets.banks[args[0]]; await saveSecrets(secrets); say(`已刪除${BANKS[args[0]].name}的登入資料。`); return 0;
+    case 'remove': if (!BANKS[args[0]]) throw new Error(`要指定 ${BANK_LIST}（${IDS.map(short).join('／')}）`); delete secrets.banks[args[0]]; await saveSecrets(secrets); say(`已刪除${BANKS[args[0]].name}的登入資料。`); return 0;
     case 'sync': if (args[0] && !BANKS[args[0]]) throw new Error(`不支援的銀行：${args[0]}`); return cmdSync(secrets, args[0], { auto: flags.has('--auto'), show: flags.has('--show') });
     case 'schedule': await cmdSchedule(args); return 0;
     case 'unschedule': await cmdUnschedule(); return 0;

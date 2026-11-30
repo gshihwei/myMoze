@@ -348,7 +348,7 @@ test('聯邦接上命令列、說明與 App：ubot 說明、登入被拒會暫�
   assert.match(out, /add esun \| ctbc \| ubot/); assert.match(out, /聯邦（ubot）/); assert.match(out, /sync \[esun\|ctbc\|ubot/);
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
   assert.match(cli, /ubot: \{ name: '聯邦銀行', fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
-  assert.match(cli, /'UBOT_LOGIN_FAILED'/); assert.match(cli, /createUbot\(\{ onRaw \}\)/); assert.match(cli, /esun、ctbc、ubot 或 taishin/);
+  assert.match(cli, /'UBOT_LOGIN_FAILED'/); assert.match(cli, /createUbot\(\{ onRaw \}\)/); assert.match(cli, /要指定 \$\{BANK_LIST\}/);
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /聯邦銀行/);
   assert.match(fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行/);
   const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'ubot.mjs'), 'utf8');
@@ -505,7 +505,7 @@ test('台新原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseTa
 test('台新接上命令列：說明列出 taishin、manual 銀行在 --auto 略過（不連雲端、不算失敗）、狀態標示手動驗證碼', async () => {
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\]/); assert.match(out, /每天自動同步（--auto）會略過台新/);
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\]/); assert.match(out, /每天自動同步（--auto）會略過台新/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /taishin: \{ name: '台新銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /createTaishin\(\{ log, onRaw \}\)/); assert.match(cli, /if \(!opts\.auto \|\| !BANKS\[k\]\.manual\) return true;/);
@@ -521,4 +521,198 @@ test('台新接上命令列：說明列出 taishin、manual 銀行在 --auto 略
   }
   assert.ok(!fs.existsSync(path.join(tmp, 'sync.lock')), '鎖檔已清掉');
   assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /台新銀行（手動驗證碼，每天自動同步會略過）：已設定/);
+});
+
+// ---- 永豐銀行 (sinopac): semi-automatic, the user types the picture code in a visible Edge window ----
+const spEnv = (subInfo, extra = {}) => [{ Header: 'SUCCESS', Message: '', ...extra, SubInfo: subInfo }];
+const spTwdTx = () => spEnv([
+  { DataText1: `${ymd(day(3))} 10:05:00`, DataText2: ymd(day(3)), DataText3: '跨行轉帳', DataText4: '-1,000', DataText5: '12,345', DataText6: '', DataText8: '轉給 0081234567890123' },
+  { DataText1: ymd(day(2)), DataText2: ymd(day(2)), DataText3: '薪資', DataText4: '30000', DataText5: '13,345', DataText6: '' },
+  { DataText1: ymd(day(200)), DataText2: ymd(day(200)), DataText3: '太舊', DataText4: '-5', DataText5: '1', DataText6: '' },
+  { DataText1: ymd(day(1)), DataText2: ymd(day(1)), DataText3: '零元', DataText4: '0', DataText5: '1', DataText6: '' },
+  { DataText1: '2026/02/30', DataText2: '', DataText3: '日期不合法', DataText4: '-9', DataText5: '1', DataText6: '' },
+], { RecordCount: 4 });
+const spEmpty = () => [{ Header: 'FAIL', Message: '查無資料', SubInfo: [], RecordCount: '' }];
+const spAccounts = () => spEnv([{ AcctValue: '10401800123456', AcctText: '活期儲蓄存款', Curr: 'TWD', AvailBalInt: '12,345' }, { AcctValue: '10401800123456', AcctText: '外幣綜合存款', Curr: 'USD', AvailBalInt: '100.5' }]);
+const spPeriod = day(15).slice(0, 7);
+const spCard = () => ({
+  summary: spEnv([{ DataText1: '卡號', DataValue1: '4311-****-****-1111', DataText2: '本期應繳金額', DataValue2: '5,000', DataText3: '最低應繳金額', DataValue3: '500', DataText4: '繳款截止日', DataValue4: ymd(day(-10)) }]),
+  bills: [spEnv([{ DataText1: '帳單年月', DataValue1: spPeriod.replace('-', '/'), DataText2: '本期應繳金額', DataValue2: '5,000', DataText3: '繳款截止日', DataValue3: ymd(day(-10)), DataText4: '結帳日', DataValue4: ymd(day(15)) }], { Last1Mon: spPeriod.replace('-', '') })],
+  accountingInfo: { ResultCode: '00', Result: { BaseData: { STMTDATE: ymd(day(15), ''), DUEDATE: ymd(day(-10), '') }, BillAmounts: [{ CurrencyCode: 'TWD', CURRBAL: '5,000', DUEAMT: '500', TotalPaymentAmt: '2,000' }] } },
+  latest: { ResultCode: '00', Result: { Items: [
+    { AuthDate: ymd(day(5)), AuthTime: '12:30:00', AuthAmt: '400', Memo: '餐廳ABC', AuthResult: '核准', CardNo: '4311********1111', CardName: 'DAWHO現金回饋信用卡' },
+    { AuthDate: ymd(day(1)), AuthTime: '08:00', AuthAmt: '99', Memo: '咖啡店', CardNo: '****2222' },
+    { AuthDate: ymd(day(2)), AuthTime: '20:00', AuthAmt: '150', Memo: '退款 Uber', CardNo: '****1111' },
+  ] } },
+  outstanding: { ResultCode: '00', Result: { Detail: [
+    { TXDATE: ymd(day(5)), DEDATE: ymd(day(4)), AMT: '400', MEMO: '餐廳', CurrencyCode: 'TWD', CardNoLast4: '1111' },
+    { TXDATE: ymd(day(20)), DEDATE: ymd(day(19)), AMT: '1,200', MEMO: '全聯', CurrencyCode: 'TWD', CardNoLast4: '1111' },
+    { TXDATE: ymd(day(18)), DEDATE: ymd(day(18)), AMT: '-3,000', MEMO: '自扣繳款', CurrencyCode: 'TWD', CardNoLast4: '1111' },
+    { TXDATE: ymd(day(10)), DEDATE: ymd(day(9)), AMT: '-50', MEMO: '退貨', CurrencyCode: 'TWD', CardNoLast4: '2222' },
+  ], SubTotal: [{ CurrencyCode: 'TWD', SubTotalAmt: '1,550' }] } },
+});
+const sinopacFixture = () => ({
+  deposits: { accounts: spAccounts(), transactions: [{ AcctValue: '10401800123456', Curr: 'TWD', responses: [spTwdTx()] }, { AcctValue: '10401800123456', Curr: 'USD', responses: [spEmpty()] }] },
+  creditCard: { hasValidCard: true, ...spCard() },
+});
+
+test('永豐資料解析：臺外幣存款、明細正負號與近三個月、信用卡帳單與負債、即時授權由已請款取代（同一個 id）', async () => {
+  const { parseSinopac } = await lib('sinopac.mjs'), { buildFeed } = await lib('feed.mjs'), r = parseSinopac(sinopacFixture());
+  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance, a.name]), [
+    ['sinopac:dep:3456', 'bank', 'TWD', 12345, '永豐活期儲蓄存款 末四碼 3456'], ['sinopac:dep:3456:USD', 'bank', 'USD', 100.5, '永豐外幣綜合存款（USD） 末四碼 3456'],
+    ['sinopac:card', 'card', 'TWD', -4550, '永豐信用卡（末四碼 1111、2222）'],
+  ]);
+  assert.deepEqual(r.accounts[2].bill, { period: spPeriod, amount: 5000, min: 500, due: day(-10), closing: day(15), paid: false });
+  assert.deepEqual(r.tx.map(x => [x.acct, x.date, x.amount, x.currency, x.desc, x.status || '', x.time || '', x.card || '']), [
+    ['sinopac:dep:3456', day(3), -1000, 'TWD', '跨行轉帳', '', '10:05', ''], ['sinopac:dep:3456', day(2), 30000, 'TWD', '薪資', '', '', ''],
+    ['sinopac:card', day(5), -400, 'TWD', '餐廳', '', '12:30', '1111'], ['sinopac:card', day(20), -1200, 'TWD', '全聯', '', '', '1111'],
+    ['sinopac:card', day(18), 3000, 'TWD', '自扣繳款', '', '', ''], ['sinopac:card', day(10), 50, 'TWD', '退貨', '', '', '2222'],
+    ['sinopac:card', day(1), -99, 'TWD', '咖啡店', 'pending', '08:00', '2222'], ['sinopac:card', day(2), 150, 'TWD', '退款 Uber', 'pending', '20:00', '1111'],
+  ]);
+  assert.equal(r.tx[0].party, '轉給 ****0123');
+  const feed = buildFeed(null, { source: 'sinopac', name: '永豐', result: r }).bank;
+  for (const full of ['10401800123456', '0081234567890123']) assert.ok(!JSON.stringify(feed).includes(full), `不含完整號碼 ${full}`);
+  // a pending authorisation keeps its id when the posted row replaces it; the posted row is not duplicated
+  const idOf = res => buildFeed(null, { source: 'sinopac', name: '永豐', result: res }).bank.tx.find(x => x.date === day(5) && x.amount === -400).id;
+  const pendingOnly = sinopacFixture(); pendingOnly.creditCard.outstanding.Result.Detail.shift();
+  const p = parseSinopac(pendingOnly); assert.deepEqual(p.tx.filter(x => x.date === day(5) && x.amount === -400).map(x => [x.desc, x.status]), [['餐廳ABC', 'pending']]);
+  assert.equal(idOf(p), idOf(r), '授權入帳後還是同一筆'); assert.equal(r.tx.filter(x => x.amount === -400).length, 1, '不重複');
+  // the same statement fetched twice is one bill
+  const dup = sinopacFixture(); dup.creditCard.bills.push(structuredClone(dup.creditCard.bills[0])); assert.deepEqual(parseSinopac(dup).accounts[2].bill, r.accounts[2].bill);
+});
+
+test('永豐信用卡：已繳清、溢繳、只有總覽與帳單、小計對不上、無信用卡、格式改變、無存款明細', async () => {
+  const { parseSinopac } = await lib('sinopac.mjs'), card = f => parseSinopac(f).accounts.find(a => a.type === 'card');
+  const paid = sinopacFixture(); paid.creditCard.accountingInfo.Result.BillAmounts[0].TotalPaymentAmt = '5,000';
+  assert.deepEqual([card(paid).balance, card(paid).bill.paid], [-1550, true]);
+  const credit = sinopacFixture(); Object.assign(credit.creditCard.accountingInfo.Result.BillAmounts[0], { CURRBAL: '-200', TotalPaymentAmt: '-' });
+  assert.deepEqual([card(credit).balance, card(credit).bill.paid], [-1350, true], '溢繳是貸方餘額');
+  const bare = sinopacFixture(); for (const k of ['accountingInfo', 'latest', 'outstanding']) delete bare.creditCard[k];
+  assert.deepEqual([card(bare).balance, card(bare).bill.amount, card(bare).bill.paid, card(bare).name], [-5000, 5000, undefined, '永豐信用卡（末四碼 1111）'], '只有總覽與帳單：帳單金額');
+  const mismatch = sinopacFixture(); mismatch.creditCard.outstanding.Result.SubTotal[0].SubTotalAmt = '9,999'; assert.equal(card(mismatch).balance, undefined, '小計對不上就不猜負債');
+  const settled = sinopacFixture(); delete settled.creditCard.accountingInfo; settled.creditCard.summary[0].SubInfo[0].DataValue2 = '0'; settled.creditCard.bills[0][0].SubInfo[0].DataValue2 = '0';
+  assert.deepEqual([card(settled).balance, card(settled).bill.paid], [-1550, true]);
+  const none = sinopacFixture(); none.creditCard = { hasValidCard: false };
+  const r = parseSinopac(none); assert.ok(!r.accounts.some(a => a.type === 'card') && !r.tx.some(t => t.acct === 'sinopac:card'), '沒有有效信用卡就沒有卡片帳戶');
+  const broken = sinopacFixture(); broken.creditCard.latest = { ResultCode: '00', Result: {} }; assert.throws(() => parseSinopac(broken), e => e.name === 'BankError' && e.code === 'SINOPAC_FORMAT');
+  const badAcct = sinopacFixture(); badAcct.deposits.accounts[0].SubInfo[0].Curr = 'XX'; assert.throws(() => parseSinopac(badAcct), e => e.code === 'SINOPAC_FORMAT');
+  const quiet = sinopacFixture(); quiet.deposits.transactions[0].responses = [spEmpty()]; quiet.creditCard = { hasValidCard: false };
+  assert.deepEqual([parseSinopac(quiet).accounts.length, parseSinopac(quiet).tx.length], [2, 0]);
+  assert.deepEqual(parseSinopac({}), { accounts: [], tx: [] });
+});
+
+test('永豐 API 回應判斷：查無資料、失敗、登入逾時、無信用卡、SinoCard 錯誤、Cookie 篩選', async () => {
+  const { readSinopacResponse: read, readSinoCardResponse: card, API, sinopacCookieHeader, normalizeSinopacCurrency } = await lib('sinopac.mjs');
+  const json = o => ({ ok: true, status: 200, contentType: 'application/json; charset=utf-8', text: JSON.stringify(o) });
+  assert.deepEqual(read(API.depositTx, json(spEmpty())), spEmpty(), '查無資料是空明細');
+  assert.throws(() => read(API.depositAccounts, json(spEmpty())), e => e.name === 'BankError' && e.code === 'SINOPAC_API');
+  assert.deepEqual(read(API.depositAccounts, json(spAccounts())), spAccounts());
+  for (const r of [json([{ Header: 'TIMEOUT', Message: '', SubInfo: [] }]), json([{ Header: 'FAIL', Message: '您尚未登入', SubInfo: [] }]), { ok: true, status: 200, contentType: 'text/html', text: '<form id="m_login">' }]) {
+    assert.throws(() => read(API.cardSummary, r), e => e.needUser && e.code === 'SINOPAC_SESSION');
+  }
+  assert.equal(read(API.cardSummary, json([{ Header: 'FAIL', Message: '您目前無有效信用卡', SubInfo: [] }])), undefined);
+  assert.throws(() => read(API.depositAccounts, { ok: false, status: 503, contentType: '' }), e => e.transient === true);
+  assert.throws(() => read(API.depositAccounts, { ok: false, status: 0, timedOut: true }), e => e.code === 'SINOPAC_BUSY');
+  assert.throws(() => read(API.depositAccounts, { ok: true, status: 200, contentType: 'application/json', text: '{bad' }), e => e.code === 'SINOPAC_FORMAT');
+  assert.throws(() => read(API.depositAccounts, json({ nothing: 1 })), e => e.code === 'SINOPAC_FORMAT');
+  assert.deepEqual(card(API.cardLatest, json({ ResultCode: '00', Result: { Items: [] } })).Result, { Items: [] });
+  assert.equal(card(API.cardLatest, json({ ResultCode: '99', ResultMessage: '查無有效信用卡' })), undefined);
+  assert.throws(() => card(API.cardSso, json({ ResultCode: '99', ResultMessage: '系統錯誤' })), e => e.code === 'SINOPAC_SESSION');
+  assert.throws(() => card(API.cardOutstanding, json({ ResultCode: '99', ResultMessage: '系統錯誤' })), e => e.name === 'BankError' && e.code === 'SINOPAC_API');
+  assert.equal(sinopacCookieHeader([{ name: 'a', value: '1', domain: 'm.sinopac.com' }, { name: 'b', value: '2', domain: '.sinopac.com', expires: 1 }, { name: 'c', value: '3', domain: 'evil.com' }, { name: 'd', value: '4', domain: '.sinopac.com', expires: -1 }]), 'a=1; d=4');
+  assert.deepEqual(['000', 'NTD', '840', '美元', 'JPY', 'xyz'].map(normalizeSinopacCurrency), ['TWD', 'TWD', 'USD', 'USD', 'JPY', 'TWD']);
+});
+
+test('永豐登入：先檢查設定、可見 Edge 視窗、只帶入帳密、等使用者手動登入、關窗後用 Cookie 讀取、onRaw 不含身分證與 Cookie', async () => {
+  const { createSinopac } = await lib('sinopac.mjs');
+  let launched = 0;
+  for (const cfg of [{}, { userId: 'A123456789', account: 'u' }, { userId: ' ', account: 'u', password: 'p' }]) {
+    await assert.rejects(createSinopac({ launch: async () => { launched++; } }).sync(cfg), e => e.needUser && e.code === 'SINOPAC_SETUP');
+  }
+  assert.equal(launched, 0, '設定不完整就不開瀏覽器');
+  const cfg = { userId: 'a123456789', account: 'user1', password: 'pw1' };
+  const broken = (connected, seen) => async (name, opts) => { seen.opts = [name, opts]; return { browser: { connected }, page: { goto: async () => { throw new Error('net::ERR'); } }, close: async () => { seen.closed = (seen.closed || 0) + 1; } }; };
+  const s1 = {}, s2 = {}; let raw0;
+  await assert.rejects(createSinopac({ launch: broken(true, s1), onRaw: d => { raw0 = d; } }).sync(cfg), e => e.name === 'BankError' && !e.needUser);
+  assert.deepEqual([s1.closed, raw0], [1, undefined]); assert.equal(s1.opts[0], 'sinopac');
+  assert.deepEqual([s1.opts[1].headless, s1.opts[1].viewport], [false, { width: 430, height: 860, isMobile: true }], '一定是看得見的手機版視窗'); assert.match(s1.opts[1].userAgent, /Android/);
+  await assert.rejects(createSinopac({ launch: broken(false, s2) }).sync(cfg), e => e.needUser && e.code === 'LOGIN_CANCELLED'); assert.equal(s2.closed, 1);
+
+  // the whole flow against a fake bank
+  const events = [], filled = [], calls = []; let urlCalls = 0;
+  const page = {
+    goto: async url => events.push(`goto ${url}`), waitForSelector: async () => undefined, waitForFunction: async () => undefined,
+    evaluate: async (fn, arg) => { if (arg) { filled.push(arg); return { userId: true, account: true, password: true, code: true }; } return false; },
+    url: () => (++urlCalls < 3 ? 'https://m.sinopac.com/m/member/login/m_login.aspx' : 'https://m.sinopac.com/m/m_home.aspx'),
+    cookies: async () => [{ name: 'ASP.NET_SessionId', value: 'sess123', domain: 'm.sinopac.com' }, { name: 'other', value: 'x', domain: 'evil.com' }],
+  };
+  const launch = async () => ({ browser: { connected: true }, page, close: async () => events.push('close') });
+  const res = (body, headers = [['content-type', 'application/json']]) => ({ ok: true, status: 200, headers: new Headers(headers), text: async () => JSON.stringify(body) });
+  const fakeFetch = async (url, init) => {
+    const u = new URL(url), body = String(init.body || ''); events.push('fetch'); calls.push({ path: u.pathname, query: u.search, cookie: init.headers.Cookie, body });
+    const f = spCard();
+    switch (u.pathname) {
+      case '/ws/bank/bankbal/ws_bankbal.ashx': return res(spAccounts());
+      case '/ws/bank/transdetail/ws_transdetailMerge.ashx': return res(new URLSearchParams(body).get('Curr') === 'TWD' ? spTwdTx() : spEmpty());
+      case '/ws/card/cardqry/ws_cardsum.ashx': return res(f.summary);
+      case '/ws/card/cardqry/ws_cardbilling_sp.ashx': return res(f.bills[0]);
+      case '/m/SinoCard/api/security/sso': return res({ ResultCode: '00', Result: { ID: 'A123456789' } }, [['content-type', 'application/json'], ['set-cookie', 'SinoCardToken=t1; Path=/; HttpOnly']]);
+      case '/m/SinoCard/api/security/auth': return res({ ResultCode: '00', Result: {} });
+      case '/m/SinoCard/api/Accounting/LatestTx': return res({ ...f.latest, Result: { ...f.latest.Result, ID: 'A123456789' } });
+      case '/m/SinoCard/api/Accounting/OutstandingDetail': return res(f.outstanding);
+      case '/m/SinoCard/api/accounting/accountinginfo': return res(f.accountingInfo);
+      default: throw new Error(`unexpected ${u.pathname}`);
+    }
+  };
+  const logs = []; let raw;
+  const r = await createSinopac({ launch, fetch: fakeFetch, loginPollMs: 1, log: l => logs.push(l), onRaw: d => { raw = d; } }).sync(cfg);
+  assert.deepEqual(filled, [{ userId: 'A123456789', account: 'user1', password: 'pw1' }], '只帶入身分證字號、使用者代碼與密碼，不含驗證碼');
+  assert.equal(events[0], 'goto https://m.sinopac.com/m/member/login/m_login.aspx'); assert.equal(events[1], 'close', '登入完成先關閉視窗才開始讀取');
+  assert.ok(urlCalls >= 3, '一直等到離開登入頁');
+  assert.ok(logs.includes('永豐銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…'));
+  assert.ok(calls.every(c => c.cookie.includes('ASP.NET_SessionId=sess123') && !c.cookie.includes('other=x')), '只帶永豐的 Cookie');
+  assert.ok(calls.find(c => c.path.endsWith('/LatestTx')).cookie.includes('SinoCardToken=t1'), '記下 SinoCard 的 Cookie');
+  assert.match(calls.find(c => c.path.endsWith('/LatestTx')).body, /"ID":"A123456789"/);
+  const tx = calls.filter(c => c.path.endsWith('ws_transdetailMerge.ashx')).map(c => new URLSearchParams(c.body));
+  assert.deepEqual(tx.map(b => [b.get('Curr'), b.get('EndDate')]), [['TWD', day(0).replace(/-/g, '')], ['USD', day(0).replace(/-/g, '')]]);
+  assert.deepEqual(calls.filter(c => c.path.endsWith('ws_cardbilling_sp.ashx')).map(c => c.query), ['?TxDate=default&TxType=01']);
+  assert.deepEqual(r.accounts.map(a => a.id), ['sinopac:dep:3456', 'sinopac:dep:3456:USD', 'sinopac:card']); assert.equal(r.tx.length, 8);
+  const rawText = JSON.stringify(raw);
+  assert.deepEqual(Object.keys(raw), ['deposits', 'creditCard']);
+  for (const secret of ['A123456789', 'a123456789', 'sess123', 'SinoCardToken', 'pw1', 'user1']) assert.ok(!rawText.includes(secret), `原始資料不含 ${secret}`);
+  // a session that the bank no longer accepts asks the user to log in again
+  const expired = async () => res([{ Header: 'TIMEOUT', Message: '', SubInfo: [] }]); urlCalls = 5;
+  await assert.rejects(createSinopac({ launch, fetch: expired, loginPollMs: 1 }).sync(cfg), e => e.needUser && e.code === 'SINOPAC_SESSION');
+});
+
+test('永豐原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseSinopac 之前、只用 Node 內建模組與共用瀏覽器工具', () => {
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'sinopac.mjs'), 'utf8');
+  assert.doesNotMatch(src, /recognizeCaptcha|captcha|tesseract|\bocr\b|gemma|screenshot|jpeg|imgCode|submitLogin|MMA_Login|\.type\(|\.click\(|\.press\(|keyboard/i, '不擷取、不辨識、不填寫驗證碼，也不替使用者按登入');
+  assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '沒有新的 npm 套件'); assert.match(src, /from '\.\/browser\.mjs'/); assert.match(src, /all-set-tw/);
+  assert.match(src, /launch\('sinopac', \{ headless: false, viewport: VIEWPORT, userAgent: ANDROID_USER_AGENT \}\)/); assert.match(src, /waitForManualLogin\(browser/);
+  assert.match(src, /\{ userId: cfg\.userId\.trim\(\)\.toUpperCase\(\), account: cfg\.account, password: cfg\.password \}/, '帶入頁面的只有這三個欄位');
+  assert.match(src, /請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…/);
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseSinopac(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const slice = src.slice(src.indexOf('raw = maskIdentity('), parse); assert.ok(!slice.includes('cfg') && !slice.includes('client.cookie'), 'onRaw 拿不到帳密與 Cookie');
+});
+
+test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual 銀行在 --auto 略過、狀態標示手動驗證碼、App 提示支援永豐', async () => {
+  const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
+  const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac/); assert.match(out, /永豐（sinopac）/); assert.match(out, /remove esun \| ctbc \| ubot \| taishin \| sinopac/);
+  assert.match(out, /永豐銀行（sinopac）需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐/);
+  const cli = fs.readFileSync(cliPath, 'utf8');
+  assert.match(cli, /sinopac: \{ name: '永豐銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代碼'\], \['password', '網路密碼'\]\] \}/);
+  assert.match(cli, /createSinopac\(\{ log, onRaw \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
+  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin 或 sinopac/.test(String(e.stdout) + String(e.stderr)));
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐）[\s\S]*略過台新與永豐[\s\S]*lib\/sinopac\.mjs/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行/);
+  if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
+  const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { sinopac: { userId: 'A123456789', account: 'u', password: 'p' } } });
+  for (const args of [['sync', '--auto'], ['sync', 'sinopac', '--auto']]) {
+    const res = execFileSync(process.execPath, [cliPath, ...args], { env, encoding: 'utf8' });
+    assert.match(res, /永豐銀行：需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync sinopac）/);
+    assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
+  }
+  assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /永豐銀行（手動驗證碼，每天自動同步會略過）：已設定/);
 });
