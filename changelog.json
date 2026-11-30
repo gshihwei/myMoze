@@ -1,4 +1,5 @@
 [
+{"v":"26.137","date":"2026-11-30","items":["電腦同步程式（bank-agent）新增聯邦銀行 New New Bank（ubot），走純行動 App API（免開瀏覽器、免驗證碼、可自動排程），支援臺幣／外幣活存與定存，以及信用卡帳單、未出帳與即時授權。","帳密被拒時（UBOT_LOGIN_FAILED）自動暫停同步，避免網銀帳號被鎖。","同步結果與原始資料同樣自動存至 bank-agent/output/（feed-ubot.json、raw-ubot.json）。"]},
 {"v":"26.136","date":"2026-11-30","items":["電腦程式（bank-agent）不再需要加 --raw，每次同步（手動 sync、setup 與每天自動同步）都會一律在 bank-agent/output/ 同時存出 feed-<銀行>.json 與 raw-<銀行>.json（僅存本機、不上傳、已忽略不進 Git）。"]},
 {"v":"26.135","date":"2026-11-30","items":["電腦程式（bank-agent）每次同步後，會在 bank-agent/output/ 另存一份整理後的結果（feed-<銀行>.json，已遮罩長數字）。","新增 --raw 參數（node cli.mjs sync [esun|ctbc] --raw）：在解析之前另存銀行回傳的原始資料（output/raw-<銀行>.json，不含密碼與登入憑證），方便查閱原始欄位或除錯。","bank-agent/output/ 已加入 .gitignore，不會被 Git 提交。"]},
 {"v":"26.134","date":"2026-11-30","items":["跨行轉（含轉出／轉入）會依明細中的銀行或帳戶名稱（如永豐銀），或自動比對另一家已同步銀行的同額反向明細，直接判斷為銀行間轉帳並避免兩端重複入帳。","委代扣（含 ACH／eACH／代扣繳）在非信用卡費或明確生活繳費／保費時，視為轉帳到自己其他銀行帳戶。","轉帳存預設判斷為 ATM 現金存款（存款 ← 錢包），若明細指明其他銀行帳戶或有同步對手明細則判為銀行間轉入。"]},

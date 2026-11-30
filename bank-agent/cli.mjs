@@ -4,8 +4,8 @@
 //
 //   node cli.mjs setup               sign in to 帳小簿 cloud, then add banks (guided)
 //   node cli.mjs login               sign in to 帳小簿 cloud only
-//   node cli.mjs add esun|ctbc       save or update one bank's login
-//   node cli.mjs remove esun|ctbc    forget one bank's login
+//   node cli.mjs add esun|ctbc|ubot      save or update one bank's login
+//   node cli.mjs remove esun|ctbc|ubot   forget one bank's login
 //   node cli.mjs sync [bank] [--auto] [--show]   sync now (--auto: no questions, for the schedule; --show: show the browser).
 //                                                Every sync saves output/feed-<bank>.json and output/raw-<bank>.json.
 //   node cli.mjs schedule [07:30 ...]  sync every day at these times (Windows Task Scheduler)
@@ -23,21 +23,22 @@ import { readSyncConfig, Supa } from './lib/supa.mjs';
 import { buildFeed, feedId } from './lib/feed.mjs';
 import { createCtbc } from './lib/ctbc.mjs';
 import { createEsun } from './lib/esun.mjs';
+import { createUbot } from './lib/ubot.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '..');
 // Local copies of each sync (feed-<bank>.json and raw-<bank>.json, written on every sync). Ignored by git: /bank-agent/output/.
 const OUT_DIR = process.env.ZXB_OUT_DIR || path.join(HERE, 'output');
-const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] } };
+const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] }, ubot: { name: '聯邦銀行', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] } };
 const TASK = '帳小簿銀行同步';
 // Error codes that mean the bank refused the user id or password.
-const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM']);
+const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'UBOT_LOGIN_FAILED']);
 const HELP = `帳小簿銀行同步：在這台電腦登入銀行，把最近三個月的明細和餘額寫進你的帳小簿雲端。
 
   node cli.mjs setup                    第一次使用：登入帳小簿雲端，再設定銀行
   node cli.mjs login                    重新登入帳小簿雲端
-  node cli.mjs add esun | ctbc          新增或更新玉山（esun）／中信（ctbc）的登入資料
-  node cli.mjs remove esun | ctbc       刪除某家銀行的登入資料
-  node cli.mjs sync [esun|ctbc]         現在同步（加 --show 會顯示瀏覽器畫面）
+  node cli.mjs add esun | ctbc | ubot   新增或更新玉山（esun）／中信（ctbc）／聯邦（ubot）的登入資料
+  node cli.mjs remove esun | ctbc | ubot  刪除某家銀行的登入資料
+  node cli.mjs sync [esun|ctbc|ubot]    現在同步（加 --show 會顯示玉山的瀏覽器畫面）
   node cli.mjs schedule [07:30 19:30]   每天固定時間自動同步
   node cli.mjs unschedule               取消每天自動同步
   node cli.mjs status                   查看設定和最近同步的結果
@@ -94,7 +95,9 @@ async function syncBank(supa, secrets, bank, { auto, show }) {
   const b = BANKS[bank], cfg = secrets.banks[bank], interact = !auto && process.stdin.isTTY ? { ask, say } : null;
   // Runs before parsing, so the bank's data is kept even when parsing fails. Only bank responses: no login, no tokens.
   const onRaw = data => { const f = writeOutput(`raw-${bank}.json`, { at: new Date().toISOString(), source: bank, raw: data }); if (f) log(`${b.name}：原始資料已存到 ${f}（含完整帳號與明細，請勿分享或上傳）`); };
-  const connector = bank === 'ctbc' ? createCtbc({ interact, onRaw, onDevice: async d => { secrets.banks.ctbc = { ...secrets.banks.ctbc, ...d }; await saveSecrets(secrets); } }) : createEsun({ log, show, onRaw });
+  const connector = bank === 'ctbc' ? createCtbc({ interact, onRaw, onDevice: async d => { secrets.banks.ctbc = { ...secrets.banks.ctbc, ...d }; await saveSecrets(secrets); } })
+    : bank === 'ubot' ? createUbot({ onRaw })
+    : createEsun({ log, show, onRaw });
   let result, error, needUser = false;
   if (cfg.paused) {
     // Banks lock online banking after a few wrong passwords: after one rejected login, stop trying until the user re-enters it.
@@ -160,7 +163,7 @@ async function main(argv) {
     }
     case 'login': await cmdLogin(secrets); return 0;
     case 'add': await cmdAdd(secrets, args[0]); return 0;
-    case 'remove': if (!BANKS[args[0]]) throw new Error('要指定 esun 或 ctbc'); delete secrets.banks[args[0]]; await saveSecrets(secrets); say(`已刪除${BANKS[args[0]].name}的登入資料。`); return 0;
+    case 'remove': if (!BANKS[args[0]]) throw new Error('要指定 esun、ctbc 或 ubot（玉山／中信／聯邦）'); delete secrets.banks[args[0]]; await saveSecrets(secrets); say(`已刪除${BANKS[args[0]].name}的登入資料。`); return 0;
     case 'sync': if (args[0] && !BANKS[args[0]]) throw new Error(`不支援的銀行：${args[0]}`); return cmdSync(secrets, args[0], { auto: flags.has('--auto'), show: flags.has('--show') });
     case 'schedule': await cmdSchedule(args); return 0;
     case 'unschedule': await cmdUnschedule(); return 0;

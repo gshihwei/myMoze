@@ -1,0 +1,4 @@
+V26.137（銀行同步：新增聯邦銀行 New New Bank）
+- 電腦同步程式（bank-agent）新增聯邦銀行 New New Bank（ubot），走純行動 App API（免開瀏覽器、免驗證碼、可自動排程），支援臺幣／外幣活存與定存，以及信用卡帳單、未出帳與即時授權。
+- 帳密被拒時（UBOT_LOGIN_FAILED）自動暫停同步，避免網銀帳號被鎖。
+- 同步結果與原始資料同樣自動存至 bank-agent/output/（feed-ubot.json、raw-ubot.json）。
