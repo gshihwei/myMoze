@@ -8,8 +8,8 @@
 //   node cli.mjs remove esun|ctbc|ubot|taishin|sinopac|fubon|cathay   forget one bank's login
 //   node cli.mjs sync [bank] [--auto] [--show]   sync now (--auto: no questions, for the schedule; --show: show the browser).
 //                                                Every sync saves output/feed-<bank>.json and output/raw-<bank>.json.
-//                                                Banks marked manual (taishin, sinopac, fubon, cathay: the user finishes the
-//                                                login by hand in a visible Edge window) are skipped by --auto.
+//                                                Banks marked manual (ubot, taishin, sinopac, fubon, cathay: the user
+//                                                finishes the login by hand in a visible Edge window) are skipped by --auto.
 //   node cli.mjs schedule [07:30 ...]  sync every day at these times (Windows Task Scheduler)
 //   node cli.mjs unschedule          remove the daily task
 //   node cli.mjs status              what is set up and how the last syncs went
@@ -34,15 +34,16 @@ import { createUbot } from './lib/ubot.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '..');
 // Local copies of each sync (feed-<bank>.json and raw-<bank>.json, written on every sync). Ignored by git: /bank-agent/output/.
 const OUT_DIR = process.env.ZXB_OUT_DIR || path.join(HERE, 'output');
-const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] }, ubot: { name: '聯邦銀行', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] },
+const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] },
   // manual: the login needs a picture code typed by the user in a visible Edge window, so the daily schedule (--auto) skips it
+  ubot: { name: '聯邦銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網路密碼']] },
   taishin: { name: '台新銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] },
   sinopac: { name: '永豐銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代碼'], ['password', '網路密碼']] },
   fubon: { name: '台北富邦銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] },
   cathay: { name: '國泰世華銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] } };
 const TASK = '帳小簿銀行同步';
 // Error codes that mean the bank refused the user id or password.
-const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'UBOT_LOGIN_FAILED']);
+const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM']);
 // Help text and hints are built from BANKS, so a new bank shows up everywhere at once.
 const IDS = Object.keys(BANKS), MANUAL = IDS.filter(k => BANKS[k].manual), short = k => BANKS[k].name.replace(/銀行$/, '');
 const BANK_LIST = `${IDS.slice(0, -1).join('、')} 或 ${IDS.at(-1)}`;
@@ -113,7 +114,7 @@ async function syncBank(supa, secrets, bank, { auto, show }) {
   // Runs before parsing, so the bank's data is kept even when parsing fails. Only bank responses: no login, no tokens.
   const onRaw = data => { const f = writeOutput(`raw-${bank}.json`, { at: new Date().toISOString(), source: bank, raw: data }); if (f) log(`${b.name}：原始資料已存到 ${f}（含完整帳號與明細，請勿分享或上傳）`); };
   const connector = bank === 'ctbc' ? createCtbc({ interact, onRaw, onDevice: async d => { secrets.banks.ctbc = { ...secrets.banks.ctbc, ...d }; await saveSecrets(secrets); } })
-    : bank === 'ubot' ? createUbot({ onRaw })
+    : bank === 'ubot' ? createUbot({ log, onRaw })
     : bank === 'taishin' ? createTaishin({ log, onRaw })
     : bank === 'sinopac' ? createSinopac({ log, onRaw })
     : bank === 'fubon' ? createFubon({ log, onRaw })

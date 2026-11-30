@@ -154,7 +154,7 @@ test('Windows 加密存放：檔案裡沒有明文，可以解回來', { skip: p
 });
 test('登入被銀行拒絕後暫停：不再自動登入，狀態會提示重新輸入', { skip: process.platform !== 'win32' }, async () => {
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
-  assert.match(cli, /LOGIN_REJECTED = new Set\(\['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'UBOT_LOGIN_FAILED'\]\)/); assert.match(cli, /if \(cfg\.paused\)/); assert.match(cli, /delete cfg\.paused/);
+  assert.match(cli, /LOGIN_REJECTED = new Set\(\['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM'\]\)/); assert.match(cli, /if \(cfg\.paused\)/); assert.match(cli, /delete cfg\.paused/);
   const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { ctbc: { userId: 'A1', account: 'u', password: 'p', paused: true } } });
   const out = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs'), 'status'], { env: { ...process.env, ZXB_BANK_DIR: tmp }, encoding: 'utf8' });
   assert.match(out, /中國信託：已暫停（上次登入被拒絕，執行 node cli\.mjs add ctbc 重新輸入）/);
@@ -164,196 +164,324 @@ test('命令列說明是中文，不帶參數不會出錯', () => {
   assert.match(out, /node cli\.mjs setup/); assert.match(out, /銀行密碼只用 Windows 加密/);
 });
 
-// ---- 聯邦銀行 New New Bank (ubot) ----
-const roc = d => `${Number(d.slice(0, 4)) - 1911}${d.slice(5, 7)}${d.slice(8, 10)}`;
-const ubotKeys = { pw: crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }), k1: crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }), k2: crypto.randomBytes(16) };
-const der64 = (k, type) => k.export({ type, format: 'der' }).toString('base64');
-const rsaDec = (key, b64) => crypto.privateDecrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(b64, 'base64'));
-// Reverses encryptUbotRequest: p2 → iv with k1, p1 → AES-OFB with k2 and iv, then strips the PKCS#7 padding.
-function ubotDecryptRequest({ p1, p2 }, k1Private = ubotKeys.k1.privateKey, k2 = ubotKeys.k2) {
-  const iv = rsaDec(k1Private, p2).toString('utf8'), d = crypto.createDecipheriv(`aes-${k2.length * 8}-ofb`, k2, Buffer.from(iv, 'utf8')); d.setAutoPadding(false);
-  const padded = Buffer.concat([d.update(Buffer.from(p1, 'base64')), d.final()]), pad = padded.at(-1);
-  assert.equal(padded.length % 16, 0); assert.ok(pad >= 1 && pad <= 16 && padded.subarray(-pad).every(b => b === pad), 'PKCS#7 padding');
-  return { iv, data: JSON.parse(padded.subarray(0, -pad).toString('utf8')) };
-}
-const ubotPeriod = day(20).slice(0, 7).replace('-', '');
-const ubotFixture = () => ({
-  twdSummary: { Account: '0001234567890123', AccountBal: '12,345', AvailableBal: '12,000' },
-  twdTransactions: [
-    { TraDate: ymd(day(3)), TraDateTime: `${ymd(day(3))} 10:05:00`, TraType: '1', Expenditure: '500', Income: '0', Balance: '12,345', TraSum: '跨行轉帳', PS: '房租', Summary: '(0081234567890)', is1400: 'N', ToBankCode: '008' },
-    { TraDate: roc(day(2)), TraType: '2', Expenditure: '0', Income: '３００００', TraSum: '薪資' },
-    { TraDate: ymd(day(200)), TraType: '2', Income: '1', TraSum: '太舊' },
-    { TraDate: ymd(day(1)), TraType: '1', Expenditure: '0', TraSum: '零元' },
+// ---- 聯邦銀行 (ubot) 個人網銀 www.ubot.com.tw: semi-automatic, the user types the picture code in a visible Edge window ----
+const roc = d => `${Number(d.slice(0, 4)) - 1911}${d.slice(5, 7)}${d.slice(8, 10)}`; // 1151127
+const ubOk = (RespBody = {}) => ({ RespCode: { RtnCode: '0000', RtnDesc: '交易成功' }, RespBody });
+const ubFail = (RtnCode, RtnDesc = '') => ({ RespCode: { RtnCode, RtnDesc }, RespBody: {} });
+const UB_TWD = '012200001234', UB_TD = '012600005678', UB_FX = '012530004321';
+const ubDeposits = () => ({
+  twdAccounts: ubOk({
+    NTList: [
+      { Account: UB_TWD, Branch: '012', AccountType: '活期儲蓄存款', AccountBal: '*****12,345.00', AvailableBal: '12,000' },
+      { Account: UB_TD, Branch: '012', AccountType: '聯邦定期存款', AvailableBal: '100,000' },
+    ],
+    LoanList: [{ Account: '012700009999', AccountBal: '500,000' }],
+  }),
+  fxAccounts: ubOk({ FTList: [
+    { Account: UB_FX, Branch: '012', AccountType: '外幣活期存款', Currency: '美元/USD', AccountBal: '1,234.56', AvailableBal: '1,000' },
+    { Account: UB_FX, Branch: '012', Currency: '日圓', AvailableBal: '500,000' },
+  ] }),
+  twdTransactions: [{ acctNo: UB_TWD, payload: ubOk({ NTDetailList: [
+    { TraDate: ymd(day(3)), TraTime: '10:05:00', Summary: '跨行轉帳', Expenditure: '*******500.00', Income: '', Balance: '12,345.00', TraSum: '房租', PS: '十二月' },
+    { AccountDate: roc(day(2)), TraTime: '093000', Summary: '薪資', Expenditure: '', Income: '30,000', Balance: '42,345' },
+    { TraDate: ymd(day(200)), Summary: '太舊', Income: '1' },
+    { TraDate: ymd(day(1)), Summary: '零元', Expenditure: '0', Income: '0' },
+  ] }) }],
+  fxTransactions: [{ acctNo: UB_FX, payload: ubOk({ FTDetailList: [
+    { TxnDate: ymd(day(4)), CurrencyEName: 'USD', CurrencyCName: '美元', Expenditure: '', Income: '100.50', Balance: '1,234.56', TraSum: '外幣存入', Memo: '換匯' },
+    { TxnDate: ymd(day(5), '-'), CurrencyCName: '日幣', Expenditure: '*****1,000', Income: '0', Balance: '500,000', Memo: '提款' },
+    { TxnDate: ymd(day(200)), CurrencyEName: 'USD', Income: '9', TraSum: '太舊' },
+    { TxnDate: ymd(day(6)), CurrencyEName: 'USD', Income: '0', Expenditure: '0', TraSum: '零元' },
+    { TxnDate: ymd(day(7)), CurrencyEName: 'EUR', Income: '5', TraSum: '沒有這個幣別的帳戶' },
+  ] }) }],
+});
+const ubSummary = () => ({ crLmt: '100,000', avalCrLmt: '97,000', payAmt: '3,000', minAmt: '300', CTDpayAmt: '1,000', dueDate: ymd(day(-10)), hasBill: 'Y' });
+const ubCard = () => ({
+  hasCreditCard: true,
+  summary: ubOk({ CardList: [ubSummary()] }),
+  billDates: ubOk({ DateList: ['P1', 'P2'] }),
+  bills: [ // oldest first: the parser must find the newest statement itself
+    { date: 'P2', payload: ubOk({ CardHeader: { stmtDate: ymd(day(50)), currBal: '100' }, CardList: [
+      { cardNo: '1111', effectDate: '99999999', postDate: ymd(day(55)), txAmt: '100', txDesc: '超商' },
+      { cardNo: '1111', effectDate: ymd(day(200)), txAmt: '88', txDesc: '太舊' },
+    ] }) },
+    { date: 'P1', payload: ubOk({ CardHeader: { stmtDate: ymd(day(20)), dueDate: ymd(day(-9)), currBal: '3,000', dueAmt: '333', finCharge: '15', lateCharge: '0' }, CardList: [
+      { cardNo: '4563-****-****-1111', effectDate: ymd(day(30)), postDate: ymd(day(29)), txAmt: '1,200', txDesc: '全聯' },
+      { effectDate: ymd(day(25)), txAmt: '-1,800', txDesc: '繳款' },
+    ] }) },
   ],
-  twdTimeDeposit: { CtList: [{ CtIdNo: 'TD00012345', CtAmt: '100000', CtType: '整存整付' }, { CtIdNo: 'TD9', CtAmt: '0' }] },
-  fxSummary: { Account: '0009876543210', FTList: [{ CurrencyEnglish: 'USD', CurrencyNum: '13', Balance: '1,234.56' }] },
-  fxTransactions: [{ accountNumber: '0009876543210', currency: 'USD', payload: { FTDetailList: [{ TxnDate: ymd(day(4)), Expenditure: '0', Income: '100.5', TraSum: '外幣存入', Memo: '換匯' }] } }],
-  fxTimeDeposit: { FCTList: [{ VchrNo: 'FX0009', Currency: 'JPY', Amt: '500000' }] },
-  cardList: { ErCode_1: '0000', CardTypeList: [{ CardNo: '4563********1111', CardName: '賴點卡' }, { CardNo: '5555********2222' }] },
-  cardSummary: { BillList: [{ CurrBal: '3000', CTDPayAmt: '1000', UnsettleAmt: '800', HasBill: 'Y', DueDate: ymd(day(-10)) }] },
-  cardUnbilled: { UnbillList: [
-    { CardNo: '****1111', TxAmt: '300', EffectiveDate: ymd(day(5)), PostingDate: ymd(day(4)), TxDesc: '餐廳' },
-    { TxCode: '05', TxAmt: '999', EffectiveDate: '99999999', TxDesc: '查證中款項' },
-    { CardNo: '2222', TxAmt: '-50', EffectiveDate: ymd(day(6)), TxDesc: '退貨' },
-  ] },
-  statementHeaders: { HeaderInfo: [{ Date: ubotPeriod }] },
-  statements: [{ period: ubotPeriod, payload: { HeaderInfo: [{ CurrBal: '3000', DueAmt: '300', CTDPayAmt: '0', DueDate: ymd(day(-10)), StmtDate: ymd(day(20)) }], BillList: [
-    { CardNo: '1111', TxAmt: '1200', EffectiveDate: ymd(day(30)), PostingDate: ymd(day(29)), TxDesc: '全聯' },
-    { TxAmt: '-1800', EffectiveDate: ymd(day(25)), TxDesc: '繳款－謝謝' },
-  ] } }],
-  realtimeAuth: { CardBillList: [{ CardNo: '1111', Amt: '300', DateTime: `${ymd(day(5))} 12:30:00`, StoreName: '餐廳ABC' }, { CardNo: '2222', Amt: '99', DateTime: `${ymd(day(1))} 08:00`, StoreName: '咖啡' }] },
+  unbilled: ubOk({ CardSum: '800', DispStmtAmt: '3,000', CardList: [
+    { cardNo: '****2222', effectiveDate: ymd(day(5)), postingDate: ymd(day(4)), txAmt: '300', txDesc: '餐廳' },
+    { cardNo: '2222', effectiveDate: '99999999', postingDate: ymd(day(4)), txAmt: '-50', typeName: '退貨' },
+    { cardNo: '1111', effectiveDate: ymd(day(30)), txAmt: '1,200', txDesc: '全聯' },
+  ] }),
 });
 
-test('聯邦加解密：全形轉半形、sid 補 A、deviceUuid、密碼 RSA、請求 AES-OFB + PKCS#7 與 RSA 包 iv', async () => {
-  const u = await lib('ubot.mjs');
-  assert.equal(u.normalizeHalfWidth('　Ａ１２３ｂｃ！　'), 'A123bc!');
-  assert.equal(u.formatUbotSid('ａ123456789'), 'A123456789A'); assert.equal(u.formatUbotSid('B12345678A'), 'B12345678A');
-  assert.equal(u.deriveUbotDeviceUuid('a123456789'), crypto.createHash('sha256').update('tfh-ubot-A123456789A').digest('hex')); assert.match(u.deriveUbotDeviceUuid('A123456789'), /^[0-9a-f]{64}$/);
-  for (const type of ['pkcs1', 'spki']) assert.equal(rsaDec(ubotKeys.pw.privateKey, u.encryptUbotPassword('ｐｗ1234', der64(ubotKeys.pw.publicKey, type))).toString(), 'pw1234');
-  const send = { sid: 'A123456789A', nickName: '使用者', n: 1 }, k1 = der64(ubotKeys.k1.publicKey, 'spki');
-  const { p1, p2 } = u.encryptUbotRequest(send, k1, ubotKeys.k2.toString('base64'), '1234567890123456');
-  assert.deepEqual(ubotDecryptRequest({ p1, p2 }), { iv: '1234567890123456', data: send });
-  // Same bytes as CryptoJS AES/OFB/Pkcs7: OFB over the padded text, so the ciphertext is a whole number of blocks
-  const plain = Buffer.from(JSON.stringify(send)), pl = 16 - (plain.length % 16), c = crypto.createCipheriv('aes-128-ofb', ubotKeys.k2, Buffer.from('1234567890123456'));
-  assert.equal(p1, Buffer.concat([c.update(Buffer.concat([plain, Buffer.alloc(pl, pl)])), c.final()]).toString('base64'));
-  const key32 = crypto.randomBytes(32), r = u.encryptUbotRequest({ a: '中文' }, k1, key32.toString('base64'));
-  const back = ubotDecryptRequest(r, ubotKeys.k1.privateKey, key32); assert.match(back.iv, /^\d{16}$/); assert.deepEqual(back.data, { a: '中文' });
-  assert.throws(() => u.encryptUbotPassword('pw1234', 'not a key!'), e => e.name === 'BankError');
-  assert.throws(() => u.encryptUbotPassword('pw1234', ''), e => e.name === 'BankError');
-  assert.throws(() => u.encryptUbotRequest({}, k1, Buffer.alloc(10).toString('base64')), e => e.name === 'BankError');
-  assert.throws(() => u.encryptUbotRequest({}, '', ubotKeys.k2.toString('base64')), e => e.name === 'BankError');
-  assert.throws(() => u.encryptUbotRequest({}, k1, ubotKeys.k2.toString('base64'), '12ab'));
-});
-
-test('聯邦資料解析：臺外幣活存定存、明細正負號、信用卡帳單與負債、即時授權由入帳取代（同一個 id）', async () => {
-  const { parseUbot } = await lib('ubot.mjs'), { buildFeed } = await lib('feed.mjs'), r = parseUbot(ubotFixture());
-  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance]), [
-    ['ubot:dep:0123', 'bank', 'TWD', 12345], ['ubot:td:0123:2345', 'bank', 'TWD', 100000], ['ubot:dep:3210:USD', 'bank', 'USD', 1234.56], ['ubot:td:0123:JPY', 'bank', 'JPY', 500000], ['ubot:card', 'card', 'TWD', -2800],
+test('聯邦個人網銀存款解析：臺幣活存定存、外幣多幣別、明細正負號／時間／附註／星號千分位／近三個月', async () => {
+  const u = await lib('ubot.mjs'), now = new Date(), r = u.parseUbot(ubDeposits(), now);
+  assert.deepEqual(r.accounts.map(a => [a.id, a.name, a.type, a.currency, a.balance]), [
+    ['ubot:dep:1234', '聯邦活期儲蓄存款 末四碼 1234', 'bank', 'TWD', 12345],
+    ['ubot:dep:5678', '聯邦定期存款 末四碼 5678', 'bank', 'TWD', 100000],
+    ['ubot:dep:4321:USD', '聯邦外幣活期存款（USD） 末四碼 4321', 'bank', 'USD', 1234.56],
+    ['ubot:dep:4321:JPY', '聯邦外幣存款（JPY） 末四碼 4321', 'bank', 'JPY', 500000],
   ]);
-  assert.equal(r.accounts[0].name, '聯邦 New New Bank 末四碼 0123'); assert.equal(r.accounts[4].name, '聯邦信用卡（末四碼 1111、2222）');
-  assert.deepEqual(r.accounts[4].bill, { period: `${ubotPeriod.slice(0, 4)}-${ubotPeriod.slice(4)}`, amount: 3000, min: 300, due: day(-10), closing: day(20), paid: false });
-  const t = r.tx.map(x => [x.acct, x.date, x.amount, x.desc, x.status || '', x.time || '', x.card || '']);
-  assert.deepEqual(t, [
-    ['ubot:dep:0123', day(3), -500, '跨行轉帳', '', '10:05', ''], ['ubot:dep:0123', day(2), 30000, '薪資', '', '', ''],
-    ['ubot:dep:3210:USD', day(4), 100.5, '外幣存入', '', '', ''],
-    ['ubot:card', day(30), -1200, '全聯', '', '', '1111'], ['ubot:card', day(25), 1800, '繳款-謝謝', '', '', ''], // descriptions are normalised to half-width
-    ['ubot:card', day(5), -300, '餐廳', '', '12:30', '1111'], ['ubot:card', day(6), 50, '退貨', '', '', '2222'], ['ubot:card', day(1), -99, '咖啡', 'pending', '08:00', '2222'],
+  assert.deepEqual(r.tx.map(t => [t.acct, t.date, t.time, t.amount, t.currency, t.desc, t.party || '']), [
+    ['ubot:dep:1234', day(3), '10:05', -500, 'TWD', '跨行轉帳', '房租 十二月'],
+    ['ubot:dep:1234', day(2), '09:30', 30000, 'TWD', '薪資', ''],
+    ['ubot:dep:4321:USD', day(4), '', 100.5, 'USD', '外幣存入', '換匯'],
+    ['ubot:dep:4321:JPY', day(5), '', -1000, 'JPY', '提款', ''],
   ]);
-  assert.equal(r.tx[0].party, '房租 008 …7890'); assert.equal(r.tx[2].party, '換匯');
-  assert.ok(!JSON.stringify(r).includes('0001234567890123') && !JSON.stringify(r.accounts).includes('0009876543210'), '不含完整帳號');
-  // Before the purchase is listed as unbilled, it is a pending authorisation with the same id
-  const f = ubotFixture(); f.cardUnbilled.UnbillList = []; const pendingOnly = parseUbot(f);
-  assert.deepEqual(pendingOnly.tx.filter(x => x.acct === 'ubot:card' && x.status === 'pending').map(x => [x.date, x.amount, x.desc]), [[day(5), -300, '餐廳ABC'], [day(1), -99, '咖啡']]);
-  const idOf = res => buildFeed(null, { source: 'ubot', name: '聯邦', result: res }).bank.tx.find(x => x.date === day(5) && x.amount === -300).id;
-  assert.equal(idOf(pendingOnly), idOf(r), '授權入帳後還是同一筆');
-  // ...and keeps it when the unbilled row moves onto a statement
-  const g = ubotFixture(); g.statements[0].payload.BillList.push(g.cardUnbilled.UnbillList.shift()); assert.equal(idOf(parseUbot(g)), idOf(r));
-  // Without the summary: newest statement balance + unbilled spending
-  const h = ubotFixture(); delete h.cardSummary; assert.equal(parseUbot(h).accounts.at(-1).balance, -3250);
-  // No credit card, no card account; a missing TWD balance is a format change
-  const k = ubotFixture(); k.cardList = { ErCode_1: 'NSCRD', ErCode_2: '0021' }; assert.ok(!parseUbot(k).accounts.some(a => a.type === 'card'));
-  assert.throws(() => parseUbot({ ...ubotFixture(), twdSummary: {} }), e => e.name === 'BankError');
+  assert.ok(r.tx.every(t => /^ubot-dep:[0-9a-f]{16}:1$/.test(t.key)));
+  assert.equal(new Set(r.tx.map(t => t.key)).size, r.tx.length);
+  assert.deepEqual(u.parseUbot(ubDeposits(), now), r, '同樣資料得到同樣的 key');
+  const twice = ubDeposits(), rows = twice.twdTransactions[0].payload.RespBody.NTDetailList; rows.push({ ...rows[0] });
+  const same = u.parseUbot(twice, now).tx.filter(t => t.amount === -500);
+  assert.deepEqual(same.map(t => t.key), [r.tx[0].key, r.tx[0].key.replace(/1$/, '2')], '相同的兩筆用序號區分');
+  const text = JSON.stringify(r);
+  for (const acct of [UB_TWD, UB_TD, UB_FX]) assert.ok(!text.includes(acct), '不含完整帳號');
+
+  assert.deepEqual(['1,234.50', '*******100.00', '(50)', '50-', '-7', 'NT$ 99', '１２３', 0].map(u.parseUbotAmount), [1234.5, 100, -50, -50, -7, 99, 123, 0]);
+  for (const v of ['', '  ', '-', 'abc', undefined, null]) assert.equal(u.parseUbotAmount(v), undefined);
+  assert.deepEqual(['20261127', '2026/11/27', '2026-11-27', '115/11/27', '1151127'].map(u.parseUbotDate), Array(5).fill('2026-11-27'));
+  for (const v of ['99999999', '', undefined]) assert.equal(u.parseUbotDate(v), undefined);
+  assert.deepEqual(['USD', ' usd ', '美金', '美元/USD', '日幣', '歐元', '人民幣', '紐西蘭幣', '南非幣', '瑞士法郎', '泰銖'].map(u.normalizeUbotCurrency), ['USD', 'USD', 'USD', 'USD', 'JPY', 'EUR', 'CNY', 'NZD', 'ZAR', 'CHF', 'THB']);
+  assert.equal(u.normalizeUbotCurrency(''), undefined); assert.equal(u.normalizeUbotCurrency('不明'), undefined);
+  assert.equal(u.maskUbotText('<b>轉帳</b>&nbsp;0081234567890'), '轉帳 ****7890');
+  assert.doesNotMatch(u.maskUbotText('戶名 A123456789'), /A123456789/);
+  assert.deepEqual(u.maskIdentity({ a: ['x a123456789 y', { b: 'B223456789' }], n: 1 }, ['A123456789']), { a: ['x [身分證已遮罩] y', { b: '[身分證已遮罩]' }], n: 1 });
+  assert.deepEqual(u.ubotDateRange(new Date('2026-05-31T04:00:00Z')), { startDay: '2026-02-28', endDay: '2026-05-31', beginDate: '20260228', endDate: '20260531' });
 });
 
-// A fake New New Bank: checks the encrypted login and answers each API with ubotFixture() data, recording every request.
-const fakeUbot = (o, calls) => async (url, init) => {
-  const u = new URL(url), api = u.pathname.split('/').pop(), body = JSON.parse(init.body), F = ubotFixture();
-  calls.push({ api, origin: u.origin, path: u.pathname, body, raw: String(init.body), headers: init.headers, redirect: init.redirect });
-  const res = (ResBody, { code = '0000', msg = '', status = 200, headers = {} } = {}) => ({ status, ok: status >= 200 && status < 300, headers: new Headers(headers), body: new Response(JSON.stringify({ ResCode: { RtnCode: code, RtnDesc: msg }, ResBody })).body });
-  if (o.fail?.[api]) return res({}, { code: o.fail[api] });
-  switch (api) {
-    case 'NNBCM000007': return res({ PublicKey: der64(ubotKeys.pw.publicKey, 'pkcs1') });
-    case 'NNBCM000011': return res({ k1: der64(ubotKeys.k1.publicKey, 'spki'), k2: ubotKeys.k2.toString('base64') });
-    case 'NNBI010101': {
-      const { data } = ubotDecryptRequest(body); o.login = { ...data, password: rsaDec(ubotKeys.pw.privateKey, data.miMa).toString() };
-      return res({ FlagList: o.flags || {} }, { code: o.loginCode || '0000', msg: o.loginMsg || '', status: o.loginStatus || 200, headers: o.loginStatus ? {} : { ssid: 'SSID-SECRET', 'set-cookie': 'JSESSIONID=COOKIE-SECRET; Path=/; HttpOnly' } });
-    }
-    case 'NNBN010201': {
-      const ms = v => Date.UTC(+v.slice(0, 4), +v.slice(4, 6) - 1, +v.slice(6, 8));
-      if ((ms(body.endDate) - ms(body.beginDate)) / 864e5 > 50) return res({ WarnCode: 'MFOB', Details: [] });
-      const rows = [{ TraDate: ymd(day(3)), TraType: '1', Expenditure: '500', TraSum: '轉帳' }, { TraDate: ymd(day(80)), TraType: '2', Income: '10', TraSum: '利息' }];
-      const inRange = rows.filter(d => d.TraDate.replace(/\//g, '') >= body.beginDate && d.TraDate.replace(/\//g, '') <= body.endDate);
-      return inRange.length ? res({ Details: inRange }) : res({}, { code: 'E001', msg: '查無資料' });
-    }
-    case 'NNBN020101': return res(F.twdSummary);
-    case 'NNBN030101': return res(F.twdTimeDeposit);
-    case 'NNBF010201': return res(F.fxSummary);
-    case 'NNBF050201': return res(F.fxTransactions[0].payload);
-    case 'NNBF020301': return res({}, { code: 'NS102' });
-    case 'NNBC010105': return res(o.noCard ? { ErCode_1: 'NSCRD', ErCode_2: '0021' } : F.cardList);
-    case 'NNBC010101': return res(F.cardSummary);
-    case 'NNBC010102': return res(F.cardUnbilled);
-    case 'NNBC080201': return res(F.statementHeaders);
-    case 'NNBC010104': return res(F.statements[0].payload);
-    case 'NNBC080101': return res({}, { code: '0002' });
-    default: return res({});
+test('聯邦個人網銀信用卡解析：兩種總覽、已繳與溢繳、帳單與未出帳、末四碼、99999999、共用序號、無卡', async () => {
+  const { parseUbot } = await lib('ubot.mjs'), now = new Date(), parse = card => parseUbot({ card }, now);
+  const r = parse(ubCard()), [a] = r.accounts;
+  assert.equal(r.accounts.length, 1);
+  assert.deepEqual([a.id, a.name, a.type, a.currency, a.balance], ['ubot:card', '聯邦信用卡（末四碼 1111、2222）', 'card', 'TWD', -2800]);
+  assert.deepEqual(a.bill, { period: day(20).slice(0, 7), amount: 3000, min: 300, due: day(-10), closing: day(20), paid: false });
+  assert.deepEqual(r.tx.map(t => [t.date, t.amount, t.desc, t.card || '', t.status || '']), [
+    [day(30), -1200, '全聯', '1111', ''],
+    [day(25), 1800, '繳款', '', ''],
+    [day(20), -15, '循環信用利息', '', ''],
+    [day(55), -100, '超商', '1111', ''],
+    [day(5), -300, '餐廳', '2222', 'pending'],
+    [day(4), 50, '退貨', '2222', 'pending'],
+    [day(30), -1200, '全聯', '1111', 'pending'],
+  ]);
+  assert.ok(r.tx.every(t => t.acct === 'ubot:card' && t.currency === 'TWD'));
+  assert.deepEqual(r.tx.filter(t => t.date === day(30)).map(t => t.key), [`ubot-card:1111:${day(30)}:-1200:1`, `ubot-card:1111:${day(30)}:-1200:2`], '已出帳與未出帳共用序號');
+  assert.equal(new Set(r.tx.map(t => t.key)).size, r.tx.length);
+
+  // CardList1 + CardList2 (帳戶總覽) gives the same result
+  const { payAmt, minAmt, dueDate, ...rest } = ubSummary(), merged = ubCard();
+  merged.summary = ubOk({ CardList1: [{ payAmt, minAmt, dueDate }], CardList2: [rest] });
+  assert.deepEqual(parse(merged), r);
+  // paid in full or more than the statement: only the unbilled spending is owed
+  for (const CTDpayAmt of ['3,000', '5,000']) {
+    const c = ubCard(); c.summary = ubOk({ CardList: [{ ...ubSummary(), CTDpayAmt }] });
+    const [x] = parse(c).accounts; assert.equal(x.balance, -800); assert.equal(x.bill.paid, true);
   }
+  // overpaid statement: a negative payable becomes a positive balance
+  const over = ubCard(); over.summary = ubOk({ CardList: [{ ...ubSummary(), payAmt: '-500', CTDpayAmt: '0' }] }); over.unbilled.RespBody.CardSum = '200';
+  const [o] = parse(over).accounts; assert.equal(o.balance, 300); assert.equal(o.bill.paid, true); assert.equal(o.bill.amount, -500);
+  // without CardSum the unbilled rows are added up; an empty unbilled answer counts as 0
+  const sum = ubCard(); delete sum.unbilled.RespBody.CardSum; assert.equal(parse(sum).accounts[0].balance, -3450);
+  const none = ubCard(); none.unbilled = ubOk(); assert.equal(parse(none).accounts[0].balance, -2000);
+  // without the summary: the newest statement's balance and minimum
+  const bare = ubCard(); bare.summary = null;
+  const [b] = parse(bare).accounts; assert.equal(b.balance, -3800);
+  assert.deepEqual(b.bill, { period: day(20).slice(0, 7), amount: 3000, min: 333, due: day(-9), closing: day(20) });
+  // no credit card (0021) or nothing read: no card account
+  assert.deepEqual(parse({ hasCreditCard: false }), { accounts: [], tx: [] });
+  assert.deepEqual(parse({ hasCreditCard: true, summary: null, billDates: null, bills: [], unbilled: null }), { accounts: [], tx: [] });
+});
+
+test('聯邦個人網銀 API 回應判斷：成功、無信用卡、查無資料、逾時／他處登入、格式異常', async () => {
+  const { classifyUbotResponse: c } = await lib('ubot.mjs');
+  const good = ubOk({ NTList: [] });
+  assert.deepEqual(c('/IBKA010001', good), { ok: true, data: good });
+  for (const res of [ubFail('0021'), ubFail('X001', '您尚未持有本行信用卡')]) assert.deepEqual(c('/IBKF010001', res), { noCreditCard: true, data: res });
+  for (const [p, res] of [['/IBKA010002', ubFail('0021')], ['/IBKB050101', ubFail('0002')], ['/IBKB050102', ubFail('MA05')], ['/IBKF020101', ubFail('X002', '查無資料')], ['/IBKF030001', ubFail('X003', '無未出帳消費')]]) {
+    assert.deepEqual(c(p, res), { empty: true, data: res }, p);
+  }
+  for (const code of ['PS013', 'PS014']) {
+    for (const p of ['/IBKA010001', '/IBKF010001']) assert.throws(() => c(p, ubFail(code, '查無資料')), e => e.needUser === true && e.code === 'UBOT_SESSION' && /sync ubot/.test(e.message));
+  }
+  for (const res of [null, undefined, '<html></html>', {}, { RespCode: '0000' }]) assert.throws(() => c('/IBKA010001', res), e => e.name === 'BankError' && e.code === 'UBOT_FORMAT');
+  assert.throws(() => c('/IBKA010001', ubFail('E999', '系統忙碌 A123456789')), e => e.name === 'BankError' && !e.needUser && e.code === 'UBOT_API' && /E999/.test(e.message) && !e.message.includes('A123456789'));
+});
+
+const UB_ORIGIN = 'https://www.ubot.com.tw';
+const ubCfg = { userId: 'a123456789', account: 'myuser1', password: 'pw-SECRET1' };
+const ubResponses = () => {
+  const d = ubDeposits(), c = ubCard();
+  d.twdAccounts.RespBody.NTList[0].OwnerId = 'A123456789';
+  return {
+    '/IBKA010001': d.twdAccounts, '/IBKA010002': d.fxAccounts,
+    '/IBKB010101': ubOk({ NTList: [{ Account: UB_TWD }] }), '/IBKB010102': d.twdTransactions[0].payload,
+    '/IBKB050101': ubOk({ FTList: [{ Account: UB_FX }, { Account: UB_FX }] }), '/IBKB050102': d.fxTransactions[0].payload,
+    '/IBKF010001': c.summary, '/IBKF020101': ubOk({ DateList: ['P1', 'P2', 'P3', 'P4'] }),
+    '/IBKF020102': body => (body.date === 'P1' ? c.bills[1].payload : body.date === 'P2' ? c.bills[0].payload : ubFail('0021')),
+    '/IBKF030001': c.unbilled, '/IBKI000002': ubOk(),
+  };
 };
-const ubotCfg = { userId: 'a123456789', account: 'myuser1', password: 'pw1234' };
+// A fake Edge window: the connector's in-page functions really run, in a sandbox with the login form and, after the
+// "user" has logged in, the web bank's UserManager and ResourceHandler.
+function ubotBank({ responses = ubResponses(), neverLogin = false } = {}) {
+  const vm = require('node:vm'), events = [], posts = [], inputs = {};
+  class HTMLInputElement { get value() { return this._v ?? ''; } set value(v) { this._v = String(v); events.push(`value:${this.id}`); } }
+  for (const id of ['sid', 'nickname', 'password', 'CAPTCHA']) {
+    inputs[id] = Object.assign(new HTMLInputElement(), {
+      id, focus() { events.push(`focus:${id}`); }, scrollIntoView() { events.push(`scroll:${id}`); },
+      dispatchEvent(e) { events.push(`${e.type}:${id}`); return true; }, click() { events.push(`click:${id}`); },
+    });
+  }
+  const location = { origin: UB_ORIGIN, pathname: '/', hash: '' };
+  const window = { HTMLInputElement, UserManager: { user: null } };
+  window.ResourceHandler = { post: async (p, body, opts) => {
+    posts.push({ path: p, body: JSON.parse(JSON.stringify(body)), opts: JSON.parse(JSON.stringify(opts)) }); events.push(`post:${p}`);
+    const r = responses[p], data = typeof r === 'function' ? r(body) : r;
+    return { data: { ...(data ?? ubFail('E404', '未知的 API')), sessionId: 'SESSION-SECRET' }, headers: { 'set-cookie': 'COOKIE-SECRET' } };
+  } };
+  const context = vm.createContext({ window, location, document: { getElementById: id => inputs[id] ?? null }, Event: class { constructor(type) { this.type = type; } }, setTimeout, clearTimeout });
+  let polls = 0;
+  const bank = { events, posts, inputs, launches: [], closed: 0 };
+  const page = {
+    isClosed: () => false,
+    goto: async url => { events.push(`goto:${url}`); },
+    waitForSelector: async sel => { events.push(`wait:${sel}`); },
+    evaluate: async (fn, arg) => {
+      if (fn.name === 'pageIsLoggedIn' && !neverLogin && ++polls === 2) { // the user typed the code and pressed login
+        Object.assign(location, { pathname: '/ubot/', hash: '#/allaccount' });
+        window.UserManager.user = { sendSessionId: 'SESSION-SECRET', cardId: 'A123456789', token: 'TOKEN-SECRET' };
+        events.push('login');
+      }
+      const out = await vm.runInContext(`(${fn.toString()})`, context)(arg);
+      return out === undefined ? undefined : JSON.parse(JSON.stringify(out));
+    },
+  };
+  bank.launch = async (id, options) => {
+    bank.launches.push([id, options]);
+    return { browser: { connected: true, on() {}, once() {}, off() {} }, page, close: async () => { bank.closed++; events.push('close'); } };
+  };
+  bank.page = page; bank.location = location; bank.window = window;
+  return bank;
+}
 
-test('聯邦登入流程（假的銀行）：加密登入、ssid 與 cookie、MFOB 拆區間、onRaw 在解析前且不含帳密、最後登出', async () => {
-  const { createUbot, parseUbot, dateRange } = await lib('ubot.mjs'), now = new Date(), calls = [], o = {};
-  let got; const r = await createUbot({ fetcher: fakeUbot(o, calls), onRaw: d => { got = d; } }).sync(ubotCfg, now);
-  assert.deepEqual([o.login.sid, o.login.nickName, o.login.password, o.login.appVer], ['A123456789A', 'myuser1', 'pw1234', '4.6.0']);
-  assert.match(o.login.deviceUuid, /^[0-9a-f]{64}$/);
-  assert.ok(!calls.some(c => c.raw.includes('pw1234') || c.raw.includes('myuser1') || c.raw.includes('A123456789')), '帳密只以加密形式送出');
-  assert.ok(calls.every(c => c.origin === 'https://newnewbank.ubot.com.tw' && c.path.startsWith('/NNBank/svc/') && c.redirect === 'manual' && c.headers.Origin === 'https://newnewbank.ubot.com.tw' && c.headers.Referer && c.headers['User-Agent']));
-  const after = calls.slice(calls.findIndex(c => c.api === 'NNBI010101') + 1);
-  assert.ok(after.length && after.every(c => c.headers.Authorization === 'SSID-SECRET' && c.headers.Cookie === 'JSESSIONID=COOKIE-SECRET'), '登入後帶 ssid 與 cookie');
-  assert.deepEqual(calls.slice(0, 3).map(c => c.api), ['NNBCM000007', 'NNBCM000011', 'NNBI010101']);
-  const tx = calls.filter(c => c.api === 'NNBN010201').map(c => c.body), range = dateRange(now);
-  assert.equal(tx.length, 3, '整段 → MFOB → 拆成兩段'); assert.deepEqual([tx[0].beginDate, tx[0].endDate], [range.beginDate, range.endDate]);
-  assert.equal(tx[1].beginDate, range.beginDate); assert.equal(tx[2].endDate, range.endDate);
-  const next = new Date(Date.UTC(+tx[1].endDate.slice(0, 4), +tx[1].endDate.slice(4, 6) - 1, +tx[1].endDate.slice(6) + 1)).toISOString().slice(0, 10).replace(/-/g, '');
-  assert.equal(tx[2].beginDate, next, '兩段日期相接');
-  assert.deepEqual(calls.find(c => c.api === 'NNBF050201').body, { acctNo: '0009876543210', beginDate: range.beginDate, endDate: range.endDate, currency: '13' });
-  assert.deepEqual(calls.find(c => c.api === 'NNBC010104').body, { date: ubotPeriod });
-  assert.equal(calls.at(-1).api, 'NNBI010103', '最後登出'); assert.equal(calls.at(-1).headers.Authorization, 'SSID-SECRET');
-  assert.deepEqual(Object.keys(got), ['twdSummary', 'twdTransactions', 'twdTimeDeposit', 'fxSummary', 'fxTransactions', 'fxTimeDeposit', 'cardList', 'cardSummary', 'cardUnbilled', 'statementHeaders', 'statements', 'realtimeAuth']);
-  assert.deepEqual(got.twdTransactions.map(d => d.TraSum), ['利息', '轉帳']); assert.equal(got.fxTimeDeposit, undefined); assert.equal(got.realtimeAuth, undefined);
-  assert.deepEqual(parseUbot(got, now), r, '存下來的原始資料可以重新解析出同樣結果');
+test('聯邦個人網銀登入與同步流程（假瀏覽器）：手動驗證碼、讀取存款與信用卡、onRaw 不含帳密、登出並關閉', async () => {
+  const { createUbot, parseUbot, ubotDateRange, isUbotLoggedIn } = await lib('ubot.mjs'), now = new Date(), range = ubotDateRange(now);
+  const make = (bank, extra = {}) => createUbot({ launch: bank.launch, loginPollMs: 1, loginFormMs: 1, ...extra });
+  // incomplete settings: no window is opened
+  const unused = ubotBank();
+  for (const cfg of [{}, { ...ubCfg, userId: '' }, { ...ubCfg, account: ' ' }, { ...ubCfg, password: undefined }]) {
+    await assert.rejects(make(unused).sync(cfg), e => e.needUser && e.code === 'UBOT_SETUP');
+  }
+  assert.equal(unused.launches.length, 0);
+
+  const bank = ubotBank(), logs = []; let got;
+  const connector = make(bank, { log: s => logs.push(s), onRaw: raw => { got = raw; bank.events.push('onRaw'); } });
+  assert.deepEqual([connector.id, connector.name, connector.manual], ['ubot', '聯邦銀行', true]);
+  const r = await connector.sync(ubCfg, now);
+  assert.equal(bank.launches.length, 1); assert.equal(bank.launches[0][0], 'ubot'); assert.equal(bank.launches[0][1].headless, false);
+  assert.equal(bank.events[0], `goto:${UB_ORIGIN}/?pth=allaccount`);
+  assert.deepEqual([bank.inputs.sid.value, bank.inputs.nickname.value, bank.inputs.password.value], ['A123456789', 'myuser1', 'pw-SECRET1']);
+  for (const id of ['sid', 'nickname', 'password']) assert.deepEqual(bank.events.filter(e => e === `input:${id}` || e === `change:${id}`), [`input:${id}`, `change:${id}`]);
+  assert.deepEqual(bank.events.filter(e => e.endsWith(':CAPTCHA') && !e.startsWith('wait:')), ['scroll:CAPTCHA', 'focus:CAPTCHA'], '驗證碼欄位只捲動與聚焦');
+  assert.equal(bank.inputs.CAPTCHA.value, '');
+  assert.ok(!bank.events.some(e => e.startsWith('click:')), '不替使用者按登入');
+  assert.ok(logs.some(s => /輸入圖形驗證碼並按登入/.test(s)));
+  assert.ok(bank.events.indexOf('login') < bank.events.findIndex(e => e.startsWith('post:')), '登入後才讀資料');
+
+  assert.deepEqual(bank.posts.map(p => p.path), ['/IBKA010001', '/IBKA010002', '/IBKB010101', '/IBKB010102', '/IBKB050101', '/IBKB050102',
+    '/IBKF010001', '/IBKF020101', '/IBKF020102', '/IBKF020102', '/IBKF020102', '/IBKF030001', '/IBKI000002']);
+  assert.ok(bank.posts.every(p => p.opts.reqQueueFlag === true));
+  const bodies = p => bank.posts.filter(x => x.path === p).map(x => x.body);
+  assert.deepEqual(bodies('/IBKB010102'), [{ acctNo: UB_TWD, beginDate: range.beginDate, endDate: range.endDate }]);
+  assert.deepEqual(bodies('/IBKB050102'), [{ acctNo: UB_FX, beginDate: range.beginDate, endDate: range.endDate, currency: '99' }]);
+  assert.deepEqual(bodies('/IBKF020101'), [{ month: '4' }]);
+  assert.deepEqual(bodies('/IBKF020102'), [{ date: 'P1' }, { date: 'P2' }, { date: 'P3' }], '最多三期');
+  assert.deepEqual(bank.events.slice(-3), ['post:/IBKI000002', 'close', 'onRaw']);
+  assert.equal(bank.closed, 1);
+
+  assert.deepEqual(Object.keys(got), ['twdAccounts', 'fxAccounts', 'twdTransactions', 'fxTransactions', 'card']);
   const text = JSON.stringify(got);
-  for (const secret of ['pw1234', 'myuser1', 'A123456789', 'SSID-SECRET', 'COOKIE-SECRET', 'PublicKey', '"k2"']) assert.ok(!text.includes(secret), `原始資料不含 ${secret}`);
-  assert.deepEqual(r.accounts.map(a => a.id), ['ubot:dep:0123', 'ubot:td:0123:2345', 'ubot:dep:3210:USD', 'ubot:card']);
-  assert.deepEqual(r.tx.filter(t => t.acct === 'ubot:dep:0123').map(t => [t.date, t.amount]), [[day(80), 10], [day(3), -500]]);
-  // no credit card: no card queries
-  const c2 = []; const r2 = await createUbot({ fetcher: fakeUbot({ noCard: true }, c2) }).sync(ubotCfg);
-  assert.ok(!c2.some(c => /^NNBC0(1010[1-4]|80[12]01)$/.test(c.api)), '沒有信用卡就不查卡片'); assert.ok(!r2.accounts.some(a => a.type === 'card'));
-  // onRaw is awaited before parsing: if it stops the sync, nothing is returned and the session still logs out
-  const c3 = [], stop = new Error('stop');
-  await assert.rejects(createUbot({ fetcher: fakeUbot({}, c3), onRaw: async () => { await new Promise(res => setTimeout(res, 5)); throw stop; } }).sync(ubotCfg), e => e === stop);
-  assert.equal(c3.at(-1).api, 'NNBI010103', '仍然登出');
+  for (const secret of ['A123456789', 'a123456789', 'myuser1', 'pw-SECRET1', 'SESSION-SECRET', 'TOKEN-SECRET', 'COOKIE-SECRET']) assert.ok(!text.includes(secret), `原始資料不含 ${secret}`);
+  assert.deepEqual(parseUbot(got, now), r, '存下來的原始資料可以重新解析出同樣結果');
+  assert.deepEqual(r.accounts.map(a => a.id), ['ubot:dep:1234', 'ubot:dep:5678', 'ubot:dep:4321:USD', 'ubot:dep:4321:JPY', 'ubot:card']);
+  assert.equal(r.accounts.at(-1).balance, -2800); assert.equal(r.tx.length, 11);
+
+  // onRaw is awaited before parsing: what it changes shows in the result, and its error ends the sync
+  const changed = await make(ubotBank(), { onRaw: async raw => { await new Promise(res => setTimeout(res, 5)); raw.card = { hasCreditCard: false }; } }).sync(ubCfg, now);
+  assert.ok(!changed.accounts.some(a => a.type === 'card'));
+  const stopped = ubotBank(), stop = new Error('stop');
+  await assert.rejects(make(stopped, { onRaw: async () => { throw stop; } }).sync(ubCfg, now), e => e === stop);
+  assert.equal(stopped.closed, 1);
+
+  // no credit card: no statement or unbilled queries. No TWD query list: fall back to the demand accounts
+  const noCard = ubotBank({ responses: { ...ubResponses(), '/IBKF010001': ubFail('0021'), '/IBKB010101': ubFail('E500', '系統忙碌') } });
+  const n = await make(noCard).sync(ubCfg, now);
+  assert.ok(!n.accounts.some(a => a.type === 'card')); assert.ok(!noCard.posts.some(p => /^\/IBKF0[23]/.test(p.path)));
+  assert.deepEqual(noCard.posts.filter(p => p.path === '/IBKB010102').map(p => p.body.acctNo), [UB_TWD], '定存不查明細');
+  // one failed query is skipped and logged
+  const partLogs = [], part = ubotBank({ responses: { ...ubResponses(), '/IBKA010002': ubFail('E500'), '/IBKF030001': ubFail('E500') } });
+  const p = await make(part, { log: s => partLogs.push(s) }).sync(ubCfg, now);
+  assert.ok(p.accounts.some(a => a.id === 'ubot:dep:1234') && p.accounts.some(a => a.type === 'card'));
+  assert.ok(partLogs.some(s => /略過外幣存款帳戶/.test(s)) && partLogs.some(s => /略過信用卡未出帳消費/.test(s)));
+  // logged out elsewhere: stop at once, still log out and close
+  const expired = ubotBank({ responses: { ...ubResponses(), '/IBKB010102': ubFail('PS014') } });
+  await assert.rejects(make(expired).sync(ubCfg, now), e => e.needUser && e.code === 'UBOT_SESSION');
+  assert.deepEqual(expired.posts.slice(-2).map(x => x.path), ['/IBKB010102', '/IBKI000002']); assert.equal(expired.closed, 1);
+  // nothing readable at all; a failed logout does not replace that error
+  const empty = ubotBank({ responses: {} });
+  await assert.rejects(make(empty).sync(ubCfg, now), e => e.name === 'BankError' && e.code === 'UBOT_EMPTY');
+  assert.equal(empty.posts.at(-1).path, '/IBKI000002'); assert.equal(empty.closed, 1);
+  // never logged in: nothing is read, no logout, the window is closed
+  const idle = ubotBank({ neverLogin: true });
+  await assert.rejects(make(idle, { loginTimeoutMs: 20 }).sync(ubCfg, now));
+  assert.equal(idle.posts.length, 0); assert.equal(idle.closed, 1);
+  // logged in only under /ubot, past the hand-over page, with a session
+  const state = ubotBank({ neverLogin: true });
+  assert.equal(await isUbotLoggedIn(state.page), false);
+  state.window.UserManager.user = { sendSessionId: 's', cardId: 'c' };
+  assert.equal(await isUbotLoggedIn(state.page), false, '還在首頁');
+  Object.assign(state.location, { pathname: '/ubot/', hash: '#/I1201000?token=t' });
+  assert.equal(await isUbotLoggedIn(state.page), false);
+  state.location.hash = '#/allaccount'; assert.equal(await isUbotLoggedIn(state.page), true);
+  state.location.origin = 'https://example.com'; assert.equal(await isUbotLoggedIn(state.page), false);
 });
 
-test('聯邦錯誤處理：設定不完整、帳密被拒（代碼與 HTTP 4xx）暫停、需在 App 核驗、查詢失敗仍登出', async () => {
-  const { createUbot } = await lib('ubot.mjs'), run = async (o, cfg = ubotCfg) => { const calls = []; let err; try { await createUbot({ fetcher: fakeUbot(o, calls) }).sync(cfg); } catch (e) { err = e; } return { err, calls }; };
-  for (const cfg of [{}, { ...ubotCfg, account: 'abc' }, { ...ubotCfg, password: 'pw 12345' }, { ...ubotCfg, userId: '123' }]) {
-    const { err, calls } = await run({}, cfg); assert.ok(err?.needUser && err.code === 'UBOT_SETUP'); assert.equal(calls.length, 0, '不完整就不連線');
-  }
-  for (const o of [{ loginCode: 'NS169', loginMsg: '使用者代號或密碼錯誤' }, { loginCode: 'X1', loginMsg: '密碼錯誤次數過多' }, { loginStatus: 401, loginCode: 'E401', loginMsg: 'Unauthorized' }, { loginStatus: 403 }]) {
-    const { err, calls } = await run(o); assert.ok(err?.needUser && err.code === 'UBOT_LOGIN_FAILED', JSON.stringify(o)); assert.ok(!calls.some(c => c.api === 'NNBI010103'), '沒登入成功不用登出');
-  }
-  const ns090 = await run({ loginCode: 'NS090', loginMsg: '請先完成使用者身分核驗' }); assert.equal(ns090.err?.code, 'UBOT_VERIFY_IN_APP');
-  for (const flags of [{ KycFlag: 'Y' }, { MissingUserFlag: '2' }]) {
-    const { err, calls } = await run({ flags }); assert.ok(err?.needUser && err.code === 'UBOT_VERIFY_IN_APP'); assert.equal(calls.at(-1).api, 'NNBI010103', '已登入就登出');
-  }
-  const other = await run({ loginCode: 'E999', loginMsg: '系統維護中' }); assert.ok(other.err && !other.err.needUser && other.err.name === 'BankError');
-  const twd = await run({ fail: { NNBN020101: 'E500' } }); assert.ok(twd.err?.name === 'BankError' && !twd.err.needUser); assert.equal(twd.calls.at(-1).api, 'NNBI010103');
-  const expired = await run({ fail: { NNBC010102: 'NS888' } }); assert.equal(expired.err?.code, 'UBOT_SESSION'); assert.equal(expired.calls.at(-1).api, 'NNBI010103');
-  const optional = await run({ fail: { NNBN030101: 'E1', NNBC010101: 'E2' } }); assert.equal(optional.err, undefined, '選擇性的查詢失敗不影響同步');
-});
-
-test('聯邦接上命令列、說明與 App：ubot 說明、登入被拒會暫停、App 提示支援聯邦', () => {
-  const out = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs')], { env: { ...process.env, ZXB_BANK_DIR: tmp }, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot/); assert.match(out, /聯邦（ubot）/); assert.match(out, /sync \[esun\|ctbc\|ubot/);
-  const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
-  assert.match(cli, /ubot: \{ name: '聯邦銀行', fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
-  assert.match(cli, /'UBOT_LOGIN_FAILED'/); assert.match(cli, /createUbot\(\{ onRaw \}\)/); assert.match(cli, /要指定 \$\{BANK_LIST\}/);
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /聯邦銀行/);
-  assert.match(fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行/);
+test('聯邦個人網銀原始碼合規：不解驗證碼、不送出登入表單、onRaw 在解析前、只用內建模組與共用工具', () => {
   const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'ubot.mjs'), 'utf8');
-  assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '只用 Node 內建模組'); assert.match(src, /all-set-tw/);
+  assert.doesNotMatch(src, /tesseract|\bocr\b|2captcha|anticaptcha|capsolver|openai|anthropic|gemini/i, '沒有驗證碼辨識');
+  assert.doesNotMatch(src, /screenshot|toDataURL|getContext|img\[alt/i, '不讀驗證碼圖片');
+  assert.doesNotMatch(src, /\.click\(|\.submit\(|requestSubmit|\.press\(|keyboard|page\.type\(/, '不自動送出登入表單');
+  assert.doesNotMatch(src, /fill\('CAPTCHA'|code\.value|code\.dispatchEvent/, '不填驗證碼');
+  assert.match(src, /headless: false/);
+  const imports = [...src.matchAll(/from '([^']+)'/g)].map(m => m[1]);
+  assert.deepEqual(imports.sort(), ['./browser.mjs', './util.mjs', 'node:crypto']);
+  assert.doesNotMatch(src, /\bimport\(|\brequire\(/);
   const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseUbot(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  assert.match(src, /finally \{[\s\S]*logoutUbot\(page[\s\S]*await close\(\);/, '一定登出並關閉視窗');
+});
+
+test('聯邦接上命令列與 App：說明列出 ubot、--auto 略過、狀態標示手動驗證碼、App 提示更新', async () => {
+  const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
+  const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' }); // no arguments prints the help
+  assert.match(out, /add esun \| ctbc \| ubot/); assert.match(out, /聯邦（ubot）/); assert.match(out, /sync \[esun\|ctbc\|ubot/);
+  assert.match(out, /聯邦銀行（ubot）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新/);
+  const cli = fs.readFileSync(cliPath, 'utf8');
+  assert.match(cli, /ubot: \{ name: '聯邦銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網路密碼'\]\] \}/);
+  assert.match(cli, /bank === 'ubot' \? createUbot\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createUbot \} from '\.\/lib\/ubot\.mjs'/); assert.doesNotMatch(cli, /UBOT_LOGIN_FAILED/);
+  const readme = fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8');
+  assert.match(readme, /聯邦銀行[\s\S]*www\.ubot\.com\.tw/); assert.match(readme, /需要手動輸入驗證碼的銀行（聯邦、/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /（聯邦、台新、永豐、台北富邦[、與]國泰世華需在電腦上手動/);
+  if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
+  const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { ubot: { userId: 'A123456789', account: 'u', password: 'p' } } });
+  for (const args of [['sync', '--auto'], ['sync', 'ubot', '--auto']]) {
+    const res = execFileSync(process.execPath, [cliPath, ...args], { env, encoding: 'utf8' }); // exit code 0, otherwise execFileSync throws
+    assert.match(res, /聯邦銀行：需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync ubot）/);
+    assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
+  }
+  assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /聯邦銀行（手動驗證碼，每天自動同步會略過）：已設定/);
 });
 
 // ---- 台新銀行 (taishin): semi-automatic, the user types the picture code in a visible Edge window ----
@@ -505,12 +633,12 @@ test('台新原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseTa
 test('台新接上命令列：說明列出 taishin、manual 銀行在 --auto 略過（不連雲端、不算失敗）、狀態標示手動驗證碼', async () => {
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac[|\]]/); assert.match(out, /每天自動同步（--auto）會略過台新/);
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac[|\]]/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /taishin: \{ name: '台新銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /createTaishin\(\{ log, onRaw \}\)/); assert.match(cli, /if \(!opts\.auto \|\| !BANKS\[k\]\.manual\) return true;/);
   assert.match(cli, /需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync \$\{k\}）/);
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台新銀行[\s\S]*需要手動輸入驗證碼的銀行[\s\S]*略過台新/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台新銀行[\s\S]*需要手動輸入驗證碼的銀行[\s\S]*略過聯邦、台新/);
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.bundle.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行/);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
   const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { taishin: { userId: 'A123456789', account: 'u', password: 'p' } } });
@@ -700,12 +828,12 @@ test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual �
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
   assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac/); assert.match(out, /永豐（sinopac）/); assert.match(out, /remove esun \| ctbc \| ubot \| taishin \| sinopac/);
-  assert.match(out, /永豐銀行（sinopac）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐/);
+  assert.match(out, /永豐銀行（sinopac）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /sinopac: \{ name: '永豐銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代碼'\], \['password', '網路密碼'\]\] \}/);
   assert.match(cli, /createSinopac\(\{ log, onRaw \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
   assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac、fubon 或 cathay/.test(String(e.stdout) + String(e.stderr)));
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐[\s\S]*略過台新、永豐[\s\S]*lib\/sinopac\.mjs/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐[\s\S]*略過聯邦、台新、永豐[\s\S]*lib\/sinopac\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行/);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
   const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { sinopac: { userId: 'A123456789', account: 'u', password: 'p' } } });
@@ -977,12 +1105,12 @@ test('台北富邦接上命令列與 App：說明列出 fubon、--auto 略過、
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
   assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon/); assert.match(out, /台北富邦（fubon）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon[|\]]/);
-  assert.match(out, /台北富邦銀行（fubon）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐、台北富邦/);
+  assert.match(out, /台北富邦銀行（fubon）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐、台北富邦/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /fubon: \{ name: '台北富邦銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
   assert.match(cli, /bank === 'fubon' \? createFubon\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createFubon \} from '\.\/lib\/fubon\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon/);
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台北富邦銀行[\s\S]*sync fubon[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐、台北富邦[\s\S]*略過台新、永豐、台北富邦[\s\S]*lib\/fubon\.mjs/);
-  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行[、（][^）]*台新、永豐[、與]台北富邦/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台北富邦銀行[\s\S]*sync fubon[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐、台北富邦[\s\S]*略過聯邦、台新、永豐、台北富邦[\s\S]*lib\/fubon\.mjs/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行[、（][^）]*聯邦、台新、永豐[、與]台北富邦/);
   const { bundle } = require('./_bundle.js'), b = bundle({});
   assert.equal(b.run("bankAllWords().fubon.test('台北富邦銀行') && bankAllWords().fubon.test('北富銀')"), true);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
@@ -1255,13 +1383,13 @@ test('國泰世華接上命令列與 App：說明列出 cathay、--auto 略過�
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
   assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon \| cathay/); assert.match(out, /國泰世華（cathay）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay\]/);
-  assert.match(out, /國泰世華銀行（cathay）需要手動輸入圖形驗證碼或確認登入/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐、台北富邦、國泰世華/);
+  assert.match(out, /國泰世華銀行（cathay）需要手動輸入圖形驗證碼或確認登入/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐、台北富邦、國泰世華/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /cathay: \{ name: '國泰世華銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /bank === 'cathay' \? createCathay\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createCathay \} from '\.\/lib\/cathay\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay/);
   assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /、fubon 或 cathay（[^）]*國泰世華）/.test(String(e.stdout) + String(e.stderr)));
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /國泰世華銀行[\s\S]*sync cathay[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐、台北富邦、國泰世華）[\s\S]*外幣活存只讀餘額、不含明細[\s\S]*略過台新、永豐、台北富邦與國泰世華[\s\S]*lib\/cathay\.mjs/);
-  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行（台新、永豐、台北富邦與國泰世華需在電腦上手動完成登入驗證/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /國泰世華銀行[\s\S]*sync cathay[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐、台北富邦、國泰世華）[\s\S]*外幣活存只讀餘額、不含明細[\s\S]*略過聯邦、台新、永豐、台北富邦與國泰世華[\s\S]*lib\/cathay\.mjs/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行（聯邦、台新、永豐、台北富邦[、與]國泰世華需在電腦上手動完成登入驗證/);
   const { bundle } = require('./_bundle.js'), b = bundle({});
   assert.equal(b.run("bankAllWords().cathay.test('國泰世華銀行') && bankAllWords().cathay.test('CUBE 卡') && !bankAllWords().cathay.test('台北富邦')"), true);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
