@@ -71,7 +71,7 @@ test('中信登入流程（假的銀行）：密碼不以明文送出、需要 A
   assert.equal(calls.at(-1).resource, '/twrbm-general/ot002/010', '最後登出');
   assert.ok(!calls.some(c => c.resource?.startsWith('/twrbm-card/')), '沒有信用卡就不查卡片');
 });
-test('--raw：中信在解析前把銀行原始資料交給 onRaw（不含帳密與憑證），解析前就停下時仍拿得到', async () => {
+test('原始資料：中信在解析前把銀行原始資料交給 onRaw（不含帳密與憑證），解析前就停下時仍拿得到', async () => {
   const { createCtbc, parseCtbc } = await lib('ctbc.mjs'), cfg = { userId: 'A123456789', account: 'myuser', password: 'pw123', deviceCode: '11111111-2222-3333-4444-555555555555', deviceSeed: 'SEED' };
   let got, calls = [];
   const r = await createCtbc({ fetcher: fakeCtbc({ haveCC: '0' }, calls), onRaw: d => { got = d; } }).sync(cfg);
@@ -86,20 +86,23 @@ test('--raw：中信在解析前把銀行原始資料交給 onRaw（不含帳密
   await assert.rejects(createCtbc({ fetcher: fakeCtbc({ haveCC: '0' }, calls), onRaw: async () => { await new Promise(r => setTimeout(r, 5)); throw stop; } }).sync(cfg), e => e === stop);
   assert.equal(calls.at(-1).resource, '/twrbm-general/ot002/010', '仍然登出');
 });
-test('--raw：玉山在 parseEsun 之前呼叫 onRaw(snap)', () => {
+test('原始資料：玉山在 parseEsun 之前呼叫 onRaw(snap)', () => {
   const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'esun.mjs'), 'utf8');
   assert.match(src, /export function createEsun\(\{ log, show = false, onRaw \} = \{\}\)/);
   const at = src.indexOf('await onRaw?.(snap);'), parse = src.indexOf('return parseEsun(snap);');
   assert.ok(at > 0 && parse > at && !src.slice(at, parse).includes('cfg'), 'onRaw 只拿到 snap，且在解析之前');
 });
-test('本機輸出：說明有 --raw 與 output 資料夾；output/ 不進 git', () => {
+test('本機輸出：每次同步一律存 feed 與 raw（不需 --raw）；說明有 output 資料夾；output/ 不進 git', () => {
   const env = { ...process.env, ZXB_BANK_DIR: tmp }; delete env.ZXB_OUT_DIR;
   const out = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs')], { env, encoding: 'utf8' });
-  assert.match(out, /--raw/); assert.ok(out.includes(path.join(root, 'bank-agent', 'output')), '預設輸出到 bank-agent/output');
+  assert.ok(out.includes('feed-<銀行>.json') && out.includes('raw-<銀行>.json'), '說明列出 feed 與 raw 檔');
+  assert.doesNotMatch(out, /--raw/, '不再需要 --raw'); assert.ok(out.includes(path.join(root, 'bank-agent', 'output')), '預設輸出到 bank-agent/output');
   const custom = path.join(tmp, 'out'), out2 = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs')], { env: { ...env, ZXB_OUT_DIR: custom }, encoding: 'utf8' });
   assert.ok(out2.includes(custom), 'ZXB_OUT_DIR 可以覆寫');
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
-  assert.match(cli, /writeOutput\(`raw-\$\{bank\}\.json`/); assert.match(cli, /writeOutput\(`feed-\$\{bank\}\.json`, savedFeed\.bank\)/); assert.match(cli, /renameSync/);
+  assert.match(cli, /const onRaw = data => \{ const f = writeOutput\(`raw-\$\{bank\}\.json`/, 'syncBank 一律建立 onRaw');
+  assert.match(cli, /createCtbc\(\{ interact, onRaw,/); assert.match(cli, /createEsun\(\{ log, show, onRaw \}\)/);
+  assert.doesNotMatch(cli, /--raw|raw:\s*flags/, '沒有 --raw 旗標');assert.match(cli, /writeOutput\(`feed-\$\{bank\}\.json`, savedFeed\.bank\)/); assert.match(cli, /renameSync/);
   assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\/bank-agent\/output\/$/m);
   for (const f of ['bank-agent/output/feed-esun.json', 'bank-agent/output/raw-ctbc.json']) {
     let ignored = true; try { execFileSync('git', ['check-ignore', '-q', f], { cwd: root }); } catch (e) { ignored = e.code === 'ENOENT'; /* no git: rely on the .gitignore check */ }

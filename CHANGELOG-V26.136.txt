@@ -1,0 +1,2 @@
+V26.136（銀行同步程式：每次同步一律存出本機原始資料）
+- 電腦程式（bank-agent）不再需要加 --raw，每次同步（手動 sync、setup 與每天自動同步）都會一律在 bank-agent/output/ 同時存出 feed-<銀行>.json 與 raw-<銀行>.json（僅存本機、不上傳、已忽略不進 Git）。

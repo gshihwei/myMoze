@@ -199,7 +199,7 @@ export function parseEsun(s) {
   return { accounts, tx };
 }
 
-// onRaw(snap): called with the bank's own data before parsing (for `sync --raw`); never gets the login or tokens.
+// onRaw(snap): called with the bank's own data before parsing (for output/raw-esun.json); never gets the login or tokens.
 export function createEsun({ log, show = false, onRaw } = {}) {
   return {
     id: 'esun', name: '玉山銀行',

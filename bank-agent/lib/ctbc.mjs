@@ -211,7 +211,7 @@ function currencyCodes(d) {
   return [...new Set([...arr(d.curOptions), ...arr(d.curDataList)].flatMap(v => { if (!isRecord(v)) return []; const c = str(v.curCode).trim().toUpperCase(); return c ? [c === 'NTD' ? 'TWD' : c] : []; }))];
 }
 
-// onRaw(raw): called with the bank's own responses before parsing (for `sync --raw`); never gets the login or tokens.
+// onRaw(raw): called with the bank's own responses before parsing (for output/raw-ctbc.json); never gets the login or tokens.
 export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), interact = null, onDevice, onRaw } = {}) {
   return {
     id: 'ctbc', name: '中國信託',
