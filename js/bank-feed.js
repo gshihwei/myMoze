@@ -52,8 +52,12 @@ function bankMapOpts(b) { return (state.accounts || []).filter(x => !x.archived 
 // Common Taiwan bank names, by the bank-agent source key.
 function bankAllWords() {
   return { esun: /玉山|e\.?sun/i, ctbc: /中信|中國信託|ctbc/i, cathay: /國泰|世華|cube/i, fubon: /富邦|北富銀/i, taishin: /台新|richart|飛狗|黑狗|太陽|玫瑰/i, sinopac: /永豐|大戶|dawho/i,
-    linebank: /line\s*bank|連線/i, dbs: /星展|dbs/i, ubot: /聯邦/i, first: /第一銀行|一銀/i, hncb: /華南/i, mega: /兆豐/i, feib: /遠東|遠銀/i, hsbc: /匯豐|hsbc/i, sc: /渣打/i, post: /郵局|中華郵政/i };
+    linebank: /line\s*bank|連線/i, dbs: /星展|dbs/i, ubot: /聯邦/i, first: /第一銀行|第一商銀|一銀/i, hncb: /華南/i, mega: /兆豐/i, feib: /遠東|遠銀/i, hsbc: /匯豐|hsbc/i, sc: /渣打/i, post: /郵局|中華郵政|郵政/i,
+    bot: /台灣銀行|臺灣銀行|台銀|臺銀/i, landbank: /土地銀行|土銀/i, tcb: /合作金庫|合庫/i, chb: /彰化銀行|彰銀/i, scsb: /上海商銀|上海銀行/i, yuanta: /元大/i, kgi: /凱基/i,
+    nextbank: /將來銀行|將來/i, rakuten: /樂天銀行|樂天/i, bankee: /bankee/i, jkos: /街口/i, ipass: /一卡通\s*money|ipass\s*money/i };
 }
+// Every bank named in the text, as bankAllWords() keys.
+function bankHits(txt) { const w = bankAllWords(), s = String(txt || ''); return Object.keys(w).filter(k => w[k].test(s)); }
 function bankWords(src) { return bankAllWords()[src] || null; }
 // One unmapped 帳小簿 account whose name names this bank (and the last four digits, when several do), in the same currency.
 function bankSuggest(f, b) {
@@ -158,6 +162,32 @@ function bankFindPayFrom(card, txt, feedSrc, cur) {
   if (feedSrc) { const l = pool.filter(a => String(a.bankLink || '').startsWith(feedSrc + ':')); if (l.length === 1) return l[0]; }
   return null;
 }
+// The user's other bank account named in the text (bank words, else the account name; last four digits when several); null unless one.
+function bankFindOtherAcct(txt, fromAcct, cur) {
+  const s = String(txt || ''), pool = bankOpenAccts(cur, a => a.type !== 'card' && a.type !== 'cash' && String(a.id) !== String(fromAcct?.id));
+  const hits = bankHits(s); let keys = hits;
+  if (hits.length > 1) { const k = hits.filter(h => !bankIsBank(h, fromAcct || {})); if (k.length) keys = k; }
+  let l = keys.length ? pool.filter(a => keys.some(k => bankIsBank(k, a))) : [];
+  if (!l.length) { const low = s.toLowerCase(); l = pool.filter(a => String(a.name || '').trim().length >= 2 && low.includes(String(a.name).trim().toLowerCase())); }
+  if (l.length > 1) { const d4 = s.match(/\d{4}/g) || [], n = l.filter(a => d4.some(d => String(a.name || '').includes(d) || String(a.bankLink || '').includes(d))); if (n.length) l = n; }
+  return l.length === 1 ? l[0] : null;
+}
+// The other end of a transfer seen on another synced bank account: an unpaired row of the opposite amount, same currency,
+// within a day; the account only when exactly one account has such a row.
+function bankMirrorAcct(i, ix) {
+  if (!i?.a || !i?.x) return null; ix = ix || bankIndex(); if (!ix?.rowOf) return null;
+  const want = -Math.round(Number(i.x.amount) * 100), cur = acctCur(i.a), me = String(i.a.id), hit = new Map();
+  for (const r of ix.rowOf.values()) {
+    if (ix.used.has(r.id)) continue;
+    const oa = bankLinked(r.acct);
+    if (!oa || oa.archived || oa.type === 'card' || String(oa.id) === me || acctCur(oa) !== cur) continue;
+    if ((oa.bankSkip || []).includes(r.id) || (oa.bankFrom && r.date < oa.bankFrom)) continue;
+    if (Math.round(Number(r.amount) * 100) !== want) continue;
+    const g = bankDayDiff(r.date, i.x.date); if (g === null || Math.abs(g) > 1) continue;
+    hit.set(String(oa.id), oa);
+  }
+  return hit.size === 1 ? [...hit.values()][0] : null;
+}
 // A visible category of this kind: same name, else a sub-category containing the name, else a main category containing it.
 function bankCatByNames(kind, names) {
   const l = (state.categories || []).filter(c => (c.kind || 'expense') === kind && !c.hidden), n = c => String(c.name || '');
@@ -189,11 +219,11 @@ function bankClassify(i, ix) {
   const P = o => ({ kind: out ? 'expense' : 'income', account: a ? a.id : '', toAccount: '', category: '', name: '', merchant: '', note: '', label: '', reason: 'rule', ready: false, ...o });
   if (!a) return P({ merchant: shop, reason: 'fallback' });
   const memo = ix && (ix.plans || (ix.plans = new Map())); if (memo?.has(x.id)) return memo.get(x.id);
-  const plan = bankLearn(i, ix) || bankRules(i, x, a, amt, out, shop, P);
+  const plan = bankLearn(i, ix) || bankRules(i, x, a, amt, out, shop, P, ix);
   if (memo) memo.set(x.id, plan);
   return plan;
 }
-function bankRules(i, x, a, amt, out, shop, P) {
+function bankRules(i, x, a, amt, out, shop, P, ix) {
   const txt = `${x.desc || ''} ${x.party || ''}`.trim(), cur = acctCur(a), src = i.f?.source || '';
   if (a.type === 'card' && amt > 0 && /繳款|扣繳|自扣|自動轉帳|payment/i.test(txt)) {
     const from = bankFindPayFrom(a, txt, src, cur);
@@ -201,7 +231,7 @@ function bankRules(i, x, a, amt, out, shop, P) {
   }
   // fees (提款手續費, 信用卡年費) belong to the fee rule below; stored-value and debit cards are not credit cards
   const fee = /手續費|年費|掛失費|服務費/.test(txt), notCredit = /悠遊卡|一卡通|愛金卡|icash|金融卡|簽帳卡|提款卡|debit/i.test(txt);
-  if (a.type !== 'card' && out && !fee && !notCredit && /(信用卡|卡費|卡款|卡扣|刷卡款|繳卡|卡.{0,4}(?:扣款|自扣|扣繳)|credit\s*card)/i.test(txt)) {
+  if (a.type !== 'card' && out && !fee && !notCredit && (/(信用卡|卡費|卡款|卡扣|刷卡款|繳卡|卡.{0,4}(?:扣款|自扣|扣繳)|credit\s*card)/i.test(txt) || (/(委代扣|委託代扣|代扣繳)/.test(txt) && /卡(?:\s|$|費|款)/.test(txt)))) {
     const card = bankFindCard(txt, src, a, cur);
     return P({ kind: 'transfer', toAccount: card ? card.id : '', name: card ? `繳${card.name}${/卡$/.test(card.name) ? '' : '卡'}費` : '繳卡費', ready: !!card, label: card ? `繳卡費 → ${card.name}` : '繳卡費（請選信用卡）' });
   }
@@ -209,15 +239,33 @@ function bankRules(i, x, a, amt, out, shop, P) {
     const cash = bankCashAcct(a, cur);
     return P({ kind: 'transfer', toAccount: cash ? cash.id : '', name: '提款', ready: !!cash, label: cash ? `提款 → ${cash.name}` : '提款（請選現金帳戶）' });
   }
-  if (a.type !== 'card' && a.type !== 'cash' && amt > 0 && !fee && /(現金存|現存|atm.*存|無卡存|存入現金|跨行存|cash\s*deposit)/i.test(txt)) {
+  if (a.type !== 'card' && a.type !== 'cash' && amt > 0 && !fee && /(現金存|現存|轉帳存|atm.*存|無卡存|存入現金|跨行存|cash\s*deposit)/i.test(txt)) {
+    // 轉帳存 from another bank account of the user's (named, or its row seen on that bank) is a transfer in
+    const other = /轉帳存/.test(txt) ? bankFindOtherAcct(txt, a, cur) || bankMirrorAcct(i, ix) : null;
+    if (other) return P({ kind: 'transfer', account: other.id, toAccount: a.id, name: '轉帳', ready: true, label: `轉入 ← ${other.name}` });
     const cash = bankCashAcct(a, cur);
     return P({ kind: 'transfer', account: cash ? cash.id : '', toAccount: a.id, name: '存款', ready: !!cash, label: cash ? `存款 ← ${cash.name}` : '存款（請選現金帳戶）' });
+  }
+  // transfers between the user's own bank accounts: the other account when it is clear
+  const isXfer = a.type !== 'card' && !fee && /(跨行轉|跨轉|網銀轉|自行轉|行動轉|轉帳提|轉帳出|轉帳入)/i.test(txt);
+  if (isXfer) {
+    const other = bankFindOtherAcct(txt, a, cur) || bankMirrorAcct(i, ix);
+    if (other) return out ? P({ kind: 'transfer', toAccount: other.id, name: '轉帳', ready: true, label: `轉帳 → ${other.name}` })
+      : P({ kind: 'transfer', account: other.id, toAccount: a.id, name: '轉帳', ready: true, label: `轉入 ← ${other.name}` });
   }
   const kind = out ? 'expense' : 'income', word = out ? '支出' : '收入';
   for (const [re, names, nm] of out ? bankOutRules() : amt > 0 ? bankInRules() : []) {
     if (!re.test(txt)) continue;
     const c = bankCatByNames(kind, names), name = typeof nm === 'function' ? nm(txt) : nm;
     return P({ kind, category: c ? String(c.id) : '', name, merchant: shop, ready: !!c, label: c ? `${word} · ${c.name}` : `${word} · ${name}（請選分類）` });
+  }
+  // a transfer whose other account is unknown: the entry form opens as a transfer to pick it
+  if (isXfer) return out ? P({ kind: 'transfer', toAccount: '', name: '轉帳', ready: false, label: '轉帳（請選轉入帳戶）' })
+    : P({ kind: 'transfer', account: '', toAccount: a.id, name: '轉帳', ready: false, label: '轉入（請選轉出帳戶）' });
+  // 委代扣 / ACH not for a card or a known payee: money moved to another bank account of the user's
+  if (a.type !== 'card' && out && !fee && /(委代扣|委託代扣|代扣繳|\be?ach\b)/i.test(txt)) {
+    const other = bankFindOtherAcct(txt, a, cur) || bankMirrorAcct(i, ix);
+    return P({ kind: 'transfer', toAccount: other ? other.id : '', name: '轉帳', ready: !!other, label: other ? `轉帳 → ${other.name}` : '轉帳（請選轉入帳戶）' });
   }
   if (out && typeof invCatRules === 'function') for (const [re, names] of invCatRules()) {
     if (!re.test(txt)) continue;

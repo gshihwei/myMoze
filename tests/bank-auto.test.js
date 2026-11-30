@@ -164,3 +164,84 @@ test('取消對應到沒有任何銀行明細時忘掉 bankSig，之後不再從
   const p = plan(b, 'a'); assert.deepEqual([p.reason, p.category], ['rule', 'store'], '不再依歷史判成餐飲');
   b.run("bankUnlinkTx(txById('h2'),'esun:c0')"); assert.equal(b.J("txById('h2').bankSig"), '玉山卡扣款', '還對應一端時保留');
 });
+
+// ---- 跨行轉、委代扣、轉帳存 ----
+const ct = (id, date, amount, desc, extra) => ({ id: 'ctbc:' + id, acct: 'ctbc:dep:5678', date, amount, currency: 'TWD', desc, ...extra });
+const ctFeed = tx => ({ id: '__bank_ctbc__', kind: 'prefs', name: '銀行同步：中國信託', hidden: true, order: 1e9, bank: { v: 1, source: 'ctbc', name: '中國信託', at: new Date().toISOString(), ok: true, okAt: new Date().toISOString(),
+  accounts: [{ id: 'ctbc:dep:5678', name: '中信臺幣', type: 'bank', currency: 'TWD', balance: 0 }], tx } });
+const own = () => [...accts(), { id: 'cb', name: '中信活存', type: 'bank', balance: 0, bankLink: 'ctbc:dep:5678', bankFrom: '2026-01-01' }, { id: 'sp', name: '永豐', type: 'bank', balance: 0 }];
+const two = (tx, ctx, o = {}) => { const s = base(tx, { accounts: own(), ...o }); s.categories.push(ctFeed(ctx)); return s; };
+const planAny = (b, id) => b.J(`bankClassify(bankItemById('${id}'))`);
+const lab = p => [p.kind, p.account, p.toAccount, p.name, p.ready, p.label];
+
+test('跨行轉：明細寫了銀行就直接判成兩帳戶間轉帳（轉出／轉入），文字同時提到自家銀行時排除自己', () => {
+  const b = bundle(two([dep('o1', '2026-11-25', -10000, '跨行轉', { party: '永豐銀' })], [ct('i1', '2026-11-25', 10000, '跨行轉', { party: '永豐銀' })]));
+  assert.deepEqual(lab(plan(b, 'o1')), ['transfer', 'esun', 'sp', '轉帳', true, '轉帳 → 永豐']);
+  assert.deepEqual(lab(planAny(b, 'ctbc:i1')), ['transfer', 'sp', 'cb', '轉帳', true, '轉入 ← 永豐']);
+  const s = b.J("bankHits('跨行轉 第一商銀 台銀 合庫 樂天銀行 街口 一卡通 money')"); for (const k of ['first', 'bot', 'tcb', 'rakuten', 'jkos', 'ipass']) assert.ok(s.includes(k), k);
+  assert.equal(b.J("bankFindOtherAcct('跨行轉 中信 永豐',acct('cb'),'TWD').id"), 'sp', '中信帳戶的明細同時寫中信與永豐：剔除自己那家');
+  assert.equal(b.J("bankFindOtherAcct('跨行轉 中信活存',acct('esun'),'TWD').id"), 'cb', '用帳戶名稱');
+  // two 永豐 accounts: the last four digits decide, otherwise nothing is guessed
+  const more = bundle(two([dep('o1', '2026-11-25', -10000, '跨行轉 永豐 9012'), dep('o2', '2026-11-25', -10000, '跨行轉 永豐')], [], { accounts: [...own(), { id: 'sp2', name: '永豐大戶 9012', type: 'bank', balance: 0 }] }));
+  assert.equal(plan(more, 'o1').toAccount, 'sp2'); assert.deepEqual([plan(more, 'o2').ready, plan(more, 'o2').label], [false, '轉帳（請選轉入帳戶）']);
+});
+
+test('跨行轉：明細沒寫銀行時找另一家已同步銀行 ±1 天相反金額的明細；一端入帳後另一端自動對應不重複', () => {
+  const b = bundle(two([dep('o1', '2026-11-25', -10000, '跨行轉')], [ct('i1', '2026-11-26', 10000, '跨行轉')]));
+  assert.deepEqual(lab(plan(b, 'o1')), ['transfer', 'esun', 'cb', '轉帳', true, '轉帳 → 中信活存']);
+  assert.deepEqual(lab(planAny(b, 'ctbc:i1')), ['transfer', 'esun', 'cb', '轉帳', true, '轉入 ← 玉山']);
+  assert.deepEqual(b.J("bankApplyBatch(bankNewest(bankTodo(bankItems()).filter(i=>bankClassify(i).ready)))"), { added: 1, matched: 1 });
+  const l = b.J('state.transactions'); assert.equal(l.length, 1, '只有一筆轉帳'); assert.deepEqual(l[0].bankIds.slice().sort(), ['ctbc:i1', 'esun:o1']);
+  assert.equal(b.J("acct('esun').balance"), 0); assert.equal(b.J("acct('cb').balance"), 10000); assert.deepEqual(b.J('bankTodo(bankItems())'), []);
+  // the other row must be free, in range, not skipped, not before bankFrom, same currency, and on exactly one account
+  const nope = (ctx, o, why) => assert.equal(plan(bundle(two([dep('o1', '2026-11-25', -10000, '跨行轉')], ctx, o)), 'o1').ready, false, why);
+  nope([ct('i1', '2026-11-27', 10000, '跨行轉')], {}, '超過 1 天');
+  nope([ct('i1', '2026-11-25', 9999, '跨行轉')], {}, '金額不同');
+  nope([ct('i1', '2026-11-25', -10000, '跨行轉')], {}, '同方向');
+  nope([ct('i1', '2026-11-25', 10000, '跨行轉')], { accounts: own().map(a => (a.id === 'cb' ? { ...a, bankSkip: ['ctbc:i1'] } : a)) }, '已略過');
+  nope([ct('i1', '2026-11-25', 10000, '跨行轉')], { accounts: own().map(a => (a.id === 'cb' ? { ...a, bankFrom: '2026-12-01' } : a)) }, '早於起對帳日');
+  nope([ct('i1', '2026-11-25', 10000, '跨行轉')], { accounts: own().map(a => (a.id === 'cb' ? { ...a, archived: true } : a)) }, '已封存');
+  nope([ct('i1', '2026-11-25', 10000, '跨行轉')], { accounts: own().map(a => (a.id === 'cb' ? { ...a, currency: 'USD' } : a)) }, '不同幣別');
+  nope([ct('i1', '2026-11-25', 10000, '跨行轉')], { transactions: [{ id: 'm', date: '2026-11-25', kind: 'income', amount: 10000, account: 'cb', category: 'sal', name: 'x', tags: [], bankId: 'ctbc:i1' }] }, '已對應');
+  const third = { id: '__bank_fubon__', kind: 'prefs', name: '銀行同步：富邦', hidden: true, order: 1e9, bank: { v: 1, source: 'fubon', name: '富邦', at: '', ok: true, accounts: [{ id: 'fubon:dep:1', name: '富邦', type: 'bank', currency: 'TWD' }], tx: [{ id: 'fubon:i1', acct: 'fubon:dep:1', date: '2026-11-25', amount: 10000, currency: 'TWD', desc: '跨行轉' }] } };
+  const s = two([dep('o1', '2026-11-25', -10000, '跨行轉')], [ct('i1', '2026-11-25', 10000, '跨行轉')], { accounts: [...own(), { id: 'fb', name: '富邦', type: 'bank', balance: 0, bankLink: 'fubon:dep:1', bankFrom: '2026-01-01' }] }); s.categories.push(third);
+  assert.equal(plan(bundle(s), 'o1').ready, false, '兩家銀行都有同額明細：不猜');
+});
+
+test('跨行轉找不到對方帳戶：先看具體收支規則，都沒有才判成轉帳待選並開轉帳表單；跨行轉帳手續費仍是手續費', () => {
+  const b = bundle(two([dep('u1', '2026-11-25', -5000, '跨行轉'), dep('r1', '2026-11-25', -18000, '跨行轉 房租'), dep('f1', '2026-11-25', -15, '跨行轉帳手續費'), dep('i1', '2026-11-25', -2400, '跨行轉 國泰人壽保費')],
+    [ct('u2', '2026-11-25', 7000, '轉帳入'), ct('s1', '2026-11-25', 50000, '跨行轉 薪資')]));
+  assert.deepEqual(lab(plan(b, 'u1')), ['transfer', 'esun', '', '轉帳', false, '轉帳（請選轉入帳戶）']);
+  assert.deepEqual(lab(planAny(b, 'ctbc:u2')), ['transfer', '', 'cb', '轉帳', false, '轉入（請選轉出帳戶）']);
+  assert.deepEqual([plan(b, 'r1').kind, plan(b, 'r1').name], ['expense', '房租／管理費']);
+  assert.deepEqual([plan(b, 'f1').kind, plan(b, 'f1').category], ['expense', 'fee']);
+  assert.deepEqual([plan(b, 'i1').kind, plan(b, 'i1').category], ['expense', 'ins']);
+  assert.deepEqual([planAny(b, 'ctbc:s1').kind, planAny(b, 'ctbc:s1').category], ['income', 'sal']);
+  b.run('var __o=[];window.openTx=(k,v)=>__o.push([k,v]);sheetEl=()=>({hidden:false})'); b.run("bankRecord(bankItemById('esun:u1'))");
+  const [k, v] = b.J('__o[0]'); assert.deepEqual([k, v.account, v.toAccount, v.name, v.amount], ['transfer', 'esun', '', '轉帳', 5000], '點「記帳」開轉帳表單');
+});
+
+test('委代扣：信用卡與明確支出優先，其餘視為轉到自己其他銀行帳戶', () => {
+  const b = bundle(two([dep('k1', '2026-11-25', -1200, '委代扣 玉山卡'), dep('i1', '2026-11-25', -2400, '委代扣 國泰人壽保費'), dep('t1', '2026-11-25', -999, '委代扣 中華電信'),
+    dep('x1', '2026-11-25', -6000, '委代扣 永豐銀'), dep('x2', '2026-11-25', -4000, '委託代扣'), dep('x3', '2026-11-25', -800, 'eACH 扣款'), dep('n1', '2026-11-25', -500, '委代扣 悠遊卡')], [],
+    { accounts: [...own(), { id: 'cy', name: '國泰世華', type: 'bank', balance: 0 }] }));
+  assert.deepEqual(pick(plan(b, 'k1')), ['transfer', 'esun', 'card', '', true]); assert.equal(plan(b, 'k1').label, '繳卡費 → 玉山卡');
+  assert.deepEqual([plan(b, 'i1').kind, plan(b, 'i1').category, plan(b, 'i1').name], ['expense', 'ins', '保費'], '有國泰銀行帳戶也還是保費');
+  assert.deepEqual([plan(b, 't1').kind, plan(b, 't1').category], ['expense', 'tel']);
+  assert.deepEqual(lab(plan(b, 'x1')), ['transfer', 'esun', 'sp', '轉帳', true, '轉帳 → 永豐'], '不是繳卡費');
+  assert.deepEqual(lab(plan(b, 'x2')), ['transfer', 'esun', '', '轉帳', false, '轉帳（請選轉入帳戶）']);
+  assert.equal(plan(b, 'x3').kind, 'transfer', 'eACH');
+  assert.doesNotMatch(plan(b, 'n1').label, /繳卡費/, '悠遊卡不是信用卡');
+  const m = bundle(two([dep('x2', '2026-11-25', -4000, '委託代扣')], [ct('i', '2026-11-25', 4000, '委代扣入帳')]));
+  assert.deepEqual(lab(plan(m, 'x2')), ['transfer', 'esun', 'cb', '轉帳', true, '轉帳 → 中信活存'], '對方銀行有同額明細');
+});
+
+test('轉帳存：沒寫對方時是 ATM 現金存款，寫了另一家銀行或對方有同額明細就是銀行間轉入', () => {
+  const b = bundle(two([dep('d1', '2026-11-25', 2000, '轉帳存'), dep('d2', '2026-11-25', 3000, '轉帳存 永豐')], []));
+  assert.deepEqual(lab(plan(b, 'd1')), ['transfer', 'cash', 'esun', '存款', true, '存款 ← 錢包']);
+  assert.deepEqual(lab(plan(b, 'd2')), ['transfer', 'sp', 'esun', '轉帳', true, '轉入 ← 永豐']);
+  const m = bundle(two([dep('d1', '2026-11-25', 2000, '轉帳存')], [ct('o', '2026-11-24', -2000, '轉帳提')]));
+  assert.deepEqual(lab(plan(m, 'd1')), ['transfer', 'cb', 'esun', '轉帳', true, '轉入 ← 中信活存']);
+  const nc = bundle(two([dep('d1', '2026-11-25', 2000, '轉帳存')], [], { accounts: own().filter(a => a.type !== 'cash') }));
+  assert.deepEqual([plan(nc, 'd1').ready, plan(nc, 'd1').label], [false, '存款（請選現金帳戶）']);
+});
