@@ -53,7 +53,7 @@ function boot({ appState, cloudRows = [], meta = {}, confirmAnswer = true }) {
     localStorage: { getItem: k => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k), key: i => [...ls.keys()][i], get length() { return ls.size; } },
   });
   vm.runInContext(SRC, ctx);
-  return { S: window.MozeSync, cloud, confirms, els, ls, get state() { return st; } };
+  return { S: window.MozeSync, window, cloud, confirms, els, ls, get state() { return st; } };
 }
 const settle = () => new Promise(r => setTimeout(r, 30));
 const cloudTx = { entity: 'transactions', record_id: 't9', data: { id: 't9', name: '雲端交易', amount: 10, kind: 'expense', account: 'bank' }, deleted: false, version: 4, updated_at: '2026-01-01' };
@@ -107,4 +107,30 @@ test('同步衝突：「全部保留本機」一次處理所有衝突', async ()
   assert.equal(b.cloud.get('transactions|a').data.name, 'A');
   assert.equal(b.cloud.get('transactions|b').data.name, 'B');
   assert.equal(b.confirms.length, 1);
+});
+
+test('背景同步：雲端回傳與本機相同的資料時不重繪（不呼叫 setState），有實際變更才更新', async () => {
+  const st = STARTER(); st.transactions.push(JSON.parse(JSON.stringify(cloudTx.data)));
+  const b = boot({ appState: st, cloudRows: [cloudTx], meta: { bootstrapped: true, lastPull: '2026-01-01' } });
+  b.S.appReady(); await settle();
+  const app = b.window.MozeApp, set = app.setState; let calls = 0; app.setState = async s => { calls++; return set(s); };
+  await b.S.syncNow('silent');
+  assert.equal(calls, 0, '同時間戳拉回的相同資料不觸發重繪');
+  b.cloud.set('transactions|t9', { ...cloudTx, data: { ...cloudTx.data, name: '改名' }, version: 5, updated_at: '2026-01-02' });
+  await b.S.syncNow('silent');
+  assert.equal(calls, 1); assert.equal(b.state.transactions.find(t => t.id === 't9').name, '改名');
+  await b.S.syncNow('silent'); assert.equal(calls, 1, '再同步一次沒有變更');
+});
+
+test('背景同步：雲端 jsonb 重排 key 順序、去掉 undefined 的相同資料也不重繪', async () => {
+  const st = STARTER(); st.transactions.push({ id: 't9', name: '雲端交易', amount: 10, kind: 'expense', account: 'bank', note: undefined, tags: [{ b: 2, a: 1 }] });
+  const row = { ...cloudTx, data: { kind: 'expense', id: 't9', tags: [{ a: 1, b: 2 }], amount: 10, account: 'bank', name: '雲端交易' } };
+  const b = boot({ appState: st, cloudRows: [row], meta: { bootstrapped: true, lastPull: '2026-01-01' } });
+  b.S.appReady(); await settle();
+  const app = b.window.MozeApp, set = app.setState; let calls = 0; app.setState = async s => { calls++; return set(s); };
+  await b.S.syncNow('silent');
+  assert.equal(calls, 0, 'key 順序不同但內容相同');
+  b.cloud.set('transactions|t9', { ...row, data: { ...row.data, tags: [{ a: 1, b: 3 }] }, version: 5, updated_at: '2026-01-02' });
+  await b.S.syncNow('silent');
+  assert.equal(calls, 1, '巢狀值不同才更新');
 });

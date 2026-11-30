@@ -38,3 +38,6 @@ venv/
 /einvoice/
 # reference screenshots from the user (contain real invoice data)
 /參考圖/
+
+# AI collaboration handoff files (planning & review)
+/.collab/
