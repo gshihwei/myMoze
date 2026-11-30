@@ -59,5 +59,10 @@ test('銀行可以收合（只記在這台裝置），收合時顯示帳戶數',
   assert.deepEqual(b.J('bankFolded()'), []); assert.equal(b.J("bankFold('esun')"), true); assert.deepEqual(b.J('bankFolded()'), ['esun']);
   assert.equal(b.J("bankFold('esun')"), false); assert.deepEqual(b.J('bankFolded()'), []);
   const js = fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'); assert.match(js, /data-bank-fold=/); assert.match(js, /個帳戶\$\{open \? `，\$\{open\} 個還沒對應`/);
-  const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8'); assert.match(css, /\.bank-map select,\.bank-from input\{color-scheme:dark;background:#101f2e/);
+  const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8'); assert.match(css, /\.bank-map select,\.bank-map input\{color-scheme:dark;background:#101f2e/);
+});
+test('對應帳戶與起對帳日上下對齊，日期用 App 的日期選擇器', () => {
+  const b = bundle(base([{ id: 'y', name: '玉山', type: 'bank', balance: 0, bankLink: 'esun:dep:5434', bankFrom: '2026-10-28' }]));
+  b.run('acctFuture=()=>new Map()'); const h = b.run("bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[0],new Map())");
+  assert.match(h, /<label class="bank-f"><span>對應帳戶<\/span><select[\s\S]*<label class="bank-f"><span>起對帳日<\/span><input type="date" readonly data-dp="1" data-bank-from="y" value="2026-10-28"/);
 });
