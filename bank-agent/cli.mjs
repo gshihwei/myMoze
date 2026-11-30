@@ -6,7 +6,8 @@
 //   node cli.mjs login               sign in to 帳小簿 cloud only
 //   node cli.mjs add esun|ctbc       save or update one bank's login
 //   node cli.mjs remove esun|ctbc    forget one bank's login
-//   node cli.mjs sync [bank] [--auto] [--show]   sync now (--auto: no questions, for the schedule; --show: show the browser)
+//   node cli.mjs sync [bank] [--auto] [--show] [--raw]   sync now (--auto: no questions, for the schedule; --show: show the browser;
+//                                                        --raw: also save the bank's own data to output/raw-<bank>.json)
 //   node cli.mjs schedule [07:30 ...]  sync every day at these times (Windows Task Scheduler)
 //   node cli.mjs unschedule          remove the daily task
 //   node cli.mjs status              what is set up and how the last syncs went
@@ -24,6 +25,8 @@ import { createCtbc } from './lib/ctbc.mjs';
 import { createEsun } from './lib/esun.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '..');
+// Local copies of each sync (feed-<bank>.json, and raw-<bank>.json with --raw). Ignored by git: /bank-agent/output/.
+const OUT_DIR = process.env.ZXB_OUT_DIR || path.join(HERE, 'output');
 const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字號'], ['account', '使用者名稱'], ['password', '網銀密碼']] }, ctbc: { name: '中國信託', fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] } };
 const TASK = '帳小簿銀行同步';
 // Error codes that mean the bank refused the user id or password.
@@ -35,10 +38,12 @@ const HELP = `帳小簿銀行同步：在這台電腦登入銀行，把最近三
   node cli.mjs add esun | ctbc          新增或更新玉山（esun）／中信（ctbc）的登入資料
   node cli.mjs remove esun | ctbc       刪除某家銀行的登入資料
   node cli.mjs sync [esun|ctbc]         現在同步（加 --show 會顯示瀏覽器畫面）
+  node cli.mjs sync [esun|ctbc] --raw   同步並另存銀行回傳的原始資料（raw-<銀行>.json，除錯用）
   node cli.mjs schedule [07:30 19:30]   每天固定時間自動同步
   node cli.mjs unschedule               取消每天自動同步
   node cli.mjs status                   查看設定和最近同步的結果
 
+每次同步的結果會另存在 ${OUT_DIR}（feed-<銀行>.json；加 --raw 另存 raw-<銀行>.json，含完整帳號與明細，請勿分享）。
 銀行密碼只用 Windows 加密存在這台電腦（${DIR}），不會上傳。`;
 const LOG = () => path.join(DIR, 'sync.log'), STATUS = () => path.join(DIR, 'status.json'), LOCK = () => path.join(DIR, 'sync.lock');
 
@@ -48,6 +53,17 @@ function log(line) {
 }
 const readStatus = () => { try { return JSON.parse(fs.readFileSync(STATUS(), 'utf8')); } catch { return {}; } };
 const writeStatus = s => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(STATUS(), JSON.stringify(s, null, 1)); };
+// Writes OUT_DIR/<name> as readable JSON (temp file + rename, so a crash never leaves half a file). Never breaks a sync.
+function writeOutput(name, data) {
+  const file = path.join(OUT_DIR, name), tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n'); fs.renameSync(tmp, file);
+    return file;
+  } catch (e) {
+    fs.rmSync(tmp, { force: true }); log(`無法寫入 ${file}：${e?.message || e}`); return null;
+  }
+}
 
 async function cloud(secrets) {
   const supa = new Supa(readSyncConfig(ROOT));
@@ -75,9 +91,11 @@ async function cmdAdd(secrets, bank) {
   secrets.banks[bank] = cfg; await saveSecrets(secrets); say(`已儲存${b.name}。可以執行 node cli.mjs sync ${bank} 試一次。`);
 }
 
-async function syncBank(supa, secrets, bank, { auto, show }) {
+async function syncBank(supa, secrets, bank, { auto, show, raw }) {
   const b = BANKS[bank], cfg = secrets.banks[bank], interact = !auto && process.stdin.isTTY ? { ask, say } : null;
-  const connector = bank === 'ctbc' ? createCtbc({ interact, onDevice: async d => { secrets.banks.ctbc = { ...secrets.banks.ctbc, ...d }; await saveSecrets(secrets); } }) : createEsun({ log, show });
+  // Runs before parsing, so the bank's data is kept even when parsing fails. Only bank responses: no login, no tokens.
+  const onRaw = raw ? data => { const f = writeOutput(`raw-${bank}.json`, { at: new Date().toISOString(), source: bank, raw: data }); if (f) log(`${b.name}：原始資料已存到 ${f}（含完整帳號與明細，請勿分享或上傳）`); } : undefined;
+  const connector = bank === 'ctbc' ? createCtbc({ interact, onRaw, onDevice: async d => { secrets.banks.ctbc = { ...secrets.banks.ctbc, ...d }; await saveSecrets(secrets); } }) : createEsun({ log, show, onRaw });
   let result, error, needUser = false;
   if (cfg.paused) {
     // Banks lock online banking after a few wrong passwords: after one rejected login, stop trying until the user re-enters it.
@@ -90,7 +108,11 @@ async function syncBank(supa, secrets, bank, { auto, show }) {
       if (LOGIN_REJECTED.has(e?.code)) { secrets.banks[bank] = { ...secrets.banks[bank], paused: true }; await saveSecrets(secrets); error += `\n為了避免網銀被鎖住，之後不會再自動登入${b.name}，直到你執行 node cli.mjs add ${bank} 重新輸入。`; }
     }
   }
-  await supa.update('categories', feedId(bank), prev => buildFeed(prev, { source: bank, name: b.name, result, error, needUser }));
+  // update() may call the builder again after a version conflict: keep the feed that was actually written.
+  let savedFeed;
+  await supa.update('categories', feedId(bank), prev => (savedFeed = buildFeed(prev, { source: bank, name: b.name, result, error, needUser })));
+  // Same as the cloud copy (long numbers masked); on failure it holds the last good data plus the error.
+  if (savedFeed?.bank) { const f = writeOutput(`feed-${bank}.json`, savedFeed.bank); if (f) log(`${b.name}：同步結果已存到 ${f}`); }
   const st = readStatus(); st[bank] = { at: new Date().toISOString(), ok: !!result, error: error || '', accounts: result?.accounts.length, tx: result?.tx.length }; writeStatus(st);
   if (result) log(`${b.name}：完成，${result.accounts.length} 個帳戶、${result.tx.length} 筆明細`); else log(`${b.name}：${needUser ? '需要你處理' : '失敗'}：${error}`);
   return result ? 0 : needUser ? 2 : 1;
@@ -134,13 +156,13 @@ async function main(argv) {
     case 'setup': {
       if (!secrets.supabase?.refreshToken || (await ask('要重新登入帳小簿雲端嗎？(y/N)：')).toLowerCase() === 'y') await cmdLogin(secrets);
       for (const [k, b] of Object.entries(BANKS)) if ((await ask(`要設定${b.name}嗎？(y/N)：`)).toLowerCase() === 'y') await cmdAdd(secrets, k);
-      if ((await ask('要現在同步一次嗎？(Y/n)：')).toLowerCase() !== 'n') return cmdSync(secrets, null, { auto: false, show: flags.has('--show') });
+      if ((await ask('要現在同步一次嗎？(Y/n)：')).toLowerCase() !== 'n') return cmdSync(secrets, null, { auto: false, show: flags.has('--show'), raw: flags.has('--raw') });
       return 0;
     }
     case 'login': await cmdLogin(secrets); return 0;
     case 'add': await cmdAdd(secrets, args[0]); return 0;
     case 'remove': if (!BANKS[args[0]]) throw new Error('要指定 esun 或 ctbc'); delete secrets.banks[args[0]]; await saveSecrets(secrets); say(`已刪除${BANKS[args[0]].name}的登入資料。`); return 0;
-    case 'sync': if (args[0] && !BANKS[args[0]]) throw new Error(`不支援的銀行：${args[0]}`); return cmdSync(secrets, args[0], { auto: flags.has('--auto'), show: flags.has('--show') });
+    case 'sync': if (args[0] && !BANKS[args[0]]) throw new Error(`不支援的銀行：${args[0]}`); return cmdSync(secrets, args[0], { auto: flags.has('--auto'), show: flags.has('--show'), raw: flags.has('--raw') });
     case 'schedule': await cmdSchedule(args); return 0;
     case 'unschedule': await cmdUnschedule(); return 0;
     case 'status': await cmdStatus(secrets); return 0;

@@ -1,0 +1,4 @@
+V26.135（銀行同步程式：本機保存同步結果與 --raw 原始資料）
+- 電腦程式（bank-agent）每次同步後，會在 bank-agent/output/ 另存一份整理後的結果（feed-<銀行>.json，已遮罩長數字）。
+- 新增 --raw 參數（node cli.mjs sync [esun|ctbc] --raw）：在解析之前另存銀行回傳的原始資料（output/raw-<銀行>.json，不含密碼與登入憑證），方便查閱原始欄位或除錯。
+- bank-agent/output/ 已加入 .gitignore，不會被 Git 提交。

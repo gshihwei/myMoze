@@ -43,23 +43,23 @@ test('中信資料解析：存款、帳單、未出帳、即時授權合併，�
   assert.deepEqual(t, [['ctbc:dep:9012', day(3), -100, 'ATM 提款', '', '10:05'], ['ctbc:dep:9012', day(2), 30000, '薪資', '', ''], ['ctbc:card', day(45), -500, '超商', '', ''], ['ctbc:card', day(6), -300, '餐廳', '', '12:30'], ['ctbc:card', day(8), 1200, '繳款－謝謝', '', ''], ['ctbc:card', day(1), -99, '咖啡', 'pending', '']]);
   assert.ok(!JSON.stringify(r.accounts).includes('0123456789012'), '帳戶 id 不含完整帳號');
 });
+// A fake CTBC mobile bank: answers each resource with canned data and records every request.
+const fakeCtbc = (loginData, calls) => async (url, init) => {
+  const u = String(url), body = init.body ? (() => { try { return JSON.parse(init.body); } catch { return {}; } })() : {}; calls.push({ u, raw: String(init.body || ''), resource: body.resource });
+  const res = o => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(o) });
+  if (u.includes('/oauth/token')) return res({ access_token: 'AT' }); if (u.includes('/main/init')) return res({ statusCode: '0000' });
+  if (init.headers['X-Request-Type'] === 'handshakewb') return res({ success: true, token: 'T1', rsData: { seed: 'SEED' } });
+  const ok = rsData => res({ code: '0000', token: 'T2', rsData });
+  switch (body.resource) {
+    case '/twrbm-general/ot001/010': return ok(loginData);
+    case '/twrbm-deposit/qu001/010': return ok({ twdAcctSummaryResponse: { demDepBalSummaryResponse: { infoList: [{ accountId: '0001112223334', balance: '1000' }] } } });
+    case '/twrbm-deposit/qu002/010': return ok({ accountId: '0001112223334' });
+    case '/twrbm-deposit/qu002/011': return ok({ detailList: calls.filter(c => c.resource === '/twrbm-deposit/qu002/011').length === 1 ? [{ trnDtFull: ymd(day(1)), dbAmt: '100', memo1: 'ATM' }] : [] });
+    default: return ok({});
+  }
+};
 test('中信登入流程（假的銀行）：密碼不以明文送出、需要 App 核准時在排程模式停下、成功後登出', async () => {
-  const { createCtbc } = await lib('ctbc.mjs');
-  const fake = (loginData, calls) => async (url, init) => {
-    const u = String(url), body = init.body ? (() => { try { return JSON.parse(init.body); } catch { return {}; } })() : {}; calls.push({ u, raw: String(init.body || ''), resource: body.resource });
-    const j = o => ({ ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify(o) }); j.headers = { get: () => null };
-    const res = o => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(o) });
-    if (u.includes('/oauth/token')) return res({ access_token: 'AT' }); if (u.includes('/main/init')) return res({ statusCode: '0000' });
-    if (init.headers['X-Request-Type'] === 'handshakewb') return res({ success: true, token: 'T1', rsData: { seed: 'SEED' } });
-    const ok = rsData => res({ code: '0000', token: 'T2', rsData });
-    switch (body.resource) {
-      case '/twrbm-general/ot001/010': return ok(loginData);
-      case '/twrbm-deposit/qu001/010': return ok({ twdAcctSummaryResponse: { demDepBalSummaryResponse: { infoList: [{ accountId: '0001112223334', balance: '1000' }] } } });
-      case '/twrbm-deposit/qu002/010': return ok({ accountId: '0001112223334' });
-      case '/twrbm-deposit/qu002/011': return ok({ detailList: calls.filter(c => c.resource === '/twrbm-deposit/qu002/011').length === 1 ? [{ trnDtFull: ymd(day(1)), dbAmt: '100', memo1: 'ATM' }] : [] });
-      default: return ok({});
-    }
-  };
+  const { createCtbc } = await lib('ctbc.mjs'), fake = fakeCtbc;
   let calls = [], dev = {};
   await assert.rejects(createCtbc({ fetcher: fake({ isTwoStageLogin: true }, calls), onDevice: d => { dev = { ...dev, ...d }; } }).sync({ userId: 'A123456789', account: 'myuser', password: 'pw123' }), e => e.needUser && e.code === 'CTBC_TWO_STAGE');
   assert.equal(dev.deviceSeed, 'SEED'); assert.match(dev.deviceCode, /^[0-9a-f-]{36}$/);
@@ -70,6 +70,41 @@ test('中信登入流程（假的銀行）：密碼不以明文送出、需要 A
   assert.deepEqual([r.accounts.length, r.tx.length, r.tx[0].amount], [1, 1, -100]);
   assert.equal(calls.at(-1).resource, '/twrbm-general/ot002/010', '最後登出');
   assert.ok(!calls.some(c => c.resource?.startsWith('/twrbm-card/')), '沒有信用卡就不查卡片');
+});
+test('--raw：中信在解析前把銀行原始資料交給 onRaw（不含帳密與憑證），解析前就停下時仍拿得到', async () => {
+  const { createCtbc, parseCtbc } = await lib('ctbc.mjs'), cfg = { userId: 'A123456789', account: 'myuser', password: 'pw123', deviceCode: '11111111-2222-3333-4444-555555555555', deviceSeed: 'SEED' };
+  let got, calls = [];
+  const r = await createCtbc({ fetcher: fakeCtbc({ haveCC: '0' }, calls), onRaw: d => { got = d; } }).sync(cfg);
+  assert.deepEqual(Object.keys(got), ['depositOverview', 'depositTransactions', 'creditCards', 'unbilled', 'realtime']);
+  assert.equal(got.depositTransactions.rsData.detailList[0].sourceAccountId, '0001112223334', '原始資料保留完整帳號，方便除錯');
+  assert.deepEqual(parseCtbc(got), r, '存下來的原始資料可以重新解析出同樣結果');
+  const text = JSON.stringify(got);
+  for (const secret of ['pw123', 'myuser', 'A123456789', 'SEED', cfg.deviceCode, 'Bearer']) assert.ok(!text.includes(secret), `原始資料不含 ${secret}`);
+  assert.ok(!/accessToken|refreshToken|"token"/.test(text), '原始資料不含登入憑證');
+  // onRaw is awaited before parseCtbc: if it stops the sync, nothing was parsed or returned, and the session still logs out
+  calls = []; const stop = new Error('stop');
+  await assert.rejects(createCtbc({ fetcher: fakeCtbc({ haveCC: '0' }, calls), onRaw: async () => { await new Promise(r => setTimeout(r, 5)); throw stop; } }).sync(cfg), e => e === stop);
+  assert.equal(calls.at(-1).resource, '/twrbm-general/ot002/010', '仍然登出');
+});
+test('--raw：玉山在 parseEsun 之前呼叫 onRaw(snap)', () => {
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'esun.mjs'), 'utf8');
+  assert.match(src, /export function createEsun\(\{ log, show = false, onRaw \} = \{\}\)/);
+  const at = src.indexOf('await onRaw?.(snap);'), parse = src.indexOf('return parseEsun(snap);');
+  assert.ok(at > 0 && parse > at && !src.slice(at, parse).includes('cfg'), 'onRaw 只拿到 snap，且在解析之前');
+});
+test('本機輸出：說明有 --raw 與 output 資料夾；output/ 不進 git', () => {
+  const env = { ...process.env, ZXB_BANK_DIR: tmp }; delete env.ZXB_OUT_DIR;
+  const out = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs')], { env, encoding: 'utf8' });
+  assert.match(out, /--raw/); assert.ok(out.includes(path.join(root, 'bank-agent', 'output')), '預設輸出到 bank-agent/output');
+  const custom = path.join(tmp, 'out'), out2 = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs')], { env: { ...env, ZXB_OUT_DIR: custom }, encoding: 'utf8' });
+  assert.ok(out2.includes(custom), 'ZXB_OUT_DIR 可以覆寫');
+  const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
+  assert.match(cli, /writeOutput\(`raw-\$\{bank\}\.json`/); assert.match(cli, /writeOutput\(`feed-\$\{bank\}\.json`, savedFeed\.bank\)/); assert.match(cli, /renameSync/);
+  assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\/bank-agent\/output\/$/m);
+  for (const f of ['bank-agent/output/feed-esun.json', 'bank-agent/output/raw-ctbc.json']) {
+    let ignored = true; try { execFileSync('git', ['check-ignore', '-q', f], { cwd: root }); } catch (e) { ignored = e.code === 'ENOENT'; /* no git: rely on the .gitignore check */ }
+    assert.ok(ignored, `git 忽略 ${f}`);
+  }
 });
 test('玉山資料解析：歷史已入帳取代即時授權（同一個 id）、退款為正數、存款與卡片餘額', async () => {
   const { parseEsun } = await lib('esun.mjs'), { buildFeed } = await lib('feed.mjs');

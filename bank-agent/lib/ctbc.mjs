@@ -211,7 +211,8 @@ function currencyCodes(d) {
   return [...new Set([...arr(d.curOptions), ...arr(d.curDataList)].flatMap(v => { if (!isRecord(v)) return []; const c = str(v.curCode).trim().toUpperCase(); return c ? [c === 'NTD' ? 'TWD' : c] : []; }))];
 }
 
-export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), interact = null, onDevice } = {}) {
+// onRaw(raw): called with the bank's own responses before parsing (for `sync --raw`); never gets the login or tokens.
+export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), interact = null, onDevice, onRaw } = {}) {
   return {
     id: 'ctbc', name: '中國信託',
     async sync(cfg) {
@@ -233,7 +234,10 @@ export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), intera
           unbilled = { rsData: { allItems: all } };
         }
         const realtime = creditCards ? await fetchPagedCardItems(req, R.realtime, R.realtimePage, {}, 'realtime') : undefined;
-        return parseCtbc({ depositOverview, depositTransactions, creditCards, unbilled, realtime });
+        const raw = { depositOverview, depositTransactions, creditCards, unbilled, realtime };
+        // responses carry the session's transaction token at the top level: leave it out of the saved copy
+        if (onRaw) await onRaw(Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, isRecord(v) ? (({ token, ...rest }) => rest)(v) : v])));
+        return parseCtbc(raw);
       } finally { await s.logout(); }
     },
   };

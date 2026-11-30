@@ -39,5 +39,10 @@ venv/
 # reference screenshots from the user (contain real invoice data)
 /參考圖/
 
+# bank-agent local sync copies (real bank data: full account numbers and transactions)
+/bank-agent/output/
+/bank-agent/feed-*.json
+/bank-agent/raw-*.json
+
 # AI collaboration handoff files (planning & review)
 /.collab/

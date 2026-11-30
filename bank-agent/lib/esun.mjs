@@ -199,7 +199,8 @@ export function parseEsun(s) {
   return { accounts, tx };
 }
 
-export function createEsun({ log, show = false } = {}) {
+// onRaw(snap): called with the bank's own data before parsing (for `sync --raw`); never gets the login or tokens.
+export function createEsun({ log, show = false, onRaw } = {}) {
   return {
     id: 'esun', name: '玉山銀行',
     async sync(cfg) {
@@ -219,6 +220,7 @@ export function createEsun({ log, show = false } = {}) {
         step(log, '讀取信用卡與存款');
         const iescPage = await openIescPage(browser, page);
         const snap = await snapshot({ portal: (p, b, r) => postPortal(page, p, b, r), iesc: (p, b) => postIesc(iescPage, p, b), realtime: () => readRealtime(iescPage) });
+        await onRaw?.(snap);
         return parseEsun(snap);
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
