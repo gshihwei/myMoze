@@ -908,3 +908,6 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .bank-chip{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;font-size:11px;font-weight:500;vertical-align:1px;background:rgba(255,255,255,.1);color:var(--muted)}
 .bank-chip.bank-todo{background:#3a2f1a;color:#f0c987}.bank-chip.bank-done{background:#1d3a2a;color:#a9cf89}
 .bank-act{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.bank-act button{padding:4px 10px;font-size:13px}
+.bank-auto-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 14px;padding:10px 12px;border-radius:12px;background:#142638;font-size:14px}.bank-auto-bar b{color:#8cc4ff}.bank-auto-bar .bank-auto-btn{padding:7px 14px;font-size:13px}
+.bank-guess{display:block;margin-top:3px;color:var(--muted);font-size:12px;white-space:normal}.bank-guess.ok{color:#8cc4ff}
+.bank-act .bank-apply{border:1px solid #4d8fd6;border-radius:14px;color:#8cc4ff;font-weight:600}
