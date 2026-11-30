@@ -704,7 +704,7 @@ test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual �
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /sinopac: \{ name: '永豐銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代碼'\], \['password', '網路密碼'\]\] \}/);
   assert.match(cli, /createSinopac\(\{ log, onRaw \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
-  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac 或 fubon/.test(String(e.stdout) + String(e.stderr)));
+  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac、fubon 或 cathay/.test(String(e.stdout) + String(e.stderr)));
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐[\s\S]*略過台新、永豐[\s\S]*lib\/sinopac\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行/);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
@@ -976,13 +976,13 @@ test('台北富邦原始碼：沒有任何自動解驗證碼／OCR／截圖程�
 test('台北富邦接上命令列與 App：說明列出 fubon、--auto 略過、狀態標示手動驗證碼、App 提示支援台北富邦', async () => {
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon/); assert.match(out, /台北富邦（fubon）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\]/);
-  assert.match(out, /台北富邦銀行（fubon）需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐、台北富邦/);
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon/); assert.match(out, /台北富邦（fubon）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon[|\]]/);
+  assert.match(out, /台北富邦銀行（fubon）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐、台北富邦/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /fubon: \{ name: '台北富邦銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
   assert.match(cli, /bank === 'fubon' \? createFubon\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createFubon \} from '\.\/lib\/fubon\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon/);
-  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台北富邦銀行[\s\S]*sync fubon[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐、台北富邦）[\s\S]*略過台新、永豐與台北富邦[\s\S]*lib\/fubon\.mjs/);
-  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行（台新、永豐與台北富邦需在電腦上手動輸入圖形驗證碼/);
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台北富邦銀行[\s\S]*sync fubon[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐、台北富邦[\s\S]*略過台新、永豐、台北富邦[\s\S]*lib\/fubon\.mjs/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行[、（][^）]*台新、永豐[、與]台北富邦/);
   const { bundle } = require('./_bundle.js'), b = bundle({});
   assert.equal(b.run("bankAllWords().fubon.test('台北富邦銀行') && bankAllWords().fubon.test('北富銀')"), true);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
@@ -993,4 +993,284 @@ test('台北富邦接上命令列與 App：說明列出 fubon、--auto 略過、
     assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
   }
   assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /台北富邦銀行（手動驗證碼，每天自動同步會略過）：已設定/);
+});
+
+// ---- 國泰世華銀行 (cathay): semi-automatic, the user presses login (and finishes any e-mail / SMS check) in a visible Edge window ----
+const CB_A1 = '012345678901', CB_A2 = '098765432109', CB_A3 = '001234560000', CB_FX = '0123450001234';
+const cbDetails = () => [
+  { txnDateTime: `${day(3)}T10:05:00`, accountDate: day(3), description: '跨行轉帳', expendAmt: 1000, incomeAmt: 0, memo: '轉給 0081234567890123' },
+  { accountDate: day(2), description: '薪資', incomeAmt: 30000, expendAmt: 0 },
+  { accountDate: day(2), description: '薪資', incomeAmt: 30000, expendAmt: 0 },
+  { accountDate: day(200), description: '太舊', expendAmt: 5 },
+  { accountDate: day(1), description: '零元', incomeAmt: 0, expendAmt: 0 },
+  { txnDateTime: day(4), description: '', memo: 'ATM 提款', expendAmt: 2000.5 },
+];
+const cbTxResponse = (acct, details, status = details.length ? 'Success' : 'NoData') => ({ returnCode: '0000', content: { datas: [{ accountNumber: `0000${acct}`, queryStatus: status, details }] } });
+const cbDomAccounts = () => [{ acctNo: CB_A1, accountTypeName: '活期儲蓄存款', balance: 12345, availableBalance: 12000, currency: 'TWD' }, { acctNo: CB_A2, accountTypeName: '國泰數位帳戶', balance: 500, currency: 'TWD' }, { acctNo: CB_A3, accountTypeName: '', balance: 0, currency: 'TWD' }];
+const cbForeign = () => ({ returnCode: '0000', content: { isGetDemandAccountSuccess: true, demandAccounts: [{ account: CB_FX, details: [{ currencyCode: 'USD', balance: 100.5 }, { currencyCode: 'JPY', balance: '12000' }] }] } });
+const cbOverviewText = ({ none = false } = {}) => `信用卡總覽\nCUBE卡 VISA\n卡片末四碼：1111\n永久信用額度 TWD 100,000\n剩餘可用額度 TWD 90,000\n${none ? '本期無需繳費' : '臺幣帳單 TWD 5,000'}\n繳款截止日 ${ymd(day(-10))}`;
+const cbRecent = () => ({ recentBillDate: day(15), twBillInfo: { unPaidAmount: 3000, paidAmount: 2000, currency: 'TWD' }, foreignBillInfo: { unPaidAmount: 10, paidAmount: 0, currency: 'USD' } });
+const cbBillInfo = () => ({ currencyBillInfoList: [{ currency: 'TWD', currencyDataType: 'TWD', currentMinPaymentAmount: 500 }, { currency: 'USD', currencyDataType: 'USD', currentMinPaymentAmount: 1 }] });
+const cbLatest = (payBillStatus = 'UnPay') => ({ dueDate: day(-10), twdBillDetail: { payBillStatus } });
+const cbAllBills = () => [{ billDate: day(15), twdAmount: 5000, billStatus: 'X' }, { billDate: `${fbMonth(1)}-15`, twdAmount: 3000 }, { billDate: `${fbMonth(2)}-15`.replace(/-/g, ''), twdAmount: 0 }];
+const cbMonthDetails = () => [{ billDate: day(15), twdAmount: 5000, sections: [
+  { detailType: 'LastBillAmount', tradeData: [{ consumeDate: day(40), transDesc: '上期應繳金額', amount: 3000 }] },
+  { detailType: 'Consume', tradeData: [
+    { consumeDate: day(20), transDesc: '全聯', amount: 1200 }, { consumeDate: day(18), transDesc: '自動扣繳 繳款', amount: -3000 }, { consumeDate: day(17), transDesc: '退款 Uber', amount: -150 },
+    { consumeDate: day(20), transDesc: '全聯', amount: 1200 }, { consumeDate: day(200), transDesc: '太舊', amount: 10 }, { consumeDate: day(16), transDesc: '零元', amount: 0 },
+  ] },
+] }, { billDate: `${fbMonth(1)}-15`, twdAmount: 3000, sections: null }];
+const cathayFixture = () => ({
+  deposits: { accounts: cbDomAccounts(), transactions: [{ acctNo: CB_A1, response: cbTxResponse(CB_A1, cbDetails()) }, { acctNo: CB_A2, response: cbTxResponse(CB_A2, []) }] },
+  foreignDeposits: cbForeign(),
+  card: { hasCreditCard: true, overviewText: cbOverviewText(), latestBill: cbLatest(), recentBillInfo: cbRecent(), billInfo: cbBillInfo(), allBills: cbAllBills(), monthDetails: cbMonthDetails() },
+});
+const cbFilter = (acct, start, end) => ({ content: { queryFilters: [{ accountNumber: acct, startDate: start, endDate: end }] } });
+
+test('國泰世華存款解析：臺幣活存帳戶、外幣活存（單一帳號多幣別）、明細正負號／時間／附註／近三個月／同日同額同摘要序號、查詢與回應檢查', async () => {
+  const { parseCathay, assertCathayDepositQuery, parseCathayDepositTransactions, parseCathayForeignDeposits } = await lib('cathay.mjs'), { buildFeed } = await lib('feed.mjs');
+  const r = parseCathay({ ...cathayFixture(), card: { hasCreditCard: false } });
+  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance, a.name]), [
+    ['cathay:dep:8901', 'bank', 'TWD', 12345, '國泰活期儲蓄存款 末四碼 8901'], ['cathay:dep:2109', 'bank', 'TWD', 500, '國泰數位帳戶 末四碼 2109'], ['cathay:dep:0000', 'bank', 'TWD', 0, '國泰臺幣活存 末四碼 0000'],
+    ['cathay:dep:1234:USD', 'bank', 'USD', 100.5, '國泰外幣活存（USD） 末四碼 1234'], ['cathay:dep:1234:JPY', 'bank', 'JPY', 12000, '國泰外幣活存（JPY） 末四碼 1234'],
+  ]);
+  assert.deepEqual(r.tx.map(t => [t.acct, t.date, t.time, t.amount, t.currency, t.desc, t.party || '']), [
+    ['cathay:dep:8901', day(3), '10:05', -1000, 'TWD', '跨行轉帳', '轉給 ****0123'], ['cathay:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''],
+    ['cathay:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''], ['cathay:dep:8901', day(4), '', -2000.5, 'TWD', 'ATM 提款', ''],
+  ], '太舊與零元略過，支出為負、存入為正');
+  assert.ok(r.tx.every(t => /^cathay-dep:[0-9a-f]{16}:[12]$/.test(t.key)));
+  assert.deepEqual(r.tx.filter(t => t.desc === '薪資').map(t => t.key.slice(-2)), [':1', ':2'], '同日同額同摘要以序號區分');
+  assert.equal(new Set(r.tx.map(t => t.key)).size, r.tx.length);
+  assert.deepEqual(parseCathay({ ...cathayFixture(), card: { hasCreditCard: false } }).tx.map(t => t.key), r.tx.map(t => t.key), '每次同步 key 都一樣');
+  assert.ok(!JSON.stringify(buildFeed(null, { source: 'cathay', name: '國泰世華', result: r }).bank).includes('0081234567890123'), '雲端只留末四碼');
+  // foreign deposits
+  assert.deepEqual(parseCathayForeignDeposits(cbForeign()), [{ account: CB_FX, currencyCode: 'USD', balance: 100.5 }, { account: CB_FX, currencyCode: 'JPY', balance: 12000 }]);
+  assert.deepEqual(parseCathayForeignDeposits({ returnCode: '0000', content: { isGetDemandAccountSuccess: true, demandAccounts: null } }), []);
+  assert.throws(() => parseCathayForeignDeposits({ returnCode: '0000', content: { isGetDemandAccountSuccess: false } }), /外幣活存查詢失敗/);
+  assert.throws(() => parseCathayForeignDeposits({ returnCode: '9999', content: {} }), /外幣活存回應格式無法辨識/);
+  assert.throws(() => parseCathayForeignDeposits({ returnCode: '0000', content: { isGetDemandAccountSuccess: true, demandAccounts: [{ account: CB_FX, details: [{ currencyCode: 'usd', balance: 1 }] }] } }), /格式無法辨識/);
+  // the request the page sent: our account (leading zeros allowed) and exactly 90 days
+  assertCathayDepositQuery(cbFilter(`00${CB_A1}`, '2026-09-01', '2026-11-29'), CB_A1, 90);
+  assertCathayDepositQuery(cbFilter(CB_A1, '2026-10-31', '2026-11-29'), CB_A1, 30);
+  assert.throws(() => assertCathayDepositQuery(cbFilter(`00${CB_A1}`, '2026-09-01', '2026-11-29'), CB_A2, 90), /帳號或期間不符/, '帳號不符');
+  assert.throws(() => assertCathayDepositQuery(cbFilter(`1${CB_A1}`, '2026-09-01', '2026-11-29'), CB_A1, 90), /帳號或期間不符/, '前面不是 0 也不算');
+  assert.throws(() => assertCathayDepositQuery(cbFilter(CB_A1, '2026-10-31', '2026-11-29'), CB_A1, 90), /帳號或期間不符/, '期間不符');
+  assert.throws(() => assertCathayDepositQuery({ content: { queryFilters: [] } }, CB_A1, 90), /查詢格式無法辨識/);
+  // the response: code, account, Fail, NoData with rows
+  assert.equal(parseCathayDepositTransactions(cbTxResponse(CB_A1, cbDetails()), CB_A1).length, 6);
+  assert.deepEqual(parseCathayDepositTransactions(cbTxResponse(CB_A1, []), CB_A1), []);
+  assert.throws(() => parseCathayDepositTransactions(cbTxResponse(CB_A1, cbDetails()), CB_A2), /回應帳號不符/);
+  assert.throws(() => parseCathayDepositTransactions(cbTxResponse(CB_A1, [], 'Fail'), CB_A1), /查詢失敗/);
+  assert.throws(() => parseCathayDepositTransactions(cbTxResponse(CB_A1, cbDetails(), 'NoData'), CB_A1), /狀態與明細不符/);
+  assert.throws(() => parseCathayDepositTransactions({ ...cbTxResponse(CB_A1, []), returnCode: '9999' }, CB_A1), /回應格式無法辨識/);
+  // a broken response only drops its own part; nothing usable at all is an error
+  const bad = cathayFixture(); bad.deposits.transactions[0].response = cbTxResponse(CB_A1, [], 'Fail'); bad.foreignDeposits = { returnCode: '9' };
+  const rb = parseCathay({ ...bad, card: { hasCreditCard: false } });
+  assert.deepEqual([rb.accounts.length, rb.tx.length], [3, 0]);
+  assert.throws(() => parseCathay({ foreignDeposits: { returnCode: '9' } }), e => e.name === 'BankError');
+});
+
+test('國泰世華信用卡解析：卡片狀態、總覽（末四碼／額度／應繳／無需繳費）、本期與歷史帳單合併、明細正負號、略過上期結轉、無信用卡', async () => {
+  const cb = await lib('cathay.mjs'), { parseCathay, parseCathayCardStatus, parseCathayCardOverview, parseCathayCurrentBills, parseCathayHistoryBills, mergeCathayCurrentBills, isCathayNoCardPage } = cb;
+  assert.equal(parseCathayCardStatus({ returnCode: '0000', content: { cardStatus: 'Valid' } }), 'Valid');
+  assert.equal(parseCathayCardStatus({ returnCode: '0000', content: { cardStatus: 'Invalid' } }), 'Invalid');
+  assert.equal(parseCathayCardStatus({ returnCode: 'E00702' }), 'Invalid', '702 結尾視為沒有信用卡');
+  for (const v of [{ returnCode: '0000', content: { cardStatus: 'Weird' } }, { returnCode: '9999' }, null, 'x']) assert.throws(() => parseCathayCardStatus(v), /信用卡狀態回應無法辨識/);
+  const ov = parseCathayCardOverview(cbOverviewText());
+  assert.deepEqual([ov.cardDetected, ov.last4, ov.creditLimit, ov.availableCredit, ov.unpaidAmount, ov.paymentDueDate, ov.noPaymentNeeded], [true, '1111', 100000, 90000, 5000, day(-10), false]);
+  assert.equal(parseCathayCardOverview('應繳金額 TWD 1,234\n卡片末四碼: 2222').unpaidAmount, 1234, '舊版「應繳金額」優先');
+  const none = parseCathayCardOverview(cbOverviewText({ none: true })); assert.deepEqual([none.unpaidAmount, none.noPaymentNeeded], [0, true]);
+  assert.equal(parseCathayCardOverview('信用卡總覽').cardDetected, false);
+  // current bills (unwrapped or in the API envelope), history and merge
+  const cur = parseCathayCurrentBills(cbRecent(), cbBillInfo(), cbLatest());
+  assert.deepEqual(cur.map(b => [b.currency, b.period, b.closingDate, b.statementAmount, b.minimumPayment, b.paidAmount, b.isPaid, b.dueDate]), [
+    ['TWD', day(15).slice(0, 7), day(15), 5000, 500, 2000, false, day(-10)], ['USD', day(15).slice(0, 7), day(15), 10, 1, 0, false, undefined],
+  ]);
+  assert.deepEqual(parseCathayCurrentBills({ success: true, returnCode: '0000', content: cbRecent() }, { success: true, returnCode: '0000', content: cbBillInfo() }, { success: true, returnCode: '0000', content: cbLatest() }), cur);
+  assert.deepEqual(parseCathayCurrentBills({ success: false, returnCode: '9999', content: cbRecent() }, cbBillInfo(), cbLatest()), [], '失敗的回應不採用');
+  const payed = parseCathayCurrentBills({ ...cbRecent(), twBillInfo: { unPaidAmount: 0, paidAmount: 5000 } }, cbBillInfo(), cbLatest('Payed'));
+  assert.equal(payed[0].isPaid, true, '已繳清');
+  const hist = parseCathayHistoryBills([...cbAllBills(), { billDate: day(-20), twdAmount: null }, { billDate: 'bad' }], day(15));
+  assert.deepEqual(hist.map(b => [b.period, b.statementAmount]), [[day(15).slice(0, 7), 5000], [fbMonth(1), 3000], [fbMonth(2), 0]], '還沒出帳的期別與壞日期略過');
+  const merged = mergeCathayCurrentBills(hist, cur);
+  assert.deepEqual(merged.map(b => [b.currency, b.period, b.statementAmount, b.minimumPayment, b.isPaid]), [
+    ['TWD', day(15).slice(0, 7), 5000, 500, false], ['TWD', fbMonth(1), 3000, undefined, undefined], ['TWD', fbMonth(2), 0, undefined, undefined], ['USD', day(15).slice(0, 7), 10, 1, false],
+  ]);
+  assert.equal(mergeCathayCurrentBills(hist, [{ ...cur[0], statementAmount: undefined }])[0].statementAmount, 5000, '本期沒有金額時保留歷史金額');
+  // the card account and its rows
+  const r = parseCathay(cathayFixture()), card = r.accounts.find(a => a.type === 'card');
+  assert.deepEqual([card.id, card.name, card.currency, card.balance], ['cathay:card', '國泰信用卡（末四碼 1111）', 'TWD', -3000], '負債＝本期未繳');
+  assert.deepEqual(card.bill, { period: day(15).slice(0, 7), amount: 5000, min: 500, due: day(-10), closing: day(15), paid: false });
+  assert.deepEqual(r.tx.filter(t => t.acct === 'cathay:card').map(t => [t.date, t.time, t.amount, t.currency, t.desc]), [
+    [day(20), '', -1200, 'TWD', '全聯'], [day(18), '', 3000, 'TWD', '自動扣繳 繳款'], [day(17), '', 150, 'TWD', '退款 Uber'], [day(20), '', -1200, 'TWD', '全聯'],
+  ], '消費為負、繳款與退款為正；略過上期結轉、太舊與零元');
+  assert.deepEqual(r.tx.filter(t => t.desc === '全聯').map(t => t.key.slice(-2)), [':1', ':2']);
+  assert.ok(r.tx.filter(t => t.acct === 'cathay:card').every(t => /^cathay-card:[0-9a-f]{16}:\d+$/.test(t.key)));
+  // only the overview (bill APIs unavailable): balance from the overview, no bill
+  const onlyOv = parseCathay({ card: { hasCreditCard: true, overviewText: cbOverviewText() } }).accounts[0];
+  assert.deepEqual([onlyOv.balance, onlyOv.bill], [-5000, undefined]);
+  // nothing to pay
+  const free = parseCathay({ card: { hasCreditCard: true, overviewText: cbOverviewText({ none: true }), allBills: [{ billDate: day(15), twdAmount: 0 }] } }).accounts[0];
+  assert.deepEqual([free.balance, free.bill.paid, free.bill.amount, free.bill.due], [0, true, 0, day(-10)]);
+  // no credit card
+  for (const c of [{ hasCreditCard: false }, { hasCreditCard: true, overviewText: '信用卡總覽\n立即辦卡' }, { hasCreditCard: true }]) {
+    const res = parseCathay({ ...cathayFixture(), card: c });
+    assert.ok(!res.accounts.some(a => a.type === 'card') && !res.tx.some(t => t.acct === 'cathay:card'), '沒有信用卡就沒有卡片帳戶');
+  }
+  assert.deepEqual([isCathayNoCardPage('信用卡總覽\n您目前無有效信用卡'), isCathayNoCardPage('信用卡總覽\n立即線上辦卡'), isCathayNoCardPage('系統忙碌中')], [true, true, false]);
+});
+
+test('國泰世華網址與工具：已登入網址判斷、身分證與長串數字遮罩、近三個月起始日', async () => {
+  const { isCathayAuthenticatedUrl: authed, maskIdentity, maskCathayText, cathayCutoff } = await lib('cathay.mjs');
+  for (const u of ['https://www.cathaybk.com.tw/MyBank/', 'https://www.cathaybk.com.tw/MyBank/Login', 'https://www.cathaybk.com.tw/OnlineBankingX', 'https://www.cathaybk.com.tw/', 'about:blank', 'not a url', '', undefined]) assert.equal(authed(u), false, String(u));
+  for (const u of ['https://www.cathaybk.com.tw/OnlineBanking', 'https://www.cathaybk.com.tw/OnlineBanking/', 'https://www.cathaybk.com.tw/onlinebanking/AcctInq/B0101_DepInq?x=1', 'https://www.cathaybk.com.tw/MyBank/Quicklinks/Home', 'https://www.cathaybk.com.tw/mybank/quicklinks/home/']) assert.equal(authed(u), true, u);
+  assert.deepEqual(maskIdentity({ a: ['x a123456789 y', 'B223456789'], b: { c: 'ZZ99887766' }, n: 5, z: null }, ['zz99887766', ' ']), { a: ['x [身分證已遮罩] y', '[身分證已遮罩]'], b: { c: '[身分證已遮罩]' }, n: 5, z: null });
+  assert.equal(maskCathayText('轉給 0081234567890123  謝謝'), '轉給 ****0123 謝謝');
+  assert.equal(maskCathayText('A123456789 卡號 4563-1234-1234-1111'), '********** 卡號 ****1111');
+  assert.equal(maskCathayText('7-11 門市 123'), '7-11 門市 123', '短數字不動');
+  assert.equal(maskCathayText(undefined), '');
+  assert.equal(cathayCutoff(new Date('2026-05-31T04:00:00Z')), '2026-02-28', '月底對齊');
+  assert.equal(cathayCutoff(new Date('2026-11-29T20:00:00Z')), '2026-08-30', '以臺北日期計算');
+});
+
+// A fake Cathay web bank: in-page functions answered by name, bank API calls as request / response events.
+function cathayBank(cb, { expire = false, neverLogin = false } = {}) {
+  const { ORIGIN, LOGIN_URL, FOREIGN_DEPOSIT_OVERVIEW_URL, CREDIT_CARD_OVERVIEW_URL, LOGOUT_URL, API } = cb;
+  const events = [], filled = [], queries = [], listeners = {};
+  const emit = (ev, x) => (listeners[ev] || []).slice().forEach(f => f(x));
+  const post = (api, body, data, { respond = true } = {}) => {
+    const req = { method: () => 'POST', url: () => `${ORIGIN}/OnlineBankingApi/Acct/Api/${api}`, postData: () => JSON.stringify(body) };
+    emit('request', req); emit('requestfinished', req); if (respond) emit('response', { request: () => req, status: () => 200, json: async () => data });
+  };
+  const period = days => { const end = day(0), start = new Date(Date.parse(`${end}T00:00:00Z`) - (days - 1) * 864e5).toISOString().slice(0, 10); return [start, end]; };
+  const txFor = { [CB_A1]: cbDetails(), [CB_A2]: [{ accountDate: day(10), description: '利息', incomeAmt: 1 }] };
+  const depQuery = (acct, days) => { queries.push([acct, days]); const [s, e] = period(days); post(API.depositTx, cbFilter(`0000${acct}`, s, e), cbTxResponse(acct, days === 90 ? txFor[acct] : [])); };
+  let url = 'about:blank', reads = 0, selected;
+  const page = {
+    goto: async u => {
+      events.push(`goto ${u}`);
+      if (expire && u === CREDIT_CARD_OVERVIEW_URL) { url = LOGOUT_URL; return; }
+      url = u;
+      if (u === FOREIGN_DEPOSIT_OVERVIEW_URL) post(API.foreignOverview, {}, cbForeign());
+      if (u === CREDIT_CARD_OVERVIEW_URL) { post(API.cardStatus, {}, { returnCode: '0000', content: { cardStatus: 'Valid' } }); post(API.cardLatestBill, {}, { success: true, returnCode: '0000', content: { ...cbLatest(), cardNo: '4563123412341111' } }); }
+    },
+    url: () => { if (url === LOGIN_URL && !neverLogin && ++reads >= 3) url = `${ORIGIN}/MyBank/Quicklinks/Home`; return url; },
+    waitForSelector: async sel => { events.push(`waitFor ${sel}`); }, waitForFunction: async fn => { events.push(`wait ${fn.name}`); },
+    focus: async sel => { events.push(`focus ${sel}`); }, keyboard: { press: async k => { events.push(`press ${k}`); } },
+    on: (ev, f) => { (listeners[ev] ||= []).push(f); }, off: (ev, f) => { listeners[ev] = (listeners[ev] || []).filter(x => x !== f); },
+    evaluate: async (fn, ...args) => {
+      switch (fn.name) {
+        case 'pageFillLogin': filled.push(args[0]); events.push('fill'); return true;
+        case 'pageScrapeDomAccounts': return { accounts: cbDomAccounts().slice(0, 2), unparsedCount: 0 };
+        case 'pageClickAccountButton': events.push(`open ${args[0]}`); selected = args[0]; depQuery(selected, 30); return true;
+        case 'pageMarkCombobox': return true;
+        case 'pageDismissDetailDialog': return null;
+        case 'pageSelectOption': events.push(`select ${args[0]} ${args[1]}`); if (args[0] === 'account') selected = args[1]; else post(API.depositTx, {}, null, { respond: false }); return true;
+        case 'pageClickQueryButton': depQuery(selected, 90); return true;
+        case 'pageBodyText': return `${cbOverviewText()}\n持卡人 A123456789`;
+        case 'pageReadCardBills': events.push('card api'); return { recentBillInfo: cbRecent(), billInfo: cbBillInfo(), allBills: cbAllBills(), monthDetails: cbMonthDetails() };
+        default: throw new Error(`unexpected page.evaluate ${fn.name}`);
+      }
+    },
+  };
+  const launch = async (name, opts) => { events.push(`launch ${name}`); events.opts = opts; return { browser: { connected: true }, page, close: async () => events.push('close') }; };
+  return { launch, page, events, filled, queries };
+}
+
+test('國泰世華登入與同步流程（假瀏覽器）：先檢查設定、可見 Edge、只帶入帳密不按登入、等手動登入、讀取臺外幣存款與信用卡、官方登出並關閉視窗、onRaw 在解析前且不含身分證／密碼／JWT', async () => {
+  const cb = await lib('cathay.mjs'), { createCathay, LOGIN_URL, DEPOSIT_OVERVIEW_URL, FOREIGN_DEPOSIT_OVERVIEW_URL, CREDIT_CARD_OVERVIEW_URL, CREDIT_CARD_BILL_URL, LOGOUT_URL } = cb;
+  let launched = 0;
+  for (const cfg of [{}, { userId: 'A123456789', account: 'u' }, { userId: ' ', account: 'u', password: 'p' }]) {
+    await assert.rejects(createCathay({ launch: async () => { launched++; } }).sync(cfg), e => e.needUser && e.code === 'CATHAY_SETUP');
+  }
+  assert.equal(launched, 0, '設定不完整就不開瀏覽器');
+  const cfg = { userId: 'a123456789', account: 'user1', password: 'pw1' };
+  const broken = (connected, seen) => async (name, opts) => { seen.opts = [name, opts]; return { browser: { connected }, page: { goto: async () => { throw new Error('net::ERR'); } }, close: async () => { seen.closed = (seen.closed || 0) + 1; } }; };
+  const s1 = {}, s2 = {}; let raw0;
+  await assert.rejects(createCathay({ launch: broken(true, s1), onRaw: d => { raw0 = d; } }).sync(cfg), e => e.name === 'BankError' && !e.needUser);
+  assert.deepEqual([s1.closed, raw0, s1.opts], [1, undefined, ['cathay', { headless: false, viewport: { width: 1280, height: 800 } }]], '一定是看得見的 Edge 視窗');
+  await assert.rejects(createCathay({ launch: broken(false, s2) }).sync(cfg), e => e.needUser && e.code === 'LOGIN_CANCELLED'); assert.equal(s2.closed, 1);
+  const quick = { loginPollMs: 1, pollMs: 1, settleQuietMs: 1, optionalTimeoutMs: 20, billSettleMs: 1 };
+  // nobody logs in: times out, never logs out (not logged in), closes the window
+  const idle = cathayBank(cb, { neverLogin: true });
+  await assert.rejects(createCathay({ ...quick, launch: idle.launch, loginTimeoutMs: 30 }).sync(cfg), e => e.needUser && e.code === 'LOGIN_TIMEOUT');
+  assert.deepEqual([idle.events.includes(`goto ${LOGOUT_URL}`), idle.events.at(-1)], [false, 'close']);
+
+  // the whole flow against a fake web bank
+  const bank = cathayBank(cb), logs = []; let raw;
+  const r = await createCathay({ ...quick, launch: bank.launch, log: l => logs.push(l), onRaw: d => { raw = d; bank.events.push('onRaw'); } }).sync(cfg);
+  assert.ok(!('click' in bank.page) && !('type' in bank.page), '假瀏覽器沒有 click／type：程式不替使用者按任何按鈕或打字');
+  assert.deepEqual(bank.filled, [{ userId: 'A123456789', account: 'user1', password: 'pw1' }], '只帶入身分證字號、使用者代號與網銀密碼');
+  assert.deepEqual(bank.events.slice(0, 6), ['launch cathay', `goto ${LOGIN_URL}`, 'waitFor #CustID', 'waitFor #UserIdKeyin', 'waitFor #PasswordKeyin', 'fill']);
+  assert.deepEqual(bank.events.opts, { headless: false, viewport: { width: 1280, height: 800 } });
+  assert.ok(logs.includes('國泰世華銀行：請在剛開啟的 Edge 視窗中確認帳密並按登入（若有 Email／簡訊驗證或系統提示也請在視窗中完成，等待最多 3 分鐘）…'));
+  const gotos = bank.events.filter(e => e.startsWith('goto ')).map(e => e.slice(5));
+  assert.deepEqual(gotos, [LOGIN_URL, DEPOSIT_OVERVIEW_URL, FOREIGN_DEPOSIT_OVERVIEW_URL, CREDIT_CARD_OVERVIEW_URL, CREDIT_CARD_BILL_URL, LOGOUT_URL], '依序讀取存款、外幣、信用卡，最後到官方登出頁');
+  assert.deepEqual(bank.queries, [[CB_A1, 30], [CB_A1, 90], [CB_A2, 90]], '第一個帳戶先接住預設 30 天查詢，每個帳戶都查近 90 天');
+  assert.deepEqual(bank.events.filter(e => e.startsWith('select ')), ['select period 近 90 天', `select account ${CB_A2}`, 'select period 近 90 天'], '後續帳戶留在明細頁用選單切換');
+  assert.deepEqual(bank.events.filter(e => e.startsWith('open ')), [`open ${CB_A1}`]);
+  const tail = bank.events.slice(bank.events.indexOf(`goto ${LOGOUT_URL}`)); assert.deepEqual(tail, [`goto ${LOGOUT_URL}`, 'close', 'onRaw'], '先登出、再關閉視窗，最後才交出原始資料');
+  assert.deepEqual(r.accounts.map(a => a.id), ['cathay:dep:8901', 'cathay:dep:2109', 'cathay:dep:1234:USD', 'cathay:dep:1234:JPY', 'cathay:card']);
+  assert.deepEqual(r.tx.filter(t => t.acct !== 'cathay:card').map(t => [t.acct, t.date, t.amount]), [
+    ['cathay:dep:8901', day(3), -1000], ['cathay:dep:8901', day(2), 30000], ['cathay:dep:8901', day(2), 30000], ['cathay:dep:8901', day(4), -2000.5], ['cathay:dep:2109', day(10), 1],
+  ]);
+  assert.equal(r.tx.filter(t => t.acct === 'cathay:card').length, 4); assert.equal(r.accounts[4].balance, -3000);
+  assert.deepEqual(Object.keys(raw), ['deposits', 'foreignDeposits', 'card']);
+  assert.deepEqual(raw.deposits.transactions.map(e => e.acctNo), [CB_A1, CB_A2]);
+  assert.deepEqual([raw.card.hasCreditCard, raw.card.allBills.length, raw.card.monthDetails.length, raw.card.latestBill], [true, 3, 2, cbLatest()]);
+  const rawText = JSON.stringify(raw);
+  for (const secret of ['A123456789', 'a123456789', 'pw1', 'user1', 'cookie', 'JwtToken', 'Bearer', 'customerId', '4563123412341111']) assert.ok(!rawText.includes(secret), `原始資料不含 ${secret}`);
+  assert.ok(rawText.includes('[身分證已遮罩]'));
+  // logged out by the bank in the middle: stops at once, still tries the logout page, closes, no raw output
+  const ended = cathayBank(cb, { expire: true }); let raw2;
+  await assert.rejects(createCathay({ ...quick, launch: ended.launch, onRaw: d => { raw2 = d; } }).sync(cfg), e => e.needUser && e.code === 'CATHAY_SESSION');
+  assert.deepEqual([ended.events.includes(`goto ${LOGOUT_URL}`), ended.events.at(-1), raw2, ended.events.includes('card api')], [true, 'close', undefined, false]);
+});
+
+test('國泰世華原始碼：沒有自動解驗證碼／OCR、不呼叫 NormalDataCheck、不按登入鈕、不送 OTP 或信任裝置、onRaw 在 parseCathay 之前、只用 Node 內建模組與共用工具', () => {
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'cathay.mjs'), 'utf8');
+  assert.doesNotMatch(src, /captcha|tesseract|\bocr\b|gemma|screenshot|jpeg|recognize/i, '不擷取、不辨識驗證碼');
+  assert.doesNotMatch(src, /NormalDataCheck|js-login|submitCathayLoginForm|loginCathay\b/, '不呼叫銀行的登入函式、不按登入鈕');
+  assert.doesNotMatch(src, /sendCathayOtp|submitCathayOtp|completeCathayTrustedDeviceSetup|restoreCathayTrustedState|captureCathayTrustedState|dismissCathaySystemMessage|dismissInterstitial|js-otp|DeviceId|TRUSTED_DEVICE|setCookie|\.cookies\(|\.type\(|\bzod\b|scrapeLoans|LoanInq/, '不送 OTP、不設信任裝置、不讀 Cookie、不含貸款');
+  assert.doesNotMatch(src, /\.click\(\s*['"`]/, '不用 page.click 點任何選擇器');
+  assert.equal(src.match(/keyboard\.press/g)?.length, 1); const kb = src.indexOf('keyboard.press');
+  assert.ok(kb > src.indexOf('async function chooseCathayComboboxOption') && kb < src.indexOf('async function scrapeDeposits'), '鍵盤只用來展開帳號／期間選單');
+  assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '沒有新的 npm 套件'); assert.match(src, /from '\.\/browser\.mjs'/); assert.match(src, /from '\.\/util\.mjs'/); assert.match(src, /from 'node:crypto'/); assert.match(src, /all-set-tw/);
+  assert.match(src, /launch\('cathay', \{ headless: false, viewport: VIEWPORT \}\)/); assert.match(src, /const VIEWPORT = \{ width: 1280, height: 800 \}/);
+  assert.match(src, /waitForManualLogin\(browser, \(\) => isCathayAuthenticatedUrl\(page\.url\(\)\), \{ timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '國泰世華銀行' \}\)/);
+  assert.match(src, /\{ userId: cfg\.userId\.trim\(\)\.toUpperCase\(\), account: cfg\.account, password: cfg\.password \}/, '帶入頁面的只有這三個欄位');
+  assert.match(src, /請在剛開啟的 Edge 視窗中確認帳密並按登入（若有 Email／簡訊驗證或系統提示也請在視窗中完成，等待最多 3 分鐘）…/);
+  const fill = src.slice(src.indexOf('function pageFillLogin'), src.indexOf('function pageHasAccountButtons'));
+  assert.doesNotMatch(fill, /click|submit|keydown|keypress|Enter/i, '帶入帳密時不送出表單');
+  const bills = src.slice(src.indexOf('async function pageReadCardBills'), src.indexOf('// ---- steps after login'));
+  assert.match(bills, /return \{ recentBillInfo, billInfo, allBills, monthDetails \};/, 'JWT 與 customerId 不離開瀏覽器');
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseCathay(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const slice = src.slice(src.indexOf('raw = maskIdentity('), src.indexOf('} catch (e) {', src.indexOf('raw = maskIdentity(')));
+  assert.ok(!/cfg\.(?:password|account)|cookies\(/.test(slice), 'onRaw 拿不到密碼、使用者代號與 Cookie');
+  assert.match(src, /finally \{[\s\S]*logoutCathay\(page[\s\S]*await close\(\);/, '一定登出並關閉視窗');
+  assert.match(src, /LOGOUT_URL = `\$\{ORIGIN\}\/OnlineBanking\/Logout\/Index`/);
+});
+
+test('國泰世華接上命令列與 App：說明列出 cathay、--auto 略過、狀態標示手動驗證碼、App 提示支援國泰世華', async () => {
+  const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
+  const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon \| cathay/); assert.match(out, /國泰世華（cathay）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay\]/);
+  assert.match(out, /國泰世華銀行（cathay）需要手動輸入圖形驗證碼或確認登入/); assert.match(out, /每天自動同步（--auto）會略過台新、永豐、台北富邦、國泰世華/);
+  const cli = fs.readFileSync(cliPath, 'utf8');
+  assert.match(cli, /cathay: \{ name: '國泰世華銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
+  assert.match(cli, /bank === 'cathay' \? createCathay\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createCathay \} from '\.\/lib\/cathay\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay/);
+  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /、fubon 或 cathay（[^）]*國泰世華）/.test(String(e.stdout) + String(e.stderr)));
+  assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /國泰世華銀行[\s\S]*sync cathay[\s\S]*需要手動輸入驗證碼的銀行（台新、永豐、台北富邦、國泰世華）[\s\S]*外幣活存只讀餘額、不含明細[\s\S]*略過台新、永豐、台北富邦與國泰世華[\s\S]*lib\/cathay\.mjs/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行（台新、永豐、台北富邦與國泰世華需在電腦上手動完成登入驗證/);
+  const { bundle } = require('./_bundle.js'), b = bundle({});
+  assert.equal(b.run("bankAllWords().cathay.test('國泰世華銀行') && bankAllWords().cathay.test('CUBE 卡') && !bankAllWords().cathay.test('台北富邦')"), true);
+  if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
+  const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { cathay: { userId: 'A123456789', account: 'u', password: 'p' } } });
+  for (const args of [['sync', '--auto'], ['sync', 'cathay', '--auto']]) {
+    const res = execFileSync(process.execPath, [cliPath, ...args], { env, encoding: 'utf8' });
+    assert.match(res, /國泰世華銀行：需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync cathay）/);
+    assert.doesNotMatch(res, /帳小簿雲端|開始同步/, '沒有登入銀行也沒有連雲端');
+  }
+  assert.ok(!fs.existsSync(path.join(tmp, 'sync.lock')), '鎖檔已清掉');
+  assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /國泰世華銀行（手動驗證碼，每天自動同步會略過）：已設定/);
 });
