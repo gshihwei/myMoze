@@ -27,7 +27,7 @@ const INITIAL_DAYS = 30, PERIOD_LABEL = '近 90 天', BILL_MONTHS = 3, MONTHS = 
 // --full: the longest period the web bank's menu offers, and every statement it lists (at most twelve).
 export const LOOKBACK_FULL_DAYS = 365;
 const PERIOD_FULL_LABEL = '近 1 年', FULL_BILL_MONTHS = 12;
-const LOGIN_WAIT_MS = 180000, LOGIN_FORM_MS = 15000;
+const LOGIN_WAIT_MS = 180000, LOGIN_FORM_MS = 15000, DIALOG_WAIT_MS = 60000;
 const VIEWPORT = { width: 1280, height: 800 };
 const LOGIN_FIELDS = ['#CustID', '#UserIdKeyin', '#PasswordKeyin'];
 
@@ -403,7 +403,7 @@ async function pageReadCardBills(maxMonths) {
   return { recentBillInfo, billInfo, allBills, monthDetails };
 }
 
-// ---- steps after login. s: { page, browser, log, pollMs, pageTimeoutMs, queryTimeoutMs, optionalTimeoutMs, settleQuietMs, settleTimeoutMs, billSettleMs } ----
+// ---- steps after login. s: { page, browser, log, pollMs, pageTimeoutMs, queryTimeoutMs, optionalTimeoutMs, settleQuietMs, settleTimeoutMs, billSettleMs, dialogWaitMs } ----
 const BROWSER_GONE = /Target closed|Session closed|Connection closed|WebSocket is not open|browser has disconnected|Browser closed|frame was detached/i;
 // Logged out (the bank's /Logout/ page): stop the whole sync at once.
 function assertNotLoggedOut(page) { if (str(page.url()).toLowerCase().includes('/logout/')) throw sessionEnded(); }
@@ -461,12 +461,25 @@ async function settleCathayDepositSelectors(s, action) {
     if (failed) throw new BankError('國泰世華存款選單查詢失敗，未更新資料。', 'CATHAY_FAILED');
   } finally { page.off('request', onRequest); page.off('requestfinished', onFinished); page.off('requestfailed', onFailed); }
 }
+// A notice that must not or cannot be closed here is left to the user: wait until it is gone from the window.
 async function dismissCathayDetailDialog(s) {
   const r = await s.page.evaluate(pageDismissDetailDialog);
   if (!r) return;
-  const found = arr(r.buttons).length ? `（找不到可關閉的按鈕，畫面上的按鈕：${r.buttons.join('、')}）` : '';
-  s.log?.(`國泰世華銀行：明細頁有公告${r.clicked ? '，已按關閉' : r.blocked ? '（內容涉及登入或驗證，不會替你操作，請在視窗中處理）' : found}`);
-  if (r.clicked) await s.page.waitForFunction(pageNoDialog, { timeout: 5000 }).catch(() => { throw new BankError('國泰世華明細頁公告未能關閉，未更新資料。', 'CATHAY_DIALOG'); });
+  if (r.clicked) {
+    s.log?.('國泰世華銀行：明細頁有公告，已按關閉');
+    await s.page.waitForFunction(pageNoDialog, { timeout: 5000 }).catch(() => { throw new BankError('國泰世華明細頁公告未能關閉，未更新資料。', 'CATHAY_DIALOG'); });
+    return;
+  }
+  const seconds = Math.ceil(s.dialogWaitMs / 1000), found = arr(r.buttons).length ? `，畫面上的按鈕：${r.buttons.join('、')}` : '';
+  s.log?.(`國泰世華銀行：明細頁有公告（${r.blocked ? '內容涉及登入或驗證，不會替你操作，請在視窗中關閉或處理' : `找不到可關閉的按鈕${found}；請在視窗中關閉`}，等待最多 ${seconds} 秒）…`);
+  const end = Date.now() + s.dialogWaitMs;
+  for (;;) {
+    assertOpen(s); assertNotLoggedOut(s.page);
+    // the page may be reloading while the user handles the notice: ask again
+    if (await s.page.evaluate(pageNoDialog).catch(e => { if (BROWSER_GONE.test(str(e?.message))) throw e; return false; })) return;
+    if (Date.now() >= end) throw new BankError('國泰世華明細頁公告尚未關閉，已逾時。', 'CATHAY_DIALOG');
+    await delay(s.pollMs);
+  }
 }
 async function chooseCathayComboboxOption(s, kind, expected) {
   const { page } = s;
@@ -496,10 +509,11 @@ async function scrapeDeposits(s) {
   const list = arr(accounts), transactions = []; let onDetail = false;
   const period = s.full ? PERIOD_FULL_LABEL : PERIOD_LABEL, days = s.full ? LOOKBACK_FULL_DAYS : LOOKBACK_DAYS;
   for (const acct of list) {
+    let initialResponse; // this account's 30 days, kept in case the longer period cannot be read
     try {
       if (!onDetail) {
         // The detail page sends its own 30-day query when it opens: take that one first.
-        await readDepositQuery(s, acct.acctNo, INITIAL_DAYS, async () => {
+        initialResponse = await readDepositQuery(s, acct.acctNo, INITIAL_DAYS, async () => {
           if (!(await page.evaluate(pageClickAccountButton, acct.acctNo))) throw new BankError('國泰世華存款帳戶無法開啟，未更新資料。', 'CATHAY_FORMAT');
           await page.waitForSelector("input[role='combobox']", { timeout: 15000 });
         });
@@ -517,7 +531,11 @@ async function scrapeDeposits(s) {
     } catch (e) {
       if (e?.needUser || e?.fatal || s.browser?.connected === false || BROWSER_GONE.test(str(e?.message))) throw e;
       const why = e instanceof BankError ? e.message : `${str(e?.name || 'Error')}${e?.message ? `: ${maskCathayText(e.message).slice(0, 80)}` : ''}`;
-      s.log?.(`國泰世華銀行：臺幣帳戶末四碼 ${str(acct.acctNo).slice(-4)} 的交易明細讀取失敗，已略過（${why}）`);
+      const who = `臺幣帳戶末四碼 ${str(acct.acctNo).slice(-4)}`;
+      if (initialResponse) {
+        s.log?.(`國泰世華銀行：${who} 查詢「${period}」失敗，改用開啟明細頁時的近 ${INITIAL_DAYS} 天交易（${why}）`);
+        transactions.push({ acctNo: acct.acctNo, response: initialResponse });
+      } else s.log?.(`國泰世華銀行：${who} 的交易明細讀取失敗，已略過（${why}）`);
     }
   }
   return { accounts: list, transactions };
@@ -592,7 +610,7 @@ async function fillLogin(page, cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-cathay.json); never gets the login, ID, JWT
 // or cookies. launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 100, pageTimeoutMs = 60000, queryTimeoutMs = 60000, optionalTimeoutMs = 8000, settleQuietMs = 500, settleTimeoutMs = 10000, billSettleMs = 2000, logoutTimeoutMs = 12000, full = false } = {}) {
+export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 100, pageTimeoutMs = 60000, queryTimeoutMs = 60000, optionalTimeoutMs = 8000, settleQuietMs = 500, settleTimeoutMs = 10000, billSettleMs = 2000, dialogWaitMs = DIALOG_WAIT_MS, logoutTimeoutMs = 12000, full = false } = {}) {
   return {
     id: 'cathay', name: '國泰世華銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -607,7 +625,7 @@ export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTime
         await waitForManualLogin(browser, () => isCathayAuthenticatedUrl(page.url()), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '國泰世華銀行' });
         loggedIn = true;
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
-        const s = { page, browser, log, full, pollMs, pageTimeoutMs, queryTimeoutMs, optionalTimeoutMs, settleQuietMs, settleTimeoutMs, billSettleMs };
+        const s = { page, browser, log, full, pollMs, pageTimeoutMs, queryTimeoutMs, optionalTimeoutMs, settleQuietMs, settleTimeoutMs, billSettleMs, dialogWaitMs };
         raw = maskIdentity(await fetchCathay(s), [cfg.userId]); // bank responses only: no ID, password, JWT or cookies
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;

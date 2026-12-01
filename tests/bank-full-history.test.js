@@ -418,7 +418,7 @@ const fbBill = n => {
     + `<table>${fbTable([['前期應繳總額', '本期應繳總額'], ['0', '10']])}</table>`
     + `<table>${fbTable([['消費日期', '消費明細', '入帳日', '幣別', '外幣', '臺幣金額'], [`${month}/01`, `帳單${n}`, `${month}/02`, '', '', '10']])}</table>`;
 };
-function fakeFubon({ query, bills = 12, billFails } = {}) {
+function fakeFubon({ query, bills = 12, billFails, links = {}, land } = {}) {
   const queries = [], periods = []; let current = '/B2C/cgequ/cgequ001/CGEQU001_Home.faces', txHtml = '', period = '1';
   const ORIGIN = 'https://ebank.taipeifubon.com.tw';
   const html = () => {
@@ -429,11 +429,11 @@ function fakeFubon({ query, bills = 12, billFails } = {}) {
   };
   const run = async (fn, ...args) => {
     switch (fn.name) {
-      case 'pageReplaceSrc': current = new URL(args[1]).pathname; period = '1'; return true;
+      case 'pageReplaceSrc': { const to = new URL(args[1]); current = land?.(to) ?? to.pathname; period = '1'; return true; }
       case 'pageHtml': return html();
       case 'pageFrameState': return { ready: true, stale: false, marker: true };
       case 'pageDenied': return '';
-      case 'pageMenuHrefs': return {};
+      case 'pageMenuHrefs': return links;
       case 'pageTransactionAccounts': return { html: '', windowValues: [FB_OPTION], liveOptionValues: [] };
       case 'pageApplyQuery': {
         const [, start, end, preferConvenient] = args, i = queries.push({ start, end, preferConvenient }) - 1, custom = query?.(i);
@@ -859,4 +859,111 @@ test('永豐登入：帶入帳密前與取 Cookie 前都等頁面載入完成（
   const start = Date.now();
   await createSinopac({ launch, fetch: bank.fetch, loginPollMs: 1, postLoginWaitMs: 30 }).sync(CFG, NOW);
   assert.deepEqual(events, ['ready', 'fill', 'ready', 'cookies']); assert.ok(Date.now() - start >= 25);
+});
+
+// ---- V26.148：玉山外幣明細、國泰公告等待、富邦逾時診斷 ----
+test('玉山：外幣明細只有 date（沒有 txDate／txTime）、金額有小數、用 remark／additionalRemark；臺幣的 key 不變', async () => {
+  const { parseEsun } = await lib('esun.mjs'), day = daysAgo(1), at = `${slash(day)} 08:09:10`;
+  const fx = (currency, amount, more) => ({ date: at, amount, currency, debitCredit: 'CR', detailTitle: '利息', balance: '10', ...more });
+  const dep = (currency, details) => ({ accountNo: '99999999999999', currency, balance: 10, details });
+  const raw = {
+    hasCard: false,
+    tw: [{ accountNo: '12345678901234', currency: 'TWD', balance: 1, details: [
+      { txDate: slash(day), txTime: '12:34:56', date: `${slash(day)} 12:34:56`, amount: '1,000', debitCredit: 'DR', detailTitle: '轉出', balance: '5', passbookRemark: ' 房租 ', additionalRemark: '另註', remark: '別的' },
+      { txDate: slash(day), txTime: '13:00:00', amount: '20', debitCredit: 'CR', detailTitle: '存入', balance: '25', passbookRemark: '', additionalRemark: '附註' },
+    ] }],
+    fr: [dep('GBP', [fx('GBP', '0.45', { remark: '活存息' }), fx('GBP', '0.00')]), dep('JPY', [fx('JPY', '125', { additionalRemark: '附加', remark: '備註' }), fx('JPY', '-3.5', { debitCredit: 'DR' })])],
+  };
+  const { tx } = parseEsun(raw), by = c => tx.filter(t => t.currency === c);
+  assert.deepEqual(by('GBP').map(t => [t.date, t.time, t.amount, t.party]), [[day, '08:09', 0.45, '活存息']], '0 元的列略過');
+  assert.deepEqual(by('JPY').map(t => [t.amount, t.party]), [[125, '附加'], [-3.5, undefined]]);
+  assert.equal(by('GBP')[0].key, `esun-dep:${day}:08:09:99999999999999:GBP:利息:0.45:10:活存息:1`);
+  assert.deepEqual(by('TWD').map(t => [t.key, t.time, t.amount, t.party]), [
+    [`esun-dep:${day}:12:34:56:12345678901234:TWD:轉出:-1000:5: 房租 :1`, '12:34', -1000, '房租'],
+    [`esun-dep:${day}:13:00:00:12345678901234:TWD:存入:20:25::1`, '13:00', 20, '附註'],
+  ]);
+});
+
+test('玉山 --full：改用預查清單時，只有 date 的外幣明細依各批期間篩選，舊批次不重複', async () => {
+  const { snapshot, parseEsun } = await lib('esun.mjs'), recent = daysAgo(1), bank = fakeEsun(), portal = bank.api.portal;
+  const detail = { date: `${slash(recent)} 01:02:03`, amount: '0.45', currency: 'USD', debitCredit: 'CR', detailTitle: '外幣預查' };
+  bank.api.portal = async (p, b, r) => {
+    if (p.endsWith('preQueryFRTransactionDetail')) return { resultCode: '0000', resultBody: { demandDeptAcc: '99999999999999', currInfoList: [{ currency: 'USD', totalAmount: 1 }], queryDeptTxDtlResult: { detailListData: [{ detailInfo: [detail] }] } } };
+    if (p.endsWith('queryFRTransactionDetail')) return { resultCode: 'E001' };
+    return portal(p, b, r);
+  };
+  const snap = await snapshot(bank.api, { full: true });
+  assert.equal(snap.fr[0].details.length, 1);
+  assert.deepEqual(parseEsun(snap, { full: true }).tx.filter(t => t.currency === 'USD').map(t => t.amount), [0.45]);
+});
+
+// A detail page with a notice over its menus; the user closes it by the `closeAfter`-th check (never when undefined).
+async function cathayNotice({ text, label = '確定', closeAfter, dialogWaitMs = 40 }) {
+  const cb = await lib('cathay.mjs'), ACCT = '12345678909001', logs = [], listeners = {}, queries = [];
+  const target = button({ text: label }), dialog = cathayDialog(text, [target]); let url = cb.LOGIN_URL, checks = 0, open = true;
+  const emit = (ev, x) => (listeners[ev] || []).slice().forEach(f => f(x));
+  const query = days => {
+    queries.push(days);
+    const req = { method: () => 'POST', url: () => cb.API.depositTx, postData: () => JSON.stringify({ content: { queryFilters: [{ accountNumber: ACCT, startDate: daysAgo(days - 1), endDate: daysAgo(0) }] } }) };
+    const details = [{ txnDateTime: `${daysAgo(1)}T10:00:00`, expendAmt: 10, description: `近${days}天` }];
+    emit('request', req); emit('response', { request: () => req, status: () => 200, json: async () => ({ returnCode: '0000', content: { datas: [{ accountNumber: ACCT, queryStatus: 'Success', details }] } }) });
+    return true;
+  };
+  const page = {
+    goto: async u => { url = u; if (![cb.LOGIN_URL, cb.DEPOSIT_OVERVIEW_URL, cb.LOGOUT_URL].includes(u)) throw new Error('略過'); },
+    url: () => (url === cb.LOGIN_URL ? `${cb.ORIGIN}/MyBank/Quicklinks/Home` : url),
+    waitForSelector: async () => {}, waitForFunction: async () => {}, focus: async () => {}, click: async () => {}, keyboard: { press: async () => {} },
+    on: (ev, f) => { (listeners[ev] ||= []).push(f); }, off: (ev, f) => { listeners[ev] = (listeners[ev] || []).filter(x => x !== f); },
+    evaluate: async fn => {
+      // the two dialog functions run for real, with only `document` around them
+      if (fn.name === 'pageDismissDetailDialog' || fn.name === 'pageNoDialog') {
+        if (fn.name === 'pageNoDialog' && ++checks >= closeAfter) open = false;
+        const saved = globalThis.document; globalThis.document = { querySelectorAll: () => (open ? [dialog] : []) };
+        try { return fn(); } finally { globalThis.document = saved; }
+      }
+      if (fn.name === 'pageScrapeDomAccounts') return { accounts: [{ acctNo: ACCT, balance: 1 }], unparsedCount: 0 };
+      if (fn.name === 'pageClickAccountButton') return query(30);
+      if (fn.name === 'pageClickQueryButton') return query(90);
+      return true;
+    },
+  };
+  const launch = async () => ({ browser: { connected: true }, page, close: async () => {} });
+  const result = await cb.createCathay({ launch, loginPollMs: 1, pollMs: 1, settleQuietMs: 1, dialogWaitMs, log: l => logs.push(l) }).sync(CFG);
+  return { result, logs, queries, clicks: target.clicks, checks };
+}
+
+test('國泰世華：登入／驗證／轉帳公告一律不按，等使用者關閉後照常查詢所選期間', async () => {
+  for (const word of ['登入', '驗證', '轉帳']) {
+    const r = await cathayNotice({ text: `請注意${word}安全`, closeAfter: 3, dialogWaitMs: 5000 });
+    assert.equal(r.clicks, 0, word); assert.equal(r.checks, 3, word);
+    assert.deepEqual(r.queries, [30, 90]); assert.deepEqual(r.result.tx.map(t => t.desc), ['近90天']);
+    assert.ok(r.logs.some(l => l.includes('不會替你操作') && l.includes('等待最多 5 秒')), r.logs.join('\n'));
+  }
+});
+
+test('國泰世華：公告逾時未關閉時不按任何按鈕，保留開啟明細頁時的近 30 天交易', async () => {
+  for (const [text, label, message] of [['請完成驗證', '確定', '不會替你操作'], ['活動公告', '立即升級', '找不到可關閉的按鈕，畫面上的按鈕：立即升級']]) {
+    const r = await cathayNotice({ text, label });
+    assert.equal(r.clicks, 0); assert.ok(r.checks > 1, '持續檢查到逾時');
+    assert.deepEqual(r.queries, [30]); assert.deepEqual(r.result.tx.map(t => t.desc), ['近30天']);
+    assert.ok(r.logs.some(l => l.includes(message)), r.logs.join('\n'));
+    assert.ok(r.logs.some(l => l.includes('末四碼 9001') && l.includes('近 30 天') && l.includes('公告尚未關閉')), r.logs.join('\n'));
+  }
+});
+
+test('台北富邦：功能頁逾時時記下 txnFrame 實際停在的路徑（不含參數與 session）；沒有選單連結時註明', async () => {
+  const { createFubon, PAGES } = await lib('fubon.mjs');
+  const run = async opts => {
+    const bank = fakeFubon(opts), logs = [];
+    await createFubon({ ...bank.options, pageTimeoutMs: 30, log: l => logs.push(l) }).sync(CFG, NOW);
+    return logs.find(l => l.includes('信用卡未出帳消費讀取失敗'));
+  };
+  const away = '/B2C/common/Error.faces;jsessionid=SECRET1';
+  const unlinked = await run({ land: to => (to.pathname === PAGES.cardUnbilled.path ? `${away}?id=A123456789` : undefined) });
+  assert.ok(unlinked.includes('（CCCQU004_Home.faces；無連結；目前停在 /B2C/common/Error.faces）'), unlinked);
+  assert.doesNotMatch(unlinked, /SECRET1|A123456789|jsessionid/);
+  const links = { [PAGES.cardUnbilled.menuId]: 'https://ebank.taipeifubon.com.tw/B2C/dispatcher?ParamValue=SECRET2' };
+  const linked = await run({ links, land: to => (to.pathname === '/B2C/dispatcher' ? `${away}?id=A123456789` : undefined) });
+  assert.ok(linked.includes('（CCCQU004_Home.faces；目前停在 /B2C/common/Error.faces）'), linked);
+  assert.doesNotMatch(linked, /SECRET|A123456789/);
 });

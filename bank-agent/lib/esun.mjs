@@ -5,7 +5,7 @@
 // Run, a fresh login each run (no stored cookies), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import fs from 'node:fs';
 import path from 'node:path';
-import { BankError, dateChunks, hasText, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { BankError, dateChunks, hasText, hhmm, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 const PORTAL_URL = 'https://ebank.esunbank.com.tw/esb/';
 const IESC_ORIGIN = 'https://iesc.esunbank.com';
@@ -166,7 +166,7 @@ async function deposits(api, pre, search, cont, kind, ranges, { full, log }) {
       }
       let found = (fallback ? body.queryDeptTxDtlResult?.detailListData ?? [] : groups).flatMap(g => g.detailInfo ?? []);
       // the pre-query list ignores the period: with --full the older periods bring their own rows
-      if (fallback && full) { const from = isoDate(range.startDate); found = found.filter(d => !(isoDate(d.txDate) < from)); }
+      if (fallback && full) { const from = isoDate(range.startDate); found = found.filter(d => !(isoDate(d.txDate || d.date) < from)); }
       details.push(...found); return found.length;
     });
     const accountNo = body.demandDeptAcc?.trim() ?? '', alias = body.accountAlias?.trim() ?? '';
@@ -181,6 +181,7 @@ const timelineYear = v => { const y = str(v).trim(); if (/^\d{3}$/.test(y)) retu
 const compactMD = v => { const d = str(v).replace(/\D/g, ''); return d.length === 4 ? `${d.slice(0, 2)}/${d.slice(2)}` : v; };
 function monthDay(year, md) { const m = str(md).trim().replace(/\./g, '/').match(/^(\d{1,2})\/(\d{1,2})$/); return m ? `${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : undefined; }
 const REFUND = /退款|退貨|折抵|折讓|回饋|沖銷|貸方|繳款|自動轉帳扣繳|refund|credit|payment/i;
+const round2 = v => Math.round(v * 100) / 100;
 
 export function parseEsun(s, { full = false } = {}) {
   const used = new Set(), accounts = [], tx = [];
@@ -221,10 +222,15 @@ export function parseEsun(s, { full = false } = {}) {
     accounts.push({ id, name: a.alias && l4 ? `${a.alias} 末四碼 ${l4}` : `${foreign ? `玉山外幣（${a.currency}）` : '玉山臺幣'} 末四碼 ${l4 || ''}`.trim(), type: 'bank', currency: a.currency, balance: a.balance });
     const occ = new Map();
     for (const d of a.details) {
-      const date = isoDate(d.txDate); if (!date || date < cutoff) continue;
-      const credit = str(d.debitCredit).toUpperCase() === 'CR', amt = Math.round(Math.abs(num(String(d.amount ?? '0').replace(/^-/, '')) ?? 0)) * (credit ? 1 : -1), desc = str(d.detailTitle).trim() || '玉山銀行交易';
-      const key = ['esun-dep', date, str(d.txTime), a.accountNo, a.currency, desc, amt, str(d.balance), str(d.passbookRemark)].join(':'), o = (occ.get(key) ?? 0) + 1; occ.set(key, o);
-      tx.push({ key: `${key}:${o}`, acct: id, date, time: str(d.txTime).slice(0, 5), amount: amt, currency: d.currency || a.currency, desc, party: str(d.passbookRemark).trim() || undefined });
+      // TWD rows have txDate / txTime / passbookRemark; foreign-currency rows only date ("YYYY/MM/DD HH:MM:SS") and remarks
+      const date = isoDate(d.txDate || d.date); if (!date || date < cutoff) continue;
+      const time = str(d.txTime).slice(0, 5) || hhmm(d.date);
+      const credit = str(d.debitCredit).toUpperCase() === 'CR', amt = round2(Math.abs(num(String(d.amount ?? '0').replace(/^-/, '')) ?? 0)) * (credit ? 1 : -1), desc = str(d.detailTitle).trim() || '玉山銀行交易';
+      if (amt === 0) continue;
+      const remark = str(d.passbookRemark || d.additionalRemark || d.remark).trim();
+      // the key keeps the bank's raw txTime and passbookRemark, so ids already synced stay the same
+      const key = ['esun-dep', date, str(d.txTime) || time, a.accountNo, a.currency, desc, amt, str(d.balance), str(d.passbookRemark ?? d.additionalRemark ?? d.remark)].join(':'), o = (occ.get(key) ?? 0) + 1; occ.set(key, o);
+      tx.push({ key: `${key}:${o}`, acct: id, date, time, amount: amt, currency: d.currency || a.currency, desc, party: remark || undefined });
     }
   }
   return { accounts, tx };

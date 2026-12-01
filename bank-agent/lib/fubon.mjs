@@ -567,6 +567,16 @@ async function markStale(s) {
   const main = s.page.mainFrame();
   await Promise.all(s.page.frames().filter(f => f !== main && !isDetached(f)).map(f => f.evaluate(pageMarkStale, STALE_FLAG).catch(() => undefined)));
 }
+// For the timeout message: the wanted page, whether the home page gave no menu link for it, and where txnFrame is instead.
+// Only the pathname is shown: no query, no ";jsessionid=…", long numbers masked.
+function describeFrameTimeout(s, wanted) {
+  const notes = [wanted.split('/').at(-1)], target = Object.values(PAGES).find(p => p.path === wanted);
+  if (target && !s.menuHrefs.has(target.menuId)) notes.push('無連結');
+  const content = s.page.frames().find(f => f.name?.() === CONTENT_FRAME && !isDetached(f));
+  const actual = content ? pathOf(content.url()).split(/;|%3b/i)[0] : '';
+  if (actual.startsWith('/') && !actual.endsWith(wanted)) notes.push(`目前停在 ${maskFubonText(actual).slice(0, 100)}`);
+  return notes.join('；');
+}
 // Polls (with fresh frame handles) for the deepest, attached, freshly loaded frame on one of these paths that is complete and
 // has form1. The transaction page also waits for its account menu (at most markerGraceMs unless requireMarker).
 async function waitForContentFrame(s, paths, { marker = paths.includes(PAGES.depositTransactions.path) ? 'transactionAccounts' : null, requireMarker = false } = {}) {
@@ -585,7 +595,7 @@ async function waitForContentFrame(s, paths, { marker = paths.includes(PAGES.dep
     if (readyFrame && !requireMarker) { readySince ??= Date.now(); if (Date.now() - readySince >= s.markerGraceMs) { await assertNotDenied(readyFrame); return readyFrame; } } else readySince = undefined;
     if (Date.now() >= end) {
       if (readyFrame && !requireMarker) { await assertNotDenied(readyFrame); return readyFrame; }
-      throw new BankError(`台北富邦功能頁沒有在期限內載入（${paths[0].split('/').at(-1)}）。`, 'FUBON_TIMEOUT');
+      throw new BankError(`台北富邦功能頁沒有在期限內載入（${describeFrameTimeout(s, paths[0])}）。`, 'FUBON_TIMEOUT');
     }
     if (s.browser?.connected === false) throw new NeedUserError('已取消台北富邦銀行同步（視窗已關閉）。', 'LOGIN_CANCELLED');
     await delay(s.pollMs);
