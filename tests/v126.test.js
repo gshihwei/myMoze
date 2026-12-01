@@ -128,3 +128,34 @@ test('只對應整戶時維持單一帳戶的比對與「調成銀行餘額」�
   assert.match(h, /帳小簿 [^<]*1,000[^<]*<span class="expense-text">相差 \$200<\/span> <button type="button" class="ghost bank-adj" data-bank-adj="esun:card"/); assert.doesNotMatch(h, /合計帳小簿/); assert.match(h, /bank-subcards/);
   assert.doesNotMatch(cardHTML(bundle(base([], feed([]), accts))), /bank-subcard|未標示卡號/);
 });
+test('發票拆帳（splitGroup）合計符合銀行明細時可自動對應並整組取消', () => {
+  const b = bundle(base([
+    tx('t1', '2026-11-02', 200, { name: '便當', invoiceNo: 'AB12345678', splitGroup: { id: 'g1', n: 1, total: 2 } }),
+    tx('t2', '2026-11-02', 150, { name: '飲料', splitGroup: { id: 'g1', n: 2, total: 2 } }),
+  ], feed([row('b1', '2026-11-03', -350, { desc: '全聯福利中心' })])));
+  assert.equal(b.run('bankAutoMatch()'), 1);
+  assert.deepEqual(b.J('[txById("t1").bankId, txById("t2").bankId]'), ['esun:b1', 'esun:b1']);
+  b.run('bankUnlinkTx(txById("t1"), "esun:b1")');
+  assert.deepEqual(b.J('[txById("t1").bankId || null, txById("t2").bankId || null, txById("t1").bankNo, txById("t2").bankNo]'), [null, null, ['esun:b1'], ['esun:b1']]);
+  assert.equal(b.run('bankAutoPairs().length'), 0);
+});
+test('手動連結可找到記在其他帳戶或超過 10 天的發票記錄，並可一起改到銀行帳戶', async () => {
+  const accts = [{ id: 'esun', name: '玉山卡', type: 'card', balance: 0, bankLink: 'esun:card', bankFrom: '2026-10-01' }, { id: 'cash', name: '現金', type: 'cash', balance: 650 }];
+  const b = bundle(base([
+    tx('t1', '2026-11-02', 350, { account: 'cash', name: '發票消費', invoiceNo: 'AB12345678' }),
+    tx('t2', '2026-10-18', 500, { name: '延遲請款', invoiceNo: 'CD87654321' }),
+  ], feed([
+    row('b1', '2026-11-03', -350, { acct: 'esun:card', desc: '全聯福利中心' }),
+    row('b2', '2026-11-04', -500, { acct: 'esun:card', desc: '海外網站' }),
+  ]), accts));
+  const h1 = b.run('bankLinkHTML(bankItemById("esun:b1"), bankIndex())');
+  assert.match(h1, /data-bank-pick="t1"/); assert.match(h1, /原帳戶：現金/); assert.match(h1, /含發票/);
+  const h2 = b.run('bankLinkHTML(bankItemById("esun:b2"), bankIndex())');
+  assert.match(h2, /data-bank-pick="t2"/); assert.match(h2, /金額相同/);
+  const clicks = []; b.ctx.document = { addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); }, getElementById: () => null };
+  b.run(`{${fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8')}\n;window.__bank={tab:"todo",link:"esun:b1"};uiAsk=async()=>"move";save=async()=>{};render=()=>{};toast=()=>{};}`);
+  await clicks[0]({ target: { closest: q => (q === '#bankBg' ? {} : q === '[data-bank-pick]' ? { dataset: { bankPick: 't1' } } : null) } });
+  assert.equal(b.J('txById("t1").account'), 'esun');
+  assert.equal(b.J('txById("t1").bankId'), 'esun:b1');
+  assert.deepEqual(b.J('[acct("cash").balance, acct("esun").balance]'), [1000, -350]);
+});

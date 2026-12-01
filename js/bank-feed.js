@@ -27,31 +27,52 @@ function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link
 function bankDayDiff(a, b) { const x = invDayNum(a), y = invDayNum(b); return x === null || y === null ? null : x - y; }
 // Each record's effect on each account (the same numbers the balances use), indexed by account.
 function bankIndex() {
-  const by = new Map(), ids = new Set(), acctOf = new Map(), rowOf = new Map();
+  const by = new Map(), ids = new Set(), acctOf = new Map(), rowOf = new Map(), groups = new Map();
   for (const f of bankFeeds()) for (const x of f.tx) { ids.add(x.id); acctOf.set(x.id, bankKey(x.acct, x.card)); rowOf.set(x.id, x); }
   const used = new Map();
   for (const t of state.transactions || []) {
-    for (const k of bankTxIds(t)) if (ids.has(k)) used.set(k, t);
-    for (const [aid, eff] of ledgerEffects(t)) { const k = String(aid); if (!by.has(k)) by.set(k, []); by.get(k).push({ t, eff: Math.round(Number(eff) * 100) }); }
+    for (const k of bankTxIds(t)) if (ids.has(k) && !used.has(k)) used.set(k, t);
+    for (const [aid, eff] of ledgerEffects(t)) {
+      const k = String(aid), c = Math.round(Number(eff) * 100);
+      if (!by.has(k)) by.set(k, []);
+      if (t.splitGroup?.id) {
+        const gk = `${k}:${t.splitGroup.id}`;
+        if (groups.has(gk)) { const g = groups.get(gk); g.eff += c; g.group.push(t); continue; }
+        const g = { t, eff: c, group: [t] }; groups.set(gk, g); by.get(k).push(g);
+      } else by.get(k).push({ t, eff: c });
+    }
   }
   return { by, ids, used, acctOf, rowOf };
 }
 // A record can be paired with up to one bank row per bank account (a transfer with both ends): t.bankId, plus t.bankIds when two.
 function bankTxIds(t) { return [...new Set([t?.bankId, ...(Array.isArray(t?.bankIds) ? t.bankIds : [])].filter(k => k != null && k !== '').map(String))]; }
-function bankLinkTx(t, bankId, sig) {
+function bankGroupPeers(t, sameAcct) {
+  if (!t?.splitGroup || t.kind === 'transfer' || typeof splitGroupOf !== 'function') return [t];
+  const g = splitGroupOf(t).filter(m => !sameAcct || String(m.account) === String(t.account));
+  return g.length ? g : [t];
+}
+function bankLinkOne(t, k, sig) {
   // rows no longer in any feed are dropped (as a single bankId used to be overwritten)
-  const k = String(bankId), live = new Set(bankFeeds().flatMap(f => f.tx.map(x => String(x.id)))), all = [...new Set([...bankTxIds(t).filter(x => live.has(x)), k])];
+  const live = new Set(bankFeeds().flatMap(f => f.tx.map(x => String(x.id)))), all = [...new Set([...bankTxIds(t).filter(x => live.has(x)), k])];
   t.bankId = all[0]; if (all.length > 1) t.bankIds = all; else delete t.bankIds;
   if (t.bankNo) t.bankNo = t.bankNo.filter(x => x !== k);
   if (sig && !t.bankSig) t.bankSig = sig;
+}
+function bankLinkTx(t, bankId, sig) {
+  const k = String(bankId);
+  for (const m of bankGroupPeers(t, true)) bankLinkOne(m, k, sig);
   return t;
 }
-function bankUnlinkTx(t, bankId) {
-  const k = String(bankId), all = bankTxIds(t).filter(x => x !== k);
+function bankUnlinkOne(t, k) {
+  const all = bankTxIds(t).filter(x => x !== k);
   // no bank row left: forget the words too, so a wrong pairing is not learned from
   if (all.length) t.bankId = all[0]; else { delete t.bankId; delete t.bankSig; }
   if (all.length > 1) t.bankIds = all; else delete t.bankIds;
   t.bankNo = [...new Set([...(t.bankNo || []), k])].slice(-10);
+}
+function bankUnlinkTx(t, bankId) {
+  const k = String(bankId);
+  for (const m of bankGroupPeers(t, false)) bankUnlinkOne(m, k);
   return t;
 }
 function bankItems(ix = bankIndex()) {
@@ -115,9 +136,22 @@ function bankFree(t, x, ix) {
   if (t.kind === 'transfer') return !active.some(k => ix.acctOf?.get(k) === bankKey(x.acct, x.card));
   return false;
 }
+function bankCandFree(e, x, ix) { return (e.group || [e.t]).every(m => bankFree(m, x, ix)); }
 function bankCands(i, ix, wide) {
-  const amt = Math.round(Number(i.x.amount) * 100), seen = new Set();
-  return (ix.by.get(String(i.a.id)) || []).filter(e => { const g = bankDayDiff(e.t.date, i.x.date); if (g === null || seen.has(e.t) || !bankFree(e.t, i.x, ix)) return false; const ok = wide ? Math.abs(g) <= 10 : e.eff === amt && Math.abs(g) <= 3; if (ok) seen.add(e.t); return ok; });
+  const amt = Math.round(Number(i.x.amount) * 100), seen = new Set(), me = String(i.a.id);
+  const same = (ix.by.get(me) || []).filter(e => { const g = bankDayDiff(e.t.date, i.x.date); if (g === null || seen.has(e.t) || !bankCandFree(e, i.x, ix)) return false; const ok = wide ? Math.abs(g) <= 30 : e.eff === amt && Math.abs(g) <= 3; if (ok) seen.add(e.t); return ok; });
+  if (!wide) return same;
+  const other = [];
+  for (const [aid, list] of ix.by) {
+    if (aid === me) continue;
+    const oa = acct(aid); if (!oa || oa.archived) continue;
+    for (const e of list) {
+      if (e.t.kind === 'transfer' || e.eff !== amt || seen.has(e.t) || !bankCandFree(e, i.x, ix)) continue;
+      const g = bankDayDiff(e.t.date, i.x.date); if (g === null || Math.abs(g) > 14) continue;
+      seen.add(e.t); other.push({ ...e, otherAcct: oa });
+    }
+  }
+  return [...same, ...other];
 }
 function bankAutoPairs(ix = bankIndex()) {
   const todo = bankTodo(bankItems(ix)), c = todo.map(i => bankCands(i, ix)), n = new Map();
@@ -470,8 +504,10 @@ function bankRowHTML(i, view, ix) {
   return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
 }
 function bankLinkHTML(i, ix) {
-  const l = bankCands(i, ix, true).sort((p, q) => (q.eff === Math.round(i.x.amount * 100)) - (p.eff === Math.round(i.x.amount * 100)) || Math.abs(bankDayDiff(p.t.date, i.x.date)) - Math.abs(bankDayDiff(q.t.date, i.x.date))).slice(0, 40);
-  return `<div class="recon-sheet">${sheetHead('連結到記錄', '<button type="button" class="ghost" data-bank-back>返回</button>')}<div class="recon-list notice-list">${bankRowHTML(i, 'none')}<p class="hint">同一個帳戶、前後 10 天內還沒對應的記錄；金額相同的排在前面。</p>${l.map(e => `<button type="button" class="notice-row bank-row" data-bank-pick="${esc(e.t.id)}"><div class="day-main"><b>${esc(e.t.name || cat(e.t.category)?.name || '記錄')}</b><small>${fmtDate(e.t.date)} ${esc(e.t.merchant || '')}${e.eff === Math.round(i.x.amount * 100) ? '　<span class="inv-cand">金額相同</span>' : ''}</small></div><div class="day-side"><b>${acctMoney(Math.abs(e.eff / 100), i.a)}</b></div></button>`).join('') || '<div class="recon-empty">找不到可以連結的記錄</div>'}</div></div>`;
+  const amt = Math.round(Number(i.x.amount) * 100);
+  const l = bankCands(i, ix, true).sort((p, q) => !!p.otherAcct - !!q.otherAcct || (q.eff === amt) - (p.eff === amt) || Math.abs(bankDayDiff(p.t.date, i.x.date)) - Math.abs(bankDayDiff(q.t.date, i.x.date))).slice(0, 40);
+  const meta = e => [fmtDate(e.t.date), e.t.merchant ? esc(e.t.merchant) : '', e.otherAcct ? `原帳戶：${esc(e.otherAcct.name)}` : '', e.group?.length > 1 ? `拆帳 ${e.group.length} 筆` : '', typeof invOfTx === 'function' && invOfTx(e.t).length ? '含發票' : ''].filter(Boolean).join('・');
+  return `<div class="recon-sheet">${sheetHead('連結到記錄', '<button type="button" class="ghost" data-bank-back>返回</button>')}<div class="recon-list notice-list">${bankRowHTML(i, 'none')}<p class="hint">同一個帳戶前後 30 天內還沒對應的記錄，以及其他帳戶前後 14 天內金額相同的記錄；同帳戶、金額相同的排在前面。</p>${l.map(e => `<button type="button" class="notice-row bank-row" data-bank-pick="${esc(e.t.id)}"><div class="day-main"><b>${esc(e.t.name || cat(e.t.category)?.name || '記錄')}</b><small>${meta(e)}${e.eff === amt ? '　<span class="inv-cand">金額相同</span>' : ''}</small></div><div class="day-side"><b>${acctMoney(Math.abs(e.eff / 100), e.otherAcct || i.a)}</b></div></button>`).join('') || '<div class="recon-empty">找不到可以連結的記錄</div>'}</div></div>`;
 }
 function renderBank() {
   const el = document.getElementById('bankBg'); if (!el || el.hidden) return; const s = bankSt();
@@ -558,7 +594,19 @@ document.addEventListener('click', async e => {
   }
   if ((b = c('[data-bank-rec]'))) { const i = bankItemById(b.dataset.bankRec); if (i?.a) bankRecord(i); return; }
   if ((b = c('[data-bank-link]'))) { s.listScroll = bankListTop(); s.link = b.dataset.bankLink; renderBank(); return; }
-  if ((b = c('[data-bank-pick]'))) { const i = bankItemById(s.link), t = txById(b.dataset.bankPick); if (i && t) { bankLinkTx(t, i.x.id, bankSig(i.x.desc, i.x.party)); s.link = null; s.scroll = s.listScroll ?? 0; s.listScroll = null; await save(); render(); toast('已連結'); } renderBank(); return; }
+  if ((b = c('[data-bank-pick]'))) {
+    const i = bankItemById(s.link), t = txById(b.dataset.bankPick);
+    if (i && t) {
+      if (t.kind !== 'transfer' && String(t.account) !== String(i.a.id) && typeof uiAsk === 'function') {
+        const orig = acct(t.account), name = t.name || cat(t.category)?.name || '記錄';
+        const pick = await uiAsk({ icon: '🏦', title: '記錄在其他帳戶', text: `「${name}」目前記在「${orig?.name || '其他帳戶'}」，要一起改到「${i.a.name}」並連結嗎？`, options: [['move', `改到「${i.a.name}」並連結`], ['keep', '只連結不改帳戶']] });
+        if (!pick) { renderBank(); return; }
+        if (pick === 'move') for (const m of bankGroupPeers(t, true)) { adjust(m, -1); m.account = i.a.id; adjust(m, 1); }
+      }
+      bankLinkTx(t, i.x.id, bankSig(i.x.desc, i.x.party)); s.link = null; s.scroll = s.listScroll ?? 0; s.listScroll = null; await save(); render(); toast('已連結');
+    }
+    renderBank(); return;
+  }
   if ((b = c('[data-bank-skip]'))) { const i = bankItemById(b.dataset.bankSkip); if (i?.a) { i.a.bankSkip = [...new Set([...(i.a.bankSkip || []), i.x.id])].slice(-500); await save(); } renderBank(); return; }
   if ((b = c('[data-bank-unskip]'))) { const i = bankItemById(b.dataset.bankUnskip); if (i?.a) { i.a.bankSkip = (i.a.bankSkip || []).filter(k => k !== i.x.id); await save(); } renderBank(); return; }
   // unpairing remembers "not this one", so the automatic pairing does not put it back
