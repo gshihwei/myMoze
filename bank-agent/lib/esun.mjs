@@ -191,7 +191,8 @@ export function parseEsun(s, { full = false } = {}) {
     const v = num(d.paymentAmount ?? d.transAmount ?? d.amount) ?? 0, signed = d.positiveTrans === false || v < 0 ? -Math.abs(v) : Math.abs(v), store = d.merchantName?.trim() || '玉山信用卡交易';
     const md = d.transTime?.match(/^(\d{1,2}\/\d{1,2})/)?.[1] ?? compactMD(d.transMonthDay), life = feed === 'realtime' ? '未入帳' : d.statusName === '未入帳' || d.statusName === '已入帳' ? d.statusName : d.status === 'N' ? '未入帳' : '已入帳';
     const date = monthDay(y, md ?? compactMD(d.postingMonthDay)), amount = signed < 0 || REFUND.test(store) ? Math.abs(signed) : -Math.abs(signed), card = last4(d.cardNo), cur = d.paymentCurrency || d.currency || d.transCurrency || 'TWD';
-    cands.push({ feed, life, date, time: d.transTime?.match(/(\d{1,2}:\d{2})/)?.[1]?.padStart(5, '0') || '', amount, currency: cur, desc: store, card, key: [date, card || 'main', store, Math.round(signed), cur].join(':') });
+    const baseKey = [date, card || 'main', Math.round(signed), cur].join(':');
+    cands.push({ feed, life, date, time: d.transTime?.match(/(\d{1,2}:\d{2})/)?.[1]?.padStart(5, '0') || '', amount, currency: cur, desc: store, card, baseKey, key: [date, card || 'main', store, Math.round(signed), cur].join(':') });
   } } };
   for (const p of s.history || []) addMonths(p, 'history'); addMonths(s.realtime, 'realtime');
   const start = new Date(); start.setMonth(start.getMonth() - MONTHS); const cutoff = full ? '' : start.toISOString().slice(0, 10);
@@ -201,11 +202,27 @@ export function parseEsun(s, { full = false } = {}) {
   // ALL SET's lifecycle rule: in one group (same day, card, store, amount) a posted history row replaces a pending one,
   // and history rows replace realtime rows one for one; only extra realtime rows stay as pending.
   // The n-th purchase of a group keeps the same id when it moves from pending to posted.
+  const freeH = new Map(), freeRt = new Map();
+  const pushTx = c => {
+    const row = { key: c.txKey, acct: 'esun:card', date: c.date, time: c.time, amount: c.amount, currency: c.currency, desc: c.desc, card: c.card, status: c.life === '未入帳' ? 'pending' : undefined };
+    tx.push(row); return row;
+  };
   for (const [key, g] of groups) {
     const hist = g.filter(c => c.feed !== 'realtime'), rt = g.filter(c => c.feed === 'realtime');
     const posted = hist.filter(c => c.life === '已入帳'), pend = hist.filter(c => c.life === '未入帳'), other = hist.filter(c => c.life !== '已入帳' && c.life !== '未入帳');
     const H = posted.length && pend.length ? [...posted.map((c, i) => ({ ...c, time: c.time || pend[i]?.time || '' })), ...pend.slice(posted.length), ...other] : hist;
-    [...H.map((c, i) => ({ ...c, time: c.time || rt[i]?.time || '' })), ...rt.slice(H.length)].forEach((c, i) => tx.push({ key: `esun-card:${key}:${i + 1}`, acct: 'esun:card', date: c.date, time: c.time, amount: c.amount, currency: c.currency, desc: c.desc, card: c.card, status: c.life === '未入帳' ? 'pending' : undefined }));
+    H.forEach((c, i) => {
+      const row = pushTx({ ...c, time: c.time || rt[i]?.time || '', txKey: `esun-card:${key}:${i + 1}` });
+      if (i >= rt.length) freeH.set(c.baseKey, [...(freeH.get(c.baseKey) || []), row]);
+    });
+    rt.slice(H.length).forEach((c, i) => freeRt.set(c.baseKey, [...(freeRt.get(c.baseKey) || []), { ...c, txKey: `esun-card:${key}:${H.length + i + 1}` }]));
+  }
+  // When the realtime auth name differs from the unbilled/posted store name (e.g. momo gateway vs Chinese store),
+  // match remaining same-(date, card, amount, currency) history and realtime rows one-for-one.
+  for (const [bk, rts] of freeRt) {
+    const hs = freeH.get(bk) || [];
+    hs.forEach((row, i) => { if (rts[i] && !row.time) row.time = rts[i].time; });
+    rts.slice(hs.length).forEach(pushTx);
   }
   if (s.hasCard) {
     // 玉山 reports one bill and one balance for all of a customer's cards, so they share one account.

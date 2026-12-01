@@ -127,6 +127,14 @@ test('玉山資料解析：歷史已入帳取代即時授權（同一個 id）�
   const f = buildFeed(null, { source: 'esun', name: '玉山', result: r }).bank, dep = f.tx.find(t => t.acct === 'esun:dep:1234');
   assert.deepEqual([dep.amount, dep.party], [-1000, '轉給 …0123']); assert.ok(!JSON.stringify(f).includes('12345678901234') && !JSON.stringify(f).includes('0081234567890123'));
 });
+test('玉山資料解析：即時消費與未出帳特店名稱不同時（同日同卡同金額）不重複，保留未出帳名稱與即時消費時間', async () => {
+  const { parseEsun } = await lib('esun.mjs');
+  const d3 = day(3), md = d3.slice(5, 7) + d3.slice(8, 10), y = d3.slice(0, 4), m = d3.slice(5, 7);
+  const rt = { body: { rtnCode: 'S', cardInfoList: [{ cardNo: '****9844' }], transList: [{ year: y, month: m, transDetailList: [{ merchantName: 'momo com Inc*HOUSEDAPE', transMonthDay: md, transTime: `${m}/${d3.slice(8, 10)} 14:40:56`, amount: 550, cardNo: '****9844' }] }] } };
+  const hist = { body: { rtnCode: 'S', transList: [{ year: String(Number(y) - 1911), month: m, transDetailList: [{ merchantName: 'ｍｏｍｏ＊寵物好事達', transMonthDay: md, paymentAmount: 550, cardNo: '****9844', statusName: '未入帳' }] }] } };
+  const r = parseEsun({ hasCard: true, realtime: rt, history: [hist], overview: null, billPeriod: null, tw: [], fr: [] });
+  assert.deepEqual(r.tx.map(t => [t.date, t.time, t.amount, t.desc, t.card, t.status]), [[d3, '14:40', -550, 'ｍｏｍｏ＊寵物好事達', '9844', 'pending']]);
+});
 test('雲端記錄合併：新的取代舊的、未入帳的授權不留、失敗時保留上次資料並記下原因', async () => {
   const { buildFeed, feedId } = await lib('feed.mjs');
   assert.equal(feedId('ctbc'), '__bank_ctbc__');
