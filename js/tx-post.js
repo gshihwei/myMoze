@@ -50,6 +50,10 @@ function txAfterDelete(t) {
   const b = depositBalance(t);
   if (b) { if (b.pending) state.transactions = state.transactions.filter(x => x !== b); else delete b.depositOf; }
   if (t.depositOf) { const d = txById(t.depositOf); if (d) delete d.balanceTx; }
+  if (typeof invOfTx === 'function' && typeof prefs === 'function') {
+    const nos = new Set(invOfTx(t).map(i => 'i' + i.no));
+    if (nos.size && Array.isArray(prefs().inboxGone)) prefs().inboxGone = prefs().inboxGone.filter(k => !nos.has(k));
+  }
 }
 function txPostFromForm(f) { return { mode: String(f.get('postMode') || 'now'), on: String(f.get('postOn') || '') }; }
 function depositFromForm(f) { return { on: !!f.get('depOn') && f.get('postMode') !== undefined, amount: f.get('depAmount'), date: String(f.get('depDate') || '') }; }

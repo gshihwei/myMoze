@@ -56,3 +56,13 @@ test('設定頁提醒會登出手機 App，並可選範圍', () => {
   assert.match(h, /<option value="0" selected>財政部保留的全部（最近 4–5 期）/);
   assert.match(h, /<option value="2">本期與上一期/); assert.match(h, /只保留最近 4–5 期/);
 });
+test('刪除帶發票的交易會清除 inboxGone；手動下載遇到曾刪除的發票時詢問重抓', async () => {
+  const b = bundle(base());
+  b.run("var __P={inboxGone:['iGP87572735','iKEEP12345']};prefs=()=>__P");
+  b.run("txAfterDelete({id:'t1',invoiceNo:'GP87572735'})");
+  assert.deepEqual(b.J('__P.inboxGone'), ['iKEEP12345']);
+  b.run("var __calls=[],__msg='';einvCred=()=>({back:2});uiAsk=async()=>'ok';toast=m=>{__msg=m};einvDownload=async o=>{__calls.push(!!o.includeDeleted);return o.includeDeleted?{added:1,deleted:0,skipped:0,oldest:'2026 年 11–12 月'}:{added:0,deleted:1,skipped:1,oldest:'2026 年 11–12 月'}}");
+  await b.run('einvRun(false)');
+  assert.deepEqual(b.J('__calls'), [false, true]);
+  assert.match(b.J('__msg'), /新增 1 張/);
+});

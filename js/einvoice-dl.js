@@ -69,7 +69,7 @@ async function einvDownload(opts = {}) {
   if (window.__einvBusy) return { busy: true }; window.__einvBusy = true;
   try {
     einvProgress('正在登入…');
-    let s = await einvSession(), retried = false; const heads = new Map(), periods = einvPeriods(null, opts.back || 2), res = { added: 0, filled: 0, skipped: 0, failed: 0, total: 0, oldest: '', stopped: false };
+    let s = await einvSession(), retried = false; const heads = new Map(), periods = einvPeriods(null, opts.back || 2), res = { added: 0, filled: 0, skipped: 0, deleted: 0, failed: 0, total: 0, oldest: '', stopped: false };
     look: for (let pi = 0; pi < periods.length; pi++) {
       const p = periods[pi]; einvProgress(`取得發票清單：${p.label}${periods.length > 2 ? `（${pi + 1}/${periods.length}）` : ''}`);
       let had = false;
@@ -82,7 +82,8 @@ async function einvDownload(opts = {}) {
     }
     res.total = heads.size; const db = invDb(), gone = new Set(prefs().inboxGone || []), todo = [];
     for (const h of heads.values()) {
-      if (invKnown(h.no) || gone.has('i' + h.no)) { res.skipped++; continue; }
+      if (invKnown(h.no)) { res.skipped++; continue; }
+      if (!opts.includeDeleted && gone.has('i' + h.no)) { res.skipped++; res.deleted++; continue; }
       const e = db.list.find(i => i.no === h.no); if (e?.items?.length) { if (einvFill(e, h)) res.filled++; else res.skipped++; continue; } todo.push(h);
     }
     let done = 0; const got = new Map();
@@ -96,10 +97,13 @@ async function einvDownload(opts = {}) {
     invStore(); einvLs('moze-einv-last', isoDate(new Date())); return res;
   } finally { window.__einvBusy = false; einvProgress(''); if (typeof renderInvoices === 'function') renderInvoices(); }
 }
-function einvResultText(r) { return [r.oldest ? `最早到 ${r.oldest}` : '財政部沒有發票', r.stopped && '更早的期別查詢失敗', `新增 ${r.added} 張`, r.auto && `自動歸帳 ${r.auto} 張`, r.filled && `補上 ${r.filled} 張明細`, r.skipped && `${r.skipped} 張已有`, r.failed && `${r.failed} 張明細下載失敗（下次會再試）`].filter(Boolean).join('，'); }
+function einvResultText(r) { const kept = (r.skipped || 0) - (r.deleted || 0); return [r.oldest ? `最早到 ${r.oldest}` : '財政部沒有發票', r.stopped && '更早的期別查詢失敗', `新增 ${r.added} 張`, r.auto && `自動歸帳 ${r.auto} 張`, r.filled && `補上 ${r.filled} 張明細`, kept > 0 && `${kept} 張已有`, r.deleted && `${r.deleted} 張曾刪除`, r.failed && `${r.failed} 張明細下載失敗（下次會再試）`].filter(Boolean).join('，'); }
 async function einvRun(quiet) {
   try {
-    const r = await einvDownload({ back: quiet ? 2 : einvBack(einvCred()) }); if (r.busy) return;
+    let r = await einvDownload({ back: quiet ? 2 : einvBack(einvCred()) }); if (r.busy) return;
+    if (!quiet && !r.added && r.deleted && typeof uiAsk === 'function' && (await uiAsk({ icon: '🧾', title: '有曾刪除的發票', text: `在財政部找到 ${r.deleted} 張你之前在帳小簿刪除過的發票，要重新下載回來嗎？`, options: [['ok', `重新下載 ${r.deleted} 張`]] })) === 'ok') {
+      r = await einvDownload({ back: einvBack(einvCred()), includeDeleted: true }); if (r.busy) return;
+    }
     const auto = typeof invAutoMatch === 'function' ? invAutoMatch() : []; if (auto.length) { await save(); render(); } r.auto = auto.length;
     if (typeof einvResultSave === 'function' && (r.added || auto.length || !quiet)) einvResultSave(r, auto);
     if (!quiet || r.added) toast(`財政部發票：${einvResultText(r)}`); if (typeof renderInvoices === 'function') renderInvoices();
