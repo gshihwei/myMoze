@@ -2,8 +2,9 @@
 'use strict';
 const { bundle, test, assert, fs, path, root } = require('./_bundle.js');
 const cp = require('node:child_process');
-test('changelog.json 與 CHANGELOG-V*.txt 同步、最新在前且等於目前版本', () => {
+test('changelog.json 與 changelog/CHANGELOG-V*.txt 同步、最新在前且等於目前版本', () => {
   cp.execFileSync(process.execPath, [path.join(root, 'tools/gen-changelog.js'), '--check']);
+  assert.deepEqual(fs.readdirSync(root).filter(f => /^CHANGELOG-V[\d.]+\.txt$/.test(f)), [], '根目錄不留散落的 CHANGELOG-V*.txt');
   const l = JSON.parse(fs.readFileSync(path.join(root, 'changelog.json'), 'utf8')), { run } = bundle({ accounts: [], categories: [], transactions: [] });
   assert.equal('V' + l[0].v, run('appVersion()')); assert.ok(l.every(x => x.items.length), '每版都有內容'); assert.ok(fs.readFileSync(path.join(root, 'sw.js'), 'utf8').includes('./changelog.json'));
 });

@@ -1,0 +1,3 @@
+V26.149（版本紀錄檔案整理至 changelog/ 資料夾）
+- 將專案根目錄中所有歷代 `CHANGELOG-V*.txt` 版本紀錄檔案統一整理移入 `changelog/` 資料夾（`changelog.json` 維持在根目錄供 PWA「設定 → 版本記錄」讀取）。
+- 更新 `tools/gen-changelog.js` 與 `tests/changelog.test.js` 改由 `changelog/` 讀取並驗證根目錄不再散落 `CHANGELOG-V*.txt`。
