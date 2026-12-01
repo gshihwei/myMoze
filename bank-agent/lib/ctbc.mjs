@@ -9,8 +9,8 @@ import { arr, arrAt, BankError, hasText, isoDate, isRecord, last4, NeedUserError
 const ORIGIN = 'https://eb.ctbcbank.com/IMP';
 const APPLICATION = 'EBMW_Adapter';
 const RESOURCE_URL = `${ORIGIN}/api/adapters/${APPLICATION}/resource/ebmwResource`;
-const APP_VERSION = '5.2.28';
-const WEB_VERSION = '(1020)';
+const APP_VERSION = '5.2.30';
+const WEB_VERSION = '(1117)';
 const USER_AGENT = 'Mozilla/5.0 (Linux; Android 15; Pixel 8 Build/AP3A.241005.015; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.58 Mobile Safari/537.36';
 // MobileFirst client-credential value shipped in the public Android package (not a user secret).
 const PUBLIC_CLIENT_TOKEN = '2ae74c0ad7a14739a2aab7340616d70e';
@@ -54,7 +54,7 @@ function isVerificationResponse(r) {
 function isNoCreditCardMessage(v) { if (typeof v !== 'string') return false; const m = v.replace(/\s+/g, '').replace(/^\d{4}[:：]/, ''); return /^(?:您)?(?:目前)?(?:(?:尚未|未|沒有|無)(?:持有|申辦|申請)?(?:本行)?信用卡|沒有(?:本行)?有效卡|非(?:本行)?(?:信用卡)?(?:持卡人|卡友)|非(?:本行)?信用卡客戶)(?=[，,。.!！；;]|$)/.test(m); }
 const isNoCreditCardCode = r => str(r.sys || r.systemId) === 'SVC' && str(r.code) === '9902';
 // Which call failed and the bank's own error code and text, without ID numbers or long numbers (safe for the log).
-const safeText = v => str(v).replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, '[號碼已遮罩]').replace(/\s+/g, ' ').trim().slice(0, 60);
+const safeText = v => str(v).replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;/gi, ' ').replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, '[號碼已遮罩]').replace(/\s+/g, ' ').trim().slice(0, 60);
 function errorDetail(r, resource) {
   const codes = [r.sys || r.systemId, r.code, r.statusCode].map(safeText).filter(Boolean).join('/'), text = safeText(r.desc || r.message);
   const detail = [codes, text].filter(Boolean).join(' ');

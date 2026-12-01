@@ -235,24 +235,44 @@ function fakeSinopac({ deposit, bill } = {}) {
 }
 const spEmpty = [{ Header: 'FAIL', Message: '查無資料', SubInfo: [] }];
 
-test('永豐 --full：存款 24 個月分 8 批、帳單往前 12 期，解析保留舊明細；不加 --full 不變', async () => {
+test('永豐 --full：存款 1 年分 4 批、帳單往前 12 期，解析保留舊明細；不加 --full 不變', async () => {
   const { createSinopac, parseSinopac } = await lib('sinopac.mjs');
   const normal = fakeSinopac();
   await createSinopac({ launch: normal.launch, fetch: normal.fetch, loginPollMs: 1 }).sync(CFG, NOW);
   assert.deepEqual(normal.deposits, ['20260830']); assert.deepEqual(normal.bills, ['default', '202610', '202609']);
   const bank = fakeSinopac(); let raw;
   const r = await createSinopac({ launch: bank.launch, fetch: bank.fetch, loginPollMs: 1, full: true, onRaw: d => { raw = d; } }).sync(CFG, NOW);
-  assert.equal(bank.deposits.length, 8); assert.equal(bank.deposits.at(-1), '20241130');
+  assert.deepEqual(bank.deposits, ['20260830', '20260530', '20260228', '20251201']);
   assert.equal(bank.bills.length, 12); assert.equal(bank.bills.at(-1), '202512'); assert.equal(new Set(bank.bills).size, 12);
-  assert.equal(r.tx.length, 8); assert.equal(parseSinopac(raw, NOW).tx.length, 1);
+  assert.equal(r.tx.length, 4); assert.equal(parseSinopac(raw, NOW).tx.length, 1);
   assert.equal(r.accounts.find(a => a.type === 'card').bill.period, '2026-11');
+});
+
+test('永豐 --full：最舊一批的起日夾在一年前的隔天（銀行只能查最近一年內）', async () => {
+  const { createSinopac } = await lib('sinopac.mjs'), { shiftMonths, addDays } = await lib('util.mjs');
+  for (const today of ['2026-12-01', '2026-11-30', '2026-05-31', '2027-02-28', '2028-02-29']) {
+    const bank = fakeSinopac(), ranges = [];
+    const fetch = (url, init) => {
+      if (url.includes('ws_transdetailMerge')) { const q = new URLSearchParams(init.body); ranges.push([q.get('StartDate'), q.get('EndDate')]); }
+      return bank.fetch(url, init);
+    };
+    await createSinopac({ launch: bank.launch, fetch, loginPollMs: 1, full: true }).sync(CFG, new Date(`${today}T04:00:00Z`));
+    assert.equal(ranges.length, 4, today);
+    assert.equal(ranges[0][1], compact(today), today);
+    assert.equal(ranges.at(-1)[0], compact(addDays(shiftMonths(today, -12), 1)), today);
+    for (const [i, [from, to]] of ranges.entries()) {
+      assert.ok(from <= to, today);
+      if (i) assert.equal(to, compact(addDays(`${ranges[i - 1][0].slice(0, 4)}-${ranges[i - 1][0].slice(4, 6)}-${ranges[i - 1][0].slice(6)}`, -1)), today);
+    }
+    if (today === '2026-12-01') assert.deepEqual(ranges.at(-1), ['20251202', '20260228']);
+  }
 });
 
 test('永豐 --full：連續 2 批空資料或較舊批次報錯就停；解析不出帳單 2 期就停；登入失效整次停止', async () => {
   const { createSinopac } = await lib('sinopac.mjs');
   const run = bank => createSinopac({ launch: bank.launch, fetch: bank.fetch, loginPollMs: 1, full: true }).sync(CFG, NOW);
-  const empty = fakeSinopac({ deposit: i => (i >= 2 ? spEmpty : undefined), bill: m => (m !== 'default' && m < '202609' ? [{ Header: 'FAIL', Message: '查無消費紀錄', SubInfo: [] }] : undefined) });
-  assert.equal((await run(empty)).tx.length, 2); assert.equal(empty.deposits.length, 4); assert.deepEqual(empty.bills.slice(3), ['202608', '202607']);
+  const empty = fakeSinopac({ deposit: i => (i >= 1 ? spEmpty : undefined), bill: m => (m !== 'default' && m < '202609' ? [{ Header: 'FAIL', Message: '查無消費紀錄', SubInfo: [] }] : undefined) });
+  assert.equal((await run(empty)).tx.length, 1); assert.equal(empty.deposits.length, 3); assert.deepEqual(empty.bills.slice(3), ['202608', '202607']);
   const refused = fakeSinopac({ deposit: i => (i === 2 ? [{ Header: 'FAIL', Message: '超過查詢期間', SubInfo: [] }] : undefined), bill: m => (m === '202607' ? [{ Header: 'FAIL', Message: '無法查詢', SubInfo: [] }] : undefined) });
   assert.equal((await run(refused)).tx.length, 2); assert.equal(refused.deposits.length, 3); assert.equal(refused.bills.at(-1), '202607');
   await assert.rejects(run(fakeSinopac({ deposit: i => (i === 3 ? [{ Header: 'TIMEOUT', SubInfo: [] }] : undefined) })), e => e.needUser && e.code === 'SINOPAC_SESSION');
@@ -765,6 +785,28 @@ test('中信：錯誤訊息保留原句並附上端點、錯誤代碼與遮罩�
   assert.match(dep.e.message, /^中國信託資料同步暫時無法完成（twrbm-deposit\/qu001\/010：E500 客戶 \[身分證已遮罩\] 帳號 \[號碼已遮罩\] 長+）。$/);
   assert.ok(dep.e.message.length < 130); assert.deepEqual(dep.logs, ['中國信託：登入中', '中國信託：讀取存款與信用卡']);
   assert.equal((await fail('/twrbm-deposit/qu001/010', { success: false })).e.message, '中國信託資料同步暫時無法完成。');
+});
+
+test('中信：錯誤訊息是 HTML 時先去掉標籤與 &nbsp;，再遮罩號碼並截短', async () => {
+  const { createCtbc } = await lib('ctbc.mjs');
+  const fail = async (resource, desc) => {
+    const bank = fakeCtbc(), fetcher = async (url, init) => (String(init.body).includes(resource) ? { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ sys: 'SVC', code: '0131', desc }) } : bank.fetcher(url, init));
+    return createCtbc({ fetcher }).sync(ctbcCfg).then(() => assert.fail('應該失敗'), x => x.message);
+  };
+  assert.equal(await fail('/twrbm-general/ot001/010', '<p style="text-align:center">&nbsp;</p>\n<p style="text-align:center"><span style="color:#c00">請更新 App 至最新版本</span>&#160;</p>'),
+    '中國信託資料同步暫時無法完成（twrbm-general/ot001/010：SVC/0131 請更新 App 至最新版本）。');
+  assert.equal(await fail('/twrbm-deposit/qu001/010', '<div>客戶&nbsp;A12345<b>6789</b> 帳號&#160;1234<span>5678</span>&NBSP;9012</div>'),
+    '中國信託資料同步暫時無法完成（twrbm-deposit/qu001/010：SVC/0131 客戶 [身分證已遮罩] 帳號 [號碼已遮罩]）。');
+  assert.equal(await fail('/twrbm-deposit/qu001/010', '<p>&nbsp;</p>'), '中國信託資料同步暫時無法完成（twrbm-deposit/qu001/010：SVC/0131）。');
+});
+
+test('中信：送出的 App 版本是 5.2.30、網頁版本是 (1117)', async () => {
+  const { createCtbc } = await lib('ctbc.mjs'), bank = fakeCtbc(), bodies = [];
+  const fetcher = (url, init) => { if (String(url).includes('ebmwResource')) bodies.push(JSON.parse(init.body)); return bank.fetcher(url, init); };
+  await createCtbc({ fetcher }).sync(ctbcCfg);
+  assert.ok(bodies.length > 1);
+  for (const b of bodies) assert.deepEqual([b.appVer, b.webVer], ['5.2.30', '(1117)']);
+  assert.equal(bodies.find(b => b.resource === '/twrbm-general/ot001/010').rqData.version, '5.2.30');
 });
 
 const spBusy = [{ Header: 'FAIL', Message: '系統忙線中，請稍後再試[E]', SubInfo: [] }];

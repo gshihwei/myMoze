@@ -10,7 +10,7 @@
 // shape. See bank-agent/LICENSE-ALLSET.txt.
 import { randomUUID } from 'node:crypto';
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { addDays, arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, shiftMonths, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 export const MOBILE_HOST = 'https://m.sinopac.com';
 export const LOGIN_URL = `${MOBILE_HOST}/m/member/login/m_login.aspx`;
@@ -32,7 +32,8 @@ const LOGIN_WAIT_MS = 180000, REQUEST_TIMEOUT = 20000, PAGE_READY_MS = 8000;
 const BUSY_RETRIES = 2, RETRY_DELAY_MS = 1500, POST_LOGIN_WAIT_MS = 800;
 const delay = ms => new Promise(r => setTimeout(r, ms));
 // --full: how far back deposits and statements are asked for; this many empty periods in a row mean there is nothing older.
-const FULL_MONTHS = 24, FULL_BILL_MONTHS = 12, EMPTY_PERIODS = 2;
+// The bank refuses deposit queries starting more than one year back.
+const FULL_MONTHS = 12, FULL_BILL_MONTHS = 12, EMPTY_PERIODS = 2;
 const USER_ID_SELECTOR = 'input[placeholder="ID"], input[placeholder*="身分證"]';
 
 const FORMAT = what => new BankError(`永豐銀行${what}格式已變更，暫時無法同步。`, 'SINOPAC_FORMAT');
@@ -234,9 +235,16 @@ function depositComplete(p) {
   if (env.RecordCount == null || str(env.RecordCount).trim() === '' || !Number.isInteger(last)) return true;
   return env.SubInfo.length ? last === env.SubInfo.length - 1 : last <= 0;
 }
+// --full periods, none starting before the oldest day the bank accepts: the day after the same day a year ago.
+function fullDepositPeriods(now) {
+  const minStart = addDays(shiftMonths(taipeiDate(now), -FULL_MONTHS), 1);
+  return dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS, now })
+    .map(({ startDay, endDay }) => ({ startDay: startDay < minStart ? minStart : startDay, endDay }))
+    .filter(({ startDay, endDay }) => startDay <= endDay);
+}
 async function fetchDeposits(client, now, { full, log }) {
   // newest first: one three-month period, or with --full one after another going back
-  const periods = full ? dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS, now }) : [sinopacRange(now)], compact = d => d.replace(/-/g, '');
+  const periods = full ? fullDepositPeriods(now) : [sinopacRange(now)], compact = d => d.replace(/-/g, '');
   const accounts = await client.post(API.depositAccounts, ''), transactions = [];
   const rows = async (a, from, to, depth = 0) => {
     const p = await client.post(API.depositTx, new URLSearchParams({ AcctValue: a.AcctValue, Curr: a.Curr, QueryType: '3', StartDate: compact(from), EndDate: compact(to) }).toString());
