@@ -92,7 +92,7 @@ function invBulkSave(picks, account) {
   for (const pk of picks) {
     const inv = db.list.find(x => x.no === pk.no); if (!inv || !(Number(inv.total) > 0)) continue;
     const disc = -(inv.items || []).reduce((s, x) => s + Math.min(0, invItemAmount(x)), 0);
-    const t = { id: id(), date: inv.date, time: '', kind: 'expense', amount: Number(inv.total), category: pk.category || '', account, toAccount: '', project: '', merchant: invSellerName(inv) || invShopName(inv.sellerName), person: '', name: invTxName(inv), note: '', tags: [], pending: false };
+    const t = { id: id(), date: inv.date, time: typeof invTimeVal === 'function' ? invTimeVal(inv) : '', kind: 'expense', amount: Number(inv.total), category: pk.category || '', account, toAccount: '', project: '', merchant: invSellerName(inv) || invShopName(inv.sellerName), person: '', name: invTxName(inv), note: '', tags: [], pending: false };
     if (disc > 0) { t.fee = 0; t.discount = disc; t.feeIncluded = true; }
     state.transactions.push(t); adjust(t, 1); invLink(inv, t, inv.items?.length ? 'replace' : ''); out.push(t);
   }

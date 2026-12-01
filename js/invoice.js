@@ -37,12 +37,15 @@ function invUnlink(t, no) { const l = invOfTx(t), i = l.find(x => x.no === no); 
 // Category last used with this seller / these items.
 function invCategory(inv, name) { const l = (state.transactions || []).filter(t => t.kind === 'expense' && (invOfTx(t).some(i => i.seller && i.seller === inv.seller) || (name && t.name === name))); return l[l.length - 1]; }
 function invSellerName(inv) { const t = (state.transactions || []).filter(x => x.merchant && invOfTx(x).some(i => i.seller && i.seller === inv.seller)); return t.length ? t[t.length - 1].merchant : (inv.sellerName && typeof invShopName === 'function' ? invShopName(inv.sellerName) : ''); }
+function invTimeVal(inv) { const m = /^([01]\d|2[0-3]):[0-5]\d/.exec(String(inv?.time || '').trim()); return m ? m[0] : ''; }
+function invDateVal(inv) { const d = String(inv?.date || '').trim().replace(/\//g, '-'); return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : isoDate(new Date()); }
 function invRecord(inv, multi) {
-  const last = invCategory(inv), base = { kind: 'expense', date: inv.date, time: nowTime(), amount: inv.total, name: '', merchant: invSellerName(inv), tags: [], person: '', note: multi ? '' : invNote(inv), ...(last ? { category: last.category, account: last.account, project: last.project || '' } : (g => g ? { category: g } : {})(typeof invGuessCat === 'function' ? invGuessCat(inv) : '')) };
-  document.getElementById('invBg').hidden = true; window.openTx('expense', base); window.__savedTx = null; window.__invSave = inv;
+  if (!inv) return;
+  const last = invCategory(inv), base = { kind: 'expense', date: invDateVal(inv), time: invTimeVal(inv) || nowTime(), amount: inv.total, name: '', merchant: invSellerName(inv), tags: [], person: '', note: invNote(inv), invoiceNo: inv.no || '', invoiceCode: inv.code || '', ...(last ? { category: last.category, account: last.account, project: last.project || '' } : (g => g ? { category: g } : {})(typeof invGuessCat === 'function' ? invGuessCat(inv) : '')) };
+  const bg = document.getElementById('invBg'); if (bg) bg.hidden = true; window.openTx('expense', base); window.__savedTx = null; window.__invSave = inv;
   setTimeout(() => {
-    const el = txForm.elements; el.invoiceNo.value = inv.no; el.invoiceCode.value = inv.code;
-    if (multi) { const its = inv.items.filter(x => invItemAmount(x) > 0), neg = -inv.items.reduce((s, x) => s + Math.min(0, invItemAmount(x)), 0), sum = its.reduce((s, x) => s + invItemAmount(x), 0); window.entryItems.load(its.map((x, i) => { const c = invCategory({}, x[0]) || last; return { tab: 'expense', kind: 'expense', category: c?.category ?? el.category.value, expr: String(invItemAmount(x)), account: last?.account ?? el.account.value, project: last?.project || '', name: '', cur: '', rewards: [], discount: i ? 0 : Math.max(0, Math.min(invItemAmount(x) - 1, neg || sum - inv.total)), invoiceNo: i ? '' : inv.no, invoiceCode: i ? '' : inv.code, preset: '' }; })); }
+    const el = txForm.elements; if (el.invoiceNo) el.invoiceNo.value = inv.no || ''; if (el.invoiceCode) el.invoiceCode.value = inv.code || '';
+    if (multi) { const its = inv.items.filter(x => invItemAmount(x) > 0), neg = -inv.items.reduce((s, x) => s + Math.min(0, invItemAmount(x)), 0), sum = its.reduce((s, x) => s + invItemAmount(x), 0); window.entryItems.load(its.map((x, i) => { const c = invCategory({}, x[0]) || last; return { tab: 'expense', kind: 'expense', category: c?.category ?? el.category.value, expr: String(invItemAmount(x)), account: last?.account ?? el.account.value, project: last?.project || '', name: String(x[0] || '').slice(0, 30), note: i ? '' : invNote(inv), cur: '', rewards: [], discount: i ? 0 : Math.max(0, Math.min(invItemAmount(x) - 1, neg || sum - inv.total)), invoiceNo: i ? '' : inv.no || '', invoiceCode: i ? '' : inv.code || '', preset: '' }; })); }
     efSync();
   }, 200);
 }
