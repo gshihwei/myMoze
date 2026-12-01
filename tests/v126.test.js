@@ -86,3 +86,45 @@ test('點側邊欄、更多選單或設定頁的按鈕都會打開銀行同步�
   assert.equal(b.J('window.__opened'), 3);
   await press('#navInvoice'); assert.equal(b.J('window.__opened'), 3);
 });
+// a consolidated card account with the cards 9844, 6194 and 0945
+const cardFeed = () => {
+  const c = (id, card) => ({ id: 'esun:' + id, acct: 'esun:card', date: '2026-11-20', amount: -10, currency: 'TWD', desc: '刷卡', ...(card ? { card } : {}) });
+  const f = feed([c('a', '9844'), c('b', '9844'), c('c', '6194'), c('d')]); f.bank.accounts[1].name = '玉山信用卡（末四碼 9844、6194、0945）'; return f;
+};
+const cardHTML = b => b.run('bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[1],new Map())');
+test('多卡信用卡：各末四碼有自己的建議與對應選單，只對應單張卡也算已對應', () => {
+  const b = bundle(base([], cardFeed(), [{ id: 'cardA', name: '玉山 Unicard 9844', type: 'card', balance: 0 }, { id: 'cardB', name: '玉山 Pi 6194', type: 'card', balance: 0 }]));
+  b.run('acctFuture=()=>new Map();window.MozeSync={isLoggedIn:()=>true}');
+  const sug = code => b.J(`bankSuggest(bankFeeds()[0],{id:'esun:card:${code}',name:'玉山信用卡 ${code}',type:'card',currency:'TWD'})?.name ?? null`);
+  assert.deepEqual([sug('9844'), sug('6194'), sug('0945')], ['玉山 Unicard 9844', '玉山 Pi 6194', null]);
+  const h = cardHTML(b);
+  assert.match(h, /<div class="bank-subcards"><div class="bank-subcard">/); assert.equal(h.split('class="bank-subcard"').length - 1, 3);
+  for (const c of ['9844', '6194', '0945']) assert.match(h, new RegExp(`<select data-bank-map="esun:card:${c}" data-bank-src="esun"[\\s\\S]*?＋ 建立新帳戶`), c);
+  assert.match(h, /末四碼 9844<\/b><small>2 筆明細[^\n]*?data-bank-sug="esun:card:9844" data-bank-src="esun" data-bank-to="cardA">對應到「玉山 Unicard 9844」/);
+  assert.match(h, /末四碼 0945<\/b><small>0 筆明細<\/small>/); assert.match(h, /未標示卡號／共用帳單項目，或整戶對應/);
+  assert.doesNotMatch(h, /合計帳小簿|data-bank-from/);
+  const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8'); for (const s of ['.bank-subcards{', '.bank-subcard+.bank-subcard{']) assert.ok(css.includes(s), s);
+  b.run("localStorage={getItem:()=>JSON.stringify(['esun']),setItem(){}}");
+  const view = () => b.run("bankViewHTML({tab:'all'})[1]");
+  assert.match(view(), /2 個帳戶，2 個還沒對應/);
+  b.run("bankMap('esun:card:9844','cardA',bankFeeds()[0])"); assert.match(view(), /2 個帳戶，1 個還沒對應/);
+  // only 「Pi 6194」 is left: it is not offered to card 0945, but a card named without a number is
+  assert.deepEqual([sug('0945'), sug('6194')], [null, '玉山 Pi 6194']); assert.doesNotMatch(cardHTML(b), /data-bank-sug="esun:card:0945"/);
+  b.run("acct('cardB').name='玉山 Pi'"); assert.equal(sug('0945'), '玉山 Pi');
+});
+test('分卡對應時餘額用各卡合計比對，沒有單一帳戶的調整按鈕', () => {
+  const b = bundle(base([], cardFeed(), [{ id: 'cardA', name: 'A', type: 'card', balance: -1000, bankLink: 'esun:card:9844' }, { id: 'cardB', name: 'B', type: 'card', balance: -200, bankLink: 'esun:card:6194' }]));
+  const same = cardHTML(b);
+  assert.match(same, /合計帳小簿 [^<]*1,200[^<]*<span class="income-text">✓ 餘額一致/); assert.match(same, /data-bank-from="cardA"[\s\S]*data-bank-from="cardB"/);
+  b.run("acct('cardB').balance=-500"); assert.match(cardHTML(b), /合計帳小簿 [^<]*1,500[^<]*<span class="expense-text">相差 \$300<\/span><\/small>/); assert.doesNotMatch(cardHTML(b), /data-bank-adj/);
+  // the parent mapping joins the total
+  b.run("state.accounts.push({id:'all',name:'玉山整戶',type:'card',balance:300,bankLink:'esun:card'})"); assert.match(cardHTML(b), /✓ 餘額一致/);
+  b.run("acct('cardB').currency='USD'"); assert.match(cardHTML(b), /幣別不同，無法比對餘額/);
+  b.run("delete bankFeeds()[0].accounts[1].balance"); assert.doesNotMatch(cardHTML(b), /合計帳小簿|幣別不同/);
+});
+test('只對應整戶時維持單一帳戶的比對與「調成銀行餘額」；單卡不顯示分卡欄位', () => {
+  const accts = [{ id: 'card', name: '玉山卡', type: 'card', balance: -1000, bankLink: 'esun:card' }];
+  const h = cardHTML(bundle(base([], cardFeed(), accts)));
+  assert.match(h, /帳小簿 [^<]*1,000[^<]*<span class="expense-text">相差 \$200<\/span> <button type="button" class="ghost bank-adj" data-bank-adj="esun:card"/); assert.doesNotMatch(h, /合計帳小簿/); assert.match(h, /bank-subcards/);
+  assert.doesNotMatch(cardHTML(bundle(base([], feed([]), accts))), /bank-subcard|未標示卡號/);
+});

@@ -5,6 +5,22 @@
 
 function bankFeeds() { return (state?.categories || []).filter(c => c?.kind === 'prefs' && /^__bank_[a-z0-9]+__$/.test(String(c.id)) && c.bank && Array.isArray(c.bank.tx)).map(c => c.bank); }
 function bankLinked(id) { return (state.accounts || []).find(a => a.bankLink === id) || null; }
+// A consolidated card account's row belongs to `<acct>:<末四碼>` when that card is mapped on its own, else to the account.
+function bankKey(acctId, card) { const k = `${acctId}:${card}`; return /^\d{4}$/.test(String(card || '')) && bankLinked(k) ? k : acctId; }
+function bankLinkedFor(acctId, card) { return bankLinked(bankKey(acctId, card)); }
+// Last four digits of the cards behind one card account (its rows, its name, existing links);
+// empty unless there are two or more, or one is already mapped on its own.
+function bankCardCodes(f, b) {
+  if (b?.type !== 'card') return [];
+  const pre = `${b.id}:`, four = c => /^\d{4}$/.test(c);
+  const codes = [...new Set([
+    ...(f?.tx || []).filter(x => x.acct === b.id && four(String(x.card || ''))).map(x => String(x.card)),
+    ...(String(b.name || '').match(/\d{4}/g) || []),
+    ...(state.accounts || []).map(a => String(a.bankLink || '')).filter(k => k.startsWith(pre)).map(k => k.slice(pre.length)).filter(four)])];
+  return codes.length >= 2 || codes.some(c => bankLinked(pre + c)) ? codes : [];
+}
+// Mapped as a whole, or at least one of its cards is.
+function bankFeedMapped(f, b) { return !!bankLinked(b.id) || bankCardCodes(f, b).some(c => bankLinked(`${b.id}:${c}`)); }
 // Feed values come from the cloud: only plain currency codes reach the page.
 function bankCur(c) { return /^[A-Z]{3}$/.test(String(c || '')) ? c : 'TWD'; }
 function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null }); }
@@ -12,7 +28,7 @@ function bankDayDiff(a, b) { const x = invDayNum(a), y = invDayNum(b); return x 
 // Each record's effect on each account (the same numbers the balances use), indexed by account.
 function bankIndex() {
   const by = new Map(), ids = new Set(), acctOf = new Map(), rowOf = new Map();
-  for (const f of bankFeeds()) for (const x of f.tx) { ids.add(x.id); acctOf.set(x.id, x.acct); rowOf.set(x.id, x); }
+  for (const f of bankFeeds()) for (const x of f.tx) { ids.add(x.id); acctOf.set(x.id, bankKey(x.acct, x.card)); rowOf.set(x.id, x); }
   const used = new Map();
   for (const t of state.transactions || []) {
     for (const k of bankTxIds(t)) if (ids.has(k)) used.set(k, t);
@@ -40,7 +56,7 @@ function bankUnlinkTx(t, bankId) {
 }
 function bankItems(ix = bankIndex()) {
   const out = [];
-  for (const f of bankFeeds()) for (const x of f.tx) { const a = bankLinked(x.acct); out.push({ f, x, a, t: ix.used.get(x.id) || null, skip: !!a && (a.bankSkip || []).includes(x.id), early: !!a && !!a.bankFrom && x.date < a.bankFrom }); }
+  for (const f of bankFeeds()) for (const x of f.tx) { const a = bankLinkedFor(x.acct, x.card); out.push({ f, x, a, t: ix.used.get(x.id) || null, skip: !!a && (a.bankSkip || []).includes(x.id), early: !!a && !!a.bankFrom && x.date < a.bankFrom }); }
   return out;
 }
 function bankTodo(l) { return l.filter(i => i.a && !i.t && !i.skip && !i.early); }
@@ -84,7 +100,9 @@ function bankSuggest(f, b) {
   const w = bankWords(f?.source); if (!w || bankLinked(b.id)) return null;
   const l4 = (String(b.id).match(/:(\d{4})(?::|$)/) || [])[1], l = bankMapOpts(b).filter(x => !x.bankLink && acctCur(x) === bankCur(b.currency) && w.test(String(x.name || '')));
   const hit = l4 ? l.filter(x => String(x.name || '').includes(l4)) : [];
-  return hit.length === 1 ? hit[0] : l.length === 1 ? l[0] : null;
+  // one card of several is never offered an account named after another card's number
+  const other = x => b.type === 'card' && !!l4 && /\d{4}/.test(String(x.name || ''));
+  return hit.length === 1 ? hit[0] : l.length === 1 && !other(l[0]) ? l[0] : null;
 }
 // How far the 帳小簿 balance (without future-dated records) is from the bank's, or null when they cannot be compared.
 function bankDiff(a, b, fut) { if (!a || b.balance == null || acctCur(a) !== bankCur(b.currency)) return null; return Math.round((Number(b.balance) - acctNow(a, fut || acctFuture())) * 100) / 100; }
@@ -94,7 +112,7 @@ function bankFree(t, x, ix) {
   if ((t.bankNo || []).includes(x.id)) return false;
   const active = bankTxIds(t).filter(k => k !== x.id && ix.ids.has(k));
   if (!active.length) return true;
-  if (t.kind === 'transfer') return !active.some(k => ix.acctOf?.get(k) === x.acct);
+  if (t.kind === 'transfer') return !active.some(k => ix.acctOf?.get(k) === bankKey(x.acct, x.card));
   return false;
 }
 function bankCands(i, ix, wide) {
@@ -373,6 +391,14 @@ function bankMap(bankId, value, feed) {
   for (const a of state.accounts || []) if (a.bankLink === bankId) { delete a.bankLink; delete a.bankFrom; }
   if (!value) return null;
   const b = (feed?.accounts || []).find(x => x.id === bankId), tomorrow = isoDate(new Date(Date.now() + 864e5)), ago = isoDate(new Date(Date.now() - 30 * 864e5));
+  if (value === '__new' && !b && /:\d{4}$/.test(bankId)) {
+    // One card of a consolidated card account: the bank's balance stays with the parent, so it starts at 0.
+    const parent = (feed?.accounts || []).find(x => x.id === bankId.slice(0, -5));
+    if (parent) {
+      const a = { id: id(), name: `${String(parent.name || '信用卡').replace(/（末四碼.*$/, '')} 末四碼 ${bankId.slice(-4)}`.slice(0, 40), currency: parent.currency || 'TWD', type: 'card', balance: 0, bankLink: bankId, bankFrom: tomorrow };
+      state.accounts.push(a); return a;
+    }
+  }
   if (value === '__new') {
     // A new account starts at today's bank balance, so only later bank rows need recording.
     const type = b?.type === 'card' ? 'card' : b?.currency && b.currency !== 'TWD' ? 'foreign' : 'bank', a = { id: id(), name: String(b?.name || '銀行帳戶').slice(0, 40), currency: b?.currency || 'TWD', type, balance: Number(b?.balance) || 0, bankLink: bankId, bankFrom: tomorrow };
@@ -397,17 +423,41 @@ function bankSetupHTML() {
   <ol><li>安裝 Node.js 22 以上（nodejs.org）</li><li>下載帳小簿程式碼，在 <code>bank-agent</code> 資料夾執行 <code>npm install</code></li><li>執行 <code>node cli.mjs setup</code>，依提示登入雲端、輸入銀行帳密</li><li>執行 <code>node cli.mjs schedule</code> 設定每天自動同步</li></ol>
   <p class="hint">目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行（聯邦、台新、永豐、台北富邦、國泰世華需在電腦上手動完成登入驗證，不會每天自動同步）。詳細說明在 <a href="https://github.com/gshihwei/myMoze/blob/main/bank-agent/README.md" target="_blank" rel="noopener noreferrer">bank-agent/README.md</a>。</p></div>`;
 }
+// 「對應到…」 button for an unmapped bank account (or one of its cards).
+function bankSugHTML(f, b) {
+  const sug = bankSuggest(f, b);
+  return sug ? `　<button type="button" class="ghost bank-adj" data-bank-sug="${esc(b.id)}" data-bank-src="${esc(f.source)}" data-bank-to="${esc(sug.id)}">對應到「${esc(sug.name)}」</button>` : '';
+}
+// The account select (and start date once mapped) for the bank account or card `key`.
+function bankMapHTML(f, key, a, opts, label, note = '') {
+  return `<div class="bank-map"><label class="bank-f"><span>對應帳戶</span><select data-bank-map="${esc(key)}" data-bank-src="${esc(f.source)}" aria-label="${label}"><option value="">不對應</option>${opts.map(x => `<option value="${esc(x.id)}"${a && String(a.id) === String(x.id) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">＋ 建立新帳戶</option></select></label>${a ? `<label class="bank-f"><span>起對帳日</span><input type="date" readonly data-dp="1" data-bank-from="${esc(a.id)}" value="${esc(a.bankFrom || '')}" aria-label="從這天起的銀行明細才需要記帳"></label>` : ''}${note}</div>`;
+}
+function bankSubcardHTML(f, b, code, opts) {
+  const key = `${b.id}:${code}`, a = bankLinked(key), n = (f.tx || []).filter(x => x.acct === b.id && String(x.card || '') === code).length;
+  const sug = a ? '' : bankSugHTML(f, { id: key, name: `${b.name} ${code}`, type: 'card', currency: b.currency });
+  return `<div class="bank-subcard"><div class="day-main"><b>末四碼 ${code}</b><small>${n} 筆明細${sug}</small></div>${bankMapHTML(f, key, a, opts, `末四碼 ${code} 對應的帳小簿帳戶`)}</div>`;
+}
+// Several cards share one bank balance: compare it with the total of every 帳小簿 card mapped to it.
+function bankSumCmpHTML(b, list, fut) {
+  if (b.balance == null) return '';
+  const cur = bankCur(b.currency); if (list.some(a => acctCur(a) !== cur)) return `<small class="hint">幣別不同，無法比對餘額</small>`;
+  const sum = Math.round(list.reduce((s, a) => s + acctNow(a, fut), 0) * 100) / 100, d = Math.round((Number(b.balance) - sum) * 100) / 100;
+  return `<small>合計帳小簿 ${acctMoney(sum, { currency: cur })}　${Math.abs(d) < 1 ? '<span class="income-text">✓ 餘額一致</span>' : `<span class="expense-text">相差 ${acctMoney(Math.abs(d), { currency: cur })}</span>`}</small>`;
+}
 function bankAcctHTML(f, b, fut) {
-  const a = bankLinked(b.id), opts = bankMapOpts(b), n = (f.tx || []).filter(x => x.acct === b.id).length, sug = bankSuggest(f, b);
+  const a = bankLinked(b.id), opts = bankMapOpts(b), n = (f.tx || []).filter(x => x.acct === b.id).length;
+  const codes = bankCardCodes(f, b), subs = codes.map(c => bankLinked(`${b.id}:${c}`)).filter(Boolean);
   const bill = b.bill && b.bill.amount != null ? `　本期帳單 ${money(b.bill.amount)}${b.bill.due ? `，${esc(fmtDate(b.bill.due))} 前繳` : ''}${b.bill.paid ? '（已繳）' : ''}` : '';
   let cmp = '';
-  if (a && b.balance != null) {
+  if (subs.length) cmp = bankSumCmpHTML(b, [...new Set([a, ...subs].filter(Boolean))], fut);
+  else if (a && b.balance != null) {
     const d = bankDiff(a, b, fut);
     if (d === null) cmp = `<small class="hint">幣別不同，無法比對餘額</small>`;
     else cmp = `<small>帳小簿 ${acctMoney(acctNow(a, fut), a)}　${Math.abs(d) < 1 ? '<span class="income-text">✓ 餘額一致</span>' : `<span class="expense-text">相差 ${acctMoney(Math.abs(d), a)}</span> <button type="button" class="ghost bank-adj" data-bank-adj="${esc(b.id)}" data-bank-src="${esc(f.source)}">調成銀行餘額</button>`}</small>`;
-  } else if (!a) cmp = `<small class="hint">${n ? `${n} 筆明細，` : ''}選擇對應的帳小簿帳戶後才能比對餘額、記帳${sug ? `　<button type="button" class="ghost bank-adj" data-bank-sug="${esc(b.id)}" data-bank-src="${esc(f.source)}" data-bank-to="${esc(sug.id)}">對應到「${esc(sug.name)}」</button>` : ''}</small>`;
+  } else if (!a) cmp = `<small class="hint">${n ? `${n} 筆明細，` : ''}選擇對應的帳小簿帳戶後才能比對餘額、記帳${bankSugHTML(f, b)}</small>`;
+  const note = codes.length ? '<small class="hint">上面這一欄用於未標示卡號／共用帳單項目，或整戶對應</small>' : '';
   return `<div class="bank-acct"><div class="day-main"><b>${esc(b.name)}</b><small>銀行 ${b.balance != null ? acctMoney(Number(b.balance), { currency: bankCur(b.currency) }) : '—'}${bill}</small>${cmp}</div>
-    <div class="bank-map"><label class="bank-f"><span>對應帳戶</span><select data-bank-map="${esc(b.id)}" data-bank-src="${esc(f.source)}" aria-label="對應的帳小簿帳戶"><option value="">不對應</option>${opts.map(x => `<option value="${esc(x.id)}"${a && String(a.id) === String(x.id) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">＋ 建立新帳戶</option></select></label>${a ? `<label class="bank-f"><span>起對帳日</span><input type="date" readonly data-dp="1" data-bank-from="${esc(a.id)}" value="${esc(a.bankFrom || '')}" aria-label="從這天起的銀行明細才需要記帳"></label>` : ''}</div></div>`;
+    ${bankMapHTML(f, b.id, a, opts, '對應的帳小簿帳戶', note)}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
 }
 function bankKindName(k) { return { done: '已對應', unmapped: '帳戶未對應', skip: '已略過', early: '對帳起始日前', todo: '待處理' }[k] || ''; }
 function bankRowHTML(i, view, ix) {
@@ -441,7 +491,7 @@ function bankViewHTML(s) {
   const head = sheetHead('銀行同步', window.MozeSync?.isLoggedIn?.() ? '<button type="button" class="ghost" data-bank-refresh>重新整理</button>' : '');
   if (!feeds.length) return ['setup', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${bankSetupHTML()}</div></div>`];
   const fut = acctFuture(), all = bankItems(ix), todo = bankTodo(all), done = all.filter(i => i.t), skip = all.filter(i => i.skip && !i.t), unmapped = all.filter(i => !i.a).length;
-  const folded = bankFolded(), heads = feeds.map(f => { const shut = folded.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankLinked(b.id)).length;
+  const folded = bankFolded(), heads = feeds.map(f => { const shut = folded.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
     return `<div class="bank-feed${shut ? ' shut' : ''}"><button type="button" class="bank-head" data-bank-fold="${esc(f.source)}" aria-expanded="${!shut}"><span class="bank-caret" aria-hidden="true"></span><b>${esc(f.name)}</b><small>${f.ok ? `${bankAge(f.at)} 同步` : `上次成功 ${bankAge(f.okAt) || '—'}`}</small></button>
     ${f.ok ? '' : `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}</div>`}${f.ok && bankStale(f) >= 3 ? `<div class="bank-err">已經 ${bankStale(f)} 天沒有同步，請確認電腦上的同步程式有在執行。</div>` : ''}
     ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`; }).join('');
@@ -456,7 +506,7 @@ function bankListTop() { return document.querySelector?.('#bankBg .recon-list')?
 function bankFolded() { try { const l = JSON.parse(localStorage.getItem('moze-bank-fold') || '[]'); return Array.isArray(l) ? l.map(String) : []; } catch { return []; } }
 function bankFold(src) { const l = bankFolded(), on = !l.includes(src), n = on ? [...l, src] : l.filter(x => x !== src); try { localStorage.setItem('moze-bank-fold', JSON.stringify(n.slice(-50))); } catch { /* private mode */ } return on; }
 // Until any bank account is mapped there is nothing to do yet, so the page opens on every bank row.
-function bankAnyMapped() { return bankFeeds().some(f => (f.accounts || []).some(b => bankLinked(b.id))); }
+function bankAnyMapped() { return bankFeeds().some(f => (f.accounts || []).some(b => bankFeedMapped(f, b))); }
 async function bankPull(manual) {
   const m = window.MozeSync; if (!m?.isLoggedIn?.()) return false;
   try { await m.syncNow(manual ? 'manual' : 'silent'); } catch { return false; }

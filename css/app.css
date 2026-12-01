@@ -905,6 +905,8 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .bank-where{margin:10px 0;padding:10px 12px;border-radius:10px;background:#142638}.bank-where small{display:block;color:var(--muted);font-size:12px}.bank-where b{display:block;word-break:break-all;margin:2px 0}.bank-where .hint{margin:8px 0 0}
 .bank-adj{padding:2px 10px;font-size:12px;margin-top:4px;border:1px solid #4d8fd6;border-radius:14px;color:#8cc4ff}
 .bank-acct .day-main small{white-space:normal;overflow:visible}
+.bank-subcards{display:grid;gap:8px;width:100%;box-sizing:border-box;margin-top:4px;padding-left:12px;border-left:2px solid var(--line)}
+.bank-subcard+.bank-subcard{padding-top:8px;border-top:1px solid var(--line)}.bank-acct .bank-subcard .day-main>b{font-size:13px}.bank-subcard .bank-map{margin-top:4px}
 .bank-chip{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;font-size:11px;font-weight:500;vertical-align:1px;background:rgba(255,255,255,.1);color:var(--muted)}
 .bank-chip.bank-todo{background:#3a2f1a;color:#f0c987}.bank-chip.bank-done{background:#1d3a2a;color:#a9cf89}
 .bank-act{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.bank-act button{padding:4px 10px;font-size:13px}

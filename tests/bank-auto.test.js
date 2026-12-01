@@ -356,3 +356,63 @@ test('不是自己帳戶間的轉帳：球票、訂閱、股利、基金配息�
   b.run("acct('cy').name='國泰'"); assert.equal(b.run("bankFindOtherAcct('跨行轉 國泰人壽保費',acct('ubot'),'TWD')"), null);
   assert.equal(b.run("bankFindOtherAcct('跨行轉 國泰',acct('ubot'),'TWD').id"), 'cy');
 });
+
+// ---- 多張卡共用一個信用卡帳戶：依末四碼分別對應 ----
+const crow = (n, card, amount, desc) => row(n, 'esun:card', '2026-11-10', amount, desc || '刷卡', card ? { card } : {});
+const multi = (tx, accounts, o = {}) => { const s = base(tx, { accounts, ...o }); s.categories.at(-1).bank.accounts[1].name = o.cardName || '玉山信用卡（末四碼 9844、6194、0945）'; return s; };
+const percard = (parent = true) => [{ id: 'esun', name: '玉山', type: 'bank', balance: 10000, bankLink: 'esun:dep:1234', bankFrom: '2026-01-01' },
+  { id: 'cardA', name: '玉山 Unicard 9844', type: 'card', balance: -100, bankLink: 'esun:card:9844', bankFrom: '2026-01-01' }, { id: 'cardB', name: '玉山 Pi 6194', type: 'card', balance: -100, bankLink: 'esun:card:6194', bankFrom: '2026-01-01' },
+  { id: 'card', name: '玉山卡', type: 'card', balance: 0, ...(parent ? { bankLink: 'esun:card', bankFrom: '2026-01-01' } : {}) }];
+const codesOf = b => b.J('bankCardCodes(bankFeeds()[0],bankFeeds()[0].accounts[1])');
+
+test('bankCardCodes：從明細、卡片名稱與既有對應找出末四碼；只有一張卡且沒單獨對應時是空的', () => {
+  const tx = [crow('a', '9844', -1), crow('b', '6194', -1), crow('c', '9844', -1), crow('d', '', -1), crow('e', 'abcd', -1), dep('x', '2026-11-10', -1, '扣款', { card: '1111' })];
+  assert.deepEqual(codesOf(bundle(multi(tx, accts()))), ['9844', '6194', '0945'], '明細在前、名稱補上沒有明細的卡，不重複');
+  assert.deepEqual(codesOf(bundle(multi([crow('a', '9844', -1)], accts(), { cardName: '玉山信用卡（末四碼 9844）' }))), [], '單卡');
+  assert.deepEqual(codesOf(bundle(multi([], accts(), { cardName: '玉山信用卡' }))), []);
+  const linked = [...accts(), { id: 'old', name: '舊卡', type: 'card', balance: 0, bankLink: 'esun:card:5555' }, { id: 'odd', name: '怪', type: 'card', balance: 0, bankLink: 'esun:card:55556' }];
+  assert.deepEqual(codesOf(bundle(multi([], linked, { cardName: '玉山信用卡' }))), ['5555'], '已單獨對應的卡即使只有一張也列出');
+  assert.deepEqual(codesOf(bundle(multi([crow('a', '9844', -1)], linked, { cardName: '玉山信用卡' }))), ['9844', '5555']);
+  assert.deepEqual(bundle(multi(tx, accts())).J('bankCardCodes(bankFeeds()[0],bankFeeds()[0].accounts[0])'), [], '存款帳戶不分卡');
+});
+
+test('依末四碼分流：各卡明細到各自的帳戶、各自自動對應與入帳；沒單獨對應的卡和沒卡號的跟整戶', () => {
+  const tx = [crow('a', '9844', -100), crow('b', '6194', -100), crow('c', '0945', -70, '全家便利商店'), crow('d', '', -30, '全家便利商店'), crow('e', '6194', -45, '全家便利商店')];
+  const rec = (id, account) => ({ id, date: '2026-11-10', kind: 'expense', amount: 100, account, category: 'food', name: id, tags: [] });
+  const b = bundle(multi(tx, percard(), { transactions: [rec('tb', 'cardB'), rec('ta', 'cardA')] }));
+  const routed = x => x.J('bankItems().map(i=>[i.x.id.slice(5),i.a?.id ?? null])');
+  assert.deepEqual(routed(b), [['a', 'cardA'], ['b', 'cardB'], ['c', 'card'], ['d', 'card'], ['e', 'cardB']]);
+  assert.deepEqual(b.J("['a','b','c','d'].map(k=>bankIndex().acctOf.get('esun:'+k))"), ['esun:card:9844', 'esun:card:6194', 'esun:card', 'esun:card']);
+  assert.equal(b.run('bankAutoMatch()'), 2, '兩張卡同天同額：各自帳戶裡唯一');
+  assert.deepEqual(b.J("[txById('ta').bankId,txById('tb').bankId]"), ['esun:a', 'esun:b']);
+  assert.equal(b.J("bankApply(bankItemById('esun:e')).account"), 'cardB'); assert.equal(b.J("acct('cardB').balance"), -145); assert.equal(b.J("acct('card').balance"), 0);
+  assert.equal(b.J("bankApply(bankItemById('esun:c')).account"), 'card');
+  const none = bundle(multi(tx, percard(false)));
+  assert.deepEqual(routed(none), [['a', 'cardA'], ['b', 'cardB'], ['c', null], ['d', null], ['e', 'cardB']], '整戶沒對應時維持未對應');
+  assert.deepEqual(none.J('bankTodo(bankItems()).map(i=>i.x.id.slice(5))'), ['a', 'b', 'e']); assert.equal(none.J('bankAnyMapped()'), true, '只對應單張卡也算已對應');
+  assert.equal(bundle(multi(tx, [{ id: 'cardA', name: '玉山 Unicard 9844', type: 'card', balance: 0 }])).J('bankAnyMapped()'), false);
+  // 起對帳日與略過看各卡自己的帳戶
+  none.run("acct('cardA').bankFrom='2026-12-01';acct('cardB').bankSkip=['esun:b']");
+  assert.deepEqual(none.J('bankTodo(bankItems()).map(i=>i.x.id.slice(5))'), ['e']);
+});
+
+test('同一筆轉帳在同一張單獨對應的卡上只佔一筆明細', () => {
+  const tx = [crow('p', '9844', 500, '繳款－謝謝'), crow('q', '9844', 500, '繳款－謝謝'), dep('o', '2026-11-10', -500, '玉山卡扣款')];
+  const t = { id: 'm', date: '2026-11-10', kind: 'transfer', amount: 500, account: 'esun', toAccount: 'cardA', name: '繳卡費', tags: [], bankId: 'esun:p' };
+  const b = bundle(multi(tx, percard(), { transactions: [t] }));
+  assert.equal(b.J("bankFree(txById('m'),bankItemById('esun:q').x,bankIndex())"), false);
+  assert.equal(b.J("bankFree(txById('m'),bankItemById('esun:o').x,bankIndex())"), true, '另一端的扣款明細仍可對應');
+  assert.equal(b.run('bankAutoMatch()'), 1); assert.deepEqual(b.J("txById('m').bankIds"), ['esun:p', 'esun:o']);
+});
+
+test('單張卡建立新帳戶：名稱帶末四碼、餘額 0、明天起對帳；改對應只動那張卡', () => {
+  const b = bundle(multi([crow('a', '9844', -100)], accts()));
+  const a = b.J("bankMap('esun:card:9844','__new',bankFeeds()[0])");
+  assert.deepEqual([a.name, a.type, a.currency, a.balance, a.bankLink], ['玉山信用卡 末四碼 9844', 'card', 'TWD', 0, 'esun:card:9844']); assert.ok(a.bankFrom > new Date().toISOString().slice(0, 10));
+  assert.equal(b.J("acct('card').bankLink"), 'esun:card', '整戶對應不受影響'); assert.equal(b.J("bankItemById('esun:a').a.name"), '玉山信用卡 末四碼 9844');
+  b.run("bankMap('esun:card:9844','ctbc',bankFeeds()[0])");
+  assert.deepEqual(b.J("[bankLinked('esun:card:9844').id,state.accounts.filter(x=>x.bankLink==='esun:card:9844').length]"), ['ctbc', 1]); assert.match(b.J("acct('ctbc').bankFrom"), /^\d{4}-\d{2}-\d{2}$/);
+  b.run("bankMap('esun:card:9844','',bankFeeds()[0])"); assert.equal(b.J("bankItemById('esun:a').a.id"), 'card', '取消後回到整戶帳戶');
+  b.run("bankFeeds()[0].accounts[1].name='很長的卡片名稱'.repeat(9)");
+  assert.equal(b.J("bankMap('esun:card:6194','__new',bankFeeds()[0]).name").length, 40);
+});
