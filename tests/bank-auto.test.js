@@ -245,3 +245,114 @@ test('轉帳存：沒寫對方時是 ATM 現金存款，寫了另一家銀行或
   const nc = bundle(two([dep('d1', '2026-11-25', 2000, '轉帳存')], [], { accounts: own().filter(a => a.type !== 'cash') }));
   assert.deepEqual([plan(nc, 'd1').ready, plan(nc, 'd1').label], [false, '存款（請選現金帳戶）']);
 });
+
+// ---- 銀行間轉帳字樣（中信轉聯邦、ATMF、CD 轉收、手機轉帳…） ----
+// [帳小簿帳戶 id, 名稱, 銀行, 末四碼]
+const OWN = [['ctbc', '中信活存', 'ctbc', '4632'], ['ubot', '聯邦活存', 'ubot', '7001'], ['sp', '永豐大戶', 'sinopac', '8801'], ['fb', '北富銀', 'fubon', '4267'], ['cy', 'KOKO 數位帳戶', 'cathay', '9001'],
+  ['ts1', 'Richart', 'taishin', '1111'], ['ts2', '台新薪轉', 'taishin', '2222'], ['ts3', '台新交割', 'taishin', '3926'], ['ts4', '台新活儲', 'taishin', '4444'], ['es', '玉山活存', 'esun', '5555']];
+const link = k => { const o = OWN.find(x => x[0] === k); return `${o[2]}:dep:${o[3]}`; };
+// a bank row on the 帳小簿 account k; its id is <bank>:<n>
+const brow = (k, n, amount, desc, party) => ({ id: `${link(k).split(':')[0]}:${n}`, acct: link(k), date: '2026-11-25', amount, currency: 'TWD', desc, party });
+const world = (tx, o = {}) => {
+  const own = OWN.filter(x => !(o.without || []).includes(x[0]));
+  const accounts = [...own.map(([id, name]) => ({ id, name, type: 'bank', balance: 100000, bankLink: link(id), bankFrom: '2026-01-01' })), { id: 'cash', name: '錢包', type: 'cash', balance: 500 }];
+  const feeds = [...new Set(own.map(x => x[2]))].map(src => ({ id: `__bank_${src}__`, kind: 'prefs', name: src, hidden: true, order: 1e9, bank: { v: 1, source: src, name: src, at: '', ok: true,
+    accounts: own.filter(x => x[2] === src).map(x => ({ id: link(x[0]), name: x[1], type: 'bank', currency: 'TWD' })), tx: tx.filter(r => r.acct.startsWith(src + ':')) } }));
+  return bundle({ accounts, projects: [], budgets: [], loans: [], recurring: [], transactions: [], categories: [...cats(), ...feeds] });
+};
+// one recorded transfer, both bank rows linked, balances moved once
+const once = (b, ids, from, to, amount) => {
+  assert.deepEqual(b.J('bankApplyBatch(bankNewest(bankTodo(bankItems()).filter(i=>bankClassify(i).ready)))'), { added: 1, matched: 1 }, ids.join());
+  const l = b.J('state.transactions'); assert.equal(l.length, 1); assert.deepEqual([l[0].kind, l[0].account, l[0].toAccount, l[0].amount], ['transfer', from, to, amount]);
+  assert.deepEqual(l[0].bankIds.slice().sort(), ids.slice().sort()); assert.deepEqual(b.J('bankTodo(bankItems())'), []);
+  assert.equal(b.J(`acct('${from}').balance`), 100000 - amount); assert.equal(b.J(`acct('${to}').balance`), 100000 + amount);
+};
+
+test('全形英數轉半形；國泰含 KOKO、富邦含北富', () => {
+  const b = world([]);
+  assert.equal(b.run("bankNormText('ＣＤ轉收 ａｔｍ ０９ ＊＊')"), 'CD轉收 atm 09 ＊＊'); assert.equal(b.run('bankNormText(null)'), '');
+  assert.deepEqual(b.J("[bankHits('KOKO'),bankHits('北富轉入')]"), [['cathay'], ['fubon']]);
+});
+
+test('bankPairInText：認出「A轉B」各種寫法，保險／證券／金控與同一家銀行不算', () => {
+  const b = world([]), p = s => b.J(`bankPairInText(${JSON.stringify(s)})`);
+  const yes = [['中信轉聯邦', 'ctbc', 'ubot'], ['永豐轉富邦', 'sinopac', 'fubon'], ['富邦轉台新', 'fubon', 'taishin'], ['中信轉國泰', 'ctbc', 'cathay'], ['永豐轉國泰', 'sinopac', 'cathay'], ['永豐轉中信', 'sinopac', 'ctbc'], ['玉山轉台新', 'esun', 'taishin'],
+    ['中信轉帳聯邦', 'ctbc', 'ubot'], ['中信轉入聯邦', 'ctbc', 'ubot'], ['中信→聯邦', 'ctbc', 'ubot'], ['中信->聯邦', 'ctbc', 'ubot'], ['中信 轉 聯邦', 'ctbc', 'ubot'], ['中信銀轉聯邦', 'ctbc', 'ubot'], ['國泰世華轉台北富邦', 'cathay', 'fubon'], ['LINE Bank轉中國信託', 'linebank', 'ctbc']];
+  for (const [s, from, to] of yes) assert.deepEqual(p(`ATM ****4632 ${s} 營業部`), { from, to, text: s }, s);
+  assert.deepEqual(p('中信銀行轉聯邦銀行'), { from: 'ctbc', to: 'ubot', text: '中信銀行轉聯邦' });
+  assert.deepEqual(p('跨行轉入 中信轉國泰'), { from: 'ctbc', to: 'cathay', text: '中信轉國泰' }, '前面的「跨行轉入」不擋');
+  for (const s of ['中信轉國泰人壽', '中信轉富邦產險', '中信轉富邦產', '中信轉永豐金', '中信轉永豐金 股款', '中信轉永豐金證券', '中信轉元大證券', '中信轉富邦金控', '中信轉中國信託', '轉帳聯邦', '中信轉帳', '手機轉帳 永豐', '']) assert.equal(p(s), null, s);
+});
+
+test('ATMF 轉入／延轉「中信轉聯邦」：聯邦帳戶上是中信轉入，一鍵可入帳', () => {
+  for (const desc of ['ATMF 轉入', 'ATMF 延轉', 'ＡＴＭＦ 轉入']) {
+    const b = world([brow('ubot', 1, 3000, desc, '****4632 中信轉聯邦')]);
+    assert.deepEqual(lab(planAny(b, 'ubot:1')), ['transfer', 'ctbc', 'ubot', '中信轉聯邦', true, '轉入 ← 中信活存'], desc);
+  }
+});
+
+test('手機轉帳／ＣＤ轉收／跨行轉入寫明兩家銀行：ready 轉帳，兩端明細只記一筆', () => {
+  // [from, to, 轉出端摘要, 轉出端對象, 轉入端摘要, 轉入端對象, 名稱]
+  const cases = [['sp', 'fb', '手機轉帳', '****4267 永豐轉富邦', 'ＣＤ轉收', '永豐轉富邦 永豐銀行', '永豐轉富邦'], ['sp', 'cy', '手機轉帳', '****9001 永豐轉國泰', '跨行轉入', '永豐轉國泰', '永豐轉國泰'],
+    ['ctbc', 'cy', '手機轉帳', '中信轉國泰', '跨行轉入', '中信轉國泰', '中信轉國泰'], ['sp', 'ctbc', '手機轉帳', '****4632 永豐轉中信', '轉帳存入', '永豐轉中信', '永豐轉中信']];
+  for (const [from, to, d1, p1, d2, p2, name] of cases) {
+    const tx = [brow(from, 'o', -5000, d1, p1), brow(to, 'i', 5000, d2, p2)], b = world(tx), [o, i] = tx.map(r => r.id);
+    const want = [from, to, name, true];
+    for (const id of [o, i]) { const p = planAny(b, id); assert.deepEqual([p.kind, p.account, p.toAccount, p.name, p.ready], ['transfer', ...want], `${name} ${id}`); }
+    once(b, [o, i], from, to, 5000);
+    // 只有一端有明細也認得出來
+    for (const r of tx) assert.deepEqual(pick(planAny(world([r]), r.id)), ['transfer', from, to, '', true], `${name} 只有 ${r.id}`);
+  }
+});
+
+test('富邦轉台新：台新有多個帳戶時，用另一端的明細或末四碼決定是哪一個', () => {
+  const tx = [brow('fb', 1, -2000, '行動跨轉', '富邦轉台新 營業部'), brow('ts3', 2, 2000, 'CD轉入', 'ATM ****4267 富邦轉台新')], b = world(tx);
+  assert.deepEqual(lab(planAny(b, 'fubon:1')), ['transfer', 'fb', 'ts3', '富邦轉台新', true, '轉帳 → 台新交割']);
+  assert.deepEqual(lab(planAny(b, 'taishin:2')), ['transfer', 'fb', 'ts3', '富邦轉台新', true, '轉入 ← 北富銀']);
+  once(b, ['fubon:1', 'taishin:2'], 'fb', 'ts3', 2000);
+  // no other row to tell them apart: the entry form asks
+  assert.deepEqual(lab(planAny(world(tx.slice(0, 1)), 'fubon:1')), ['transfer', 'fb', '', '富邦轉台新', false, '轉帳（請選轉入帳戶）']);
+  assert.equal(planAny(world([brow('fb', 1, -2000, '行動跨轉', '富邦轉台新 2222')]), 'fubon:1').toAccount, 'ts2');
+  // wording without 「A轉B」 is disambiguated the same way
+  const plain = [brow('fb', 1, -2000, '手機轉帳', '台新'), brow('ts3', 2, 2000, '存入')];
+  assert.equal(planAny(world(plain), 'fubon:1').toAccount, 'ts3');
+  assert.equal(planAny(world(plain.slice(0, 1)), 'fubon:1').kind, 'expense');
+  // the named bank has no account here and no row mirrors it
+  assert.deepEqual(lab(planAny(world([brow('ubot', 1, 10, 'ATMF 轉入', '中信轉聯邦')], { without: ['ctbc'] }), 'ubot:1')), ['transfer', '', 'ubot', '中信轉聯邦', false, '轉入（請選轉出帳戶）']);
+});
+
+test('中信轉聯邦：沒有中信帳戶時，第三家銀行（玉山）的反向同額明細不會被當成對方', () => {
+  for (const [amount, want] of [[10, ['transfer', '', 'ubot', '中信轉聯邦', false, '轉入（請選轉出帳戶）']], [-10, ['transfer', 'ubot', '', '中信轉聯邦', false, '轉帳（請選轉入帳戶）']]]) {
+    const b = world([brow('ubot', 1, amount, 'ATMF 轉入', '中信轉聯邦'), brow('es', 2, -amount, '存提')], { without: ['ctbc'] });
+    assert.equal(b.run("bankMirrorAcct(bankItemById('ubot:1')).id"), 'es', '玉山確實有反向同額明細');
+    assert.deepEqual(lab(planAny(b, 'ubot:1')), want);
+    assert.equal(b.J("bankApply(bankItemById('ubot:1'))"), null, '不能一鍵入帳');
+  }
+});
+
+test('沒寫「A轉B」的轉帳字樣：用銀行名稱、遮罩帳號末四碼找自己的帳戶', () => {
+  const b = world([brow('sp', 1, 1200, '連動轉', 'ACH存入****4632')]);
+  assert.deepEqual(lab(planAny(b, 'sinopac:1')), ['transfer', 'ctbc', 'sp', '轉帳', true, '轉入 ← 中信活存']);
+  assert.equal(b.run("bankFindOtherAcct('ACH存入＊＊＊＊4632',acct('sp'),'TWD').id"), 'ctbc');
+  assert.equal(b.run("bankFindOtherAcct('ACH存入****0000',acct('sp'),'TWD')"), null);
+  b.run("acct('ubot').bankLink='ubot:dep:4632:TWD'"); assert.equal(b.run("bankFindOtherAcct('ACH存入****4632',acct('sp'),'TWD')"), null, '兩個帳戶同末四碼：不猜');
+  for (const desc of ['手機轉帳', '行動自轉', '行動跨轉', 'ＣＤ轉收', 'CD轉入', 'CD轉出', 'ATMF 轉入', 'ATMF 轉出', 'ATMF延轉', '連動轉', 'ACH存入', 'ACH扣款', '轉帳支取', '轉帳存入']) {
+    const out = /轉出|扣款|支取/.test(desc), p = planAny(world([brow('ubot', 1, out ? -70 : 70, desc, '中信')]), 'ubot:1');
+    assert.deepEqual(pick(p), ['transfer', out ? 'ubot' : 'ctbc', out ? 'ctbc' : 'ubot', '', true], desc);
+  }
+});
+
+test('不是自己帳戶間的轉帳：球票、訂閱、股利、基金配息、保費照收支判斷', () => {
+  const b = world([brow('ubot', 1, -1600, '手機轉帳', '****3379 大巨蛋棒球門票'), brow('ubot', 2, -390, '轉帳存入', '轉出****9095 Netflix'), brow('ubot', 3, 390, '轉帳存入', '轉出****9095 Netflix'),
+    brow('ubot', 4, 2500, '現金股息', '永豐金'), brow('ubot', 5, 88, '轉帳', '0050FUND 基金配息'), brow('ubot', 6, -2400, '跨行轉', '國泰人壽保費'),
+    brow('ubot', 7, 900, '轉帳存入', '中信轉聯邦 現金股利'), brow('ubot', 8, -15, '手機轉帳手續費', '中信轉聯邦')]);
+  const got = k => planAny(b, 'ubot:' + k);
+  for (const k of [1, 2]) assert.deepEqual([got(k).kind, got(k).toAccount], ['expense', ''], 'ubot:' + k);
+  assert.deepEqual([got(3).kind, got(3).account, got(3).ready], ['income', 'ubot', false], '轉帳存入不當成現金存款');
+  for (const k of [4, 5, 7]) assert.deepEqual([got(k).kind, got(k).category], ['income', 'div'], 'ubot:' + k);
+  assert.deepEqual([got(6).kind, got(6).category], ['expense', 'ins'], '有國泰帳戶也還是保費');
+  assert.deepEqual([got(8).kind, got(8).category], ['expense', 'fee']);
+  // an account literally named after the bank is not matched by the insurer's name either
+  b.run("acct('cy').name='國泰'"); assert.equal(b.run("bankFindOtherAcct('跨行轉 國泰人壽保費',acct('ubot'),'TWD')"), null);
+  assert.equal(b.run("bankFindOtherAcct('跨行轉 國泰',acct('ubot'),'TWD').id"), 'cy');
+});

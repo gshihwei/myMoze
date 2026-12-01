@@ -51,7 +51,7 @@ function bankNewest(l) { return l.slice().sort((p, q) => (q.x.date + (q.x.time |
 function bankMapOpts(b) { return (state.accounts || []).filter(x => !x.archived && (b.type === 'card' ? x.type === 'card' : x.type !== 'card')); }
 // Common Taiwan bank names, by the bank-agent source key.
 function bankAllWords() {
-  return { esun: /玉山|e\.?sun/i, ctbc: /中信|中國信託|ctbc/i, cathay: /國泰|世華|cube/i, fubon: /富邦|北富銀/i, taishin: /台新|richart|飛狗|黑狗|太陽|玫瑰/i, sinopac: /永豐|大戶|dawho/i,
+  return { esun: /玉山|e\.?sun/i, ctbc: /中信|中國信託|ctbc/i, cathay: /國泰|世華|cube|koko/i, fubon: /富邦|北富銀|北富/i, taishin: /台新|richart|飛狗|黑狗|太陽|玫瑰/i, sinopac: /永豐|大戶|dawho/i,
     linebank: /line\s*bank|連線/i, dbs: /星展|dbs/i, ubot: /聯邦/i, first: /第一銀行|第一商銀|一銀/i, hncb: /華南/i, mega: /兆豐/i, feib: /遠東|遠銀/i, hsbc: /匯豐|hsbc/i, sc: /渣打/i, post: /郵局|中華郵政|郵政/i,
     bot: /台灣銀行|臺灣銀行|台銀|臺銀/i, landbank: /土地銀行|土銀/i, tcb: /合作金庫|合庫/i, chb: /彰化銀行|彰銀/i, scsb: /上海商銀|上海銀行/i, yuanta: /元大/i, kgi: /凱基/i,
     nextbank: /將來銀行|將來/i, rakuten: /樂天銀行|樂天/i, bankee: /bankee/i, jkos: /街口/i, ipass: /一卡通\s*money|ipass\s*money/i };
@@ -59,6 +59,26 @@ function bankAllWords() {
 // Every bank named in the text, as bankAllWords() keys.
 function bankHits(txt) { const w = bankAllWords(), s = String(txt || ''); return Object.keys(w).filter(k => w[k].test(s)); }
 function bankWords(src) { return bankAllWords()[src] || null; }
+// Full-width letters and digits (ＣＤ轉收, ＡＴＭ) as half-width.
+function bankNormText(txt) { return String(txt || '').replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)); }
+// What turns a bank's name into an insurer / securities firm / holding company when it comes right after it.
+function bankFirmTail() { return '(?:金?(?:人壽|產險|產物|證券|投信)|產(?=\\s|$)|金控|金(?=\\s|$))'; }
+// An explicit 「<銀行A>轉<銀行B>」 (中信轉聯邦, 中信銀行 轉入 聯邦銀行, 中信→聯邦) → { from, to, text } | null
+function bankPairInText(txt) {
+  const s = bankNormText(txt), words = Object.entries(bankAllWords()), firm = new RegExp('^' + bankFirmTail());
+  // the longest bank name matching the (anchored) pattern around it
+  const find = (part, pat, not) => words.reduce((best, [key, w]) => {
+    const m = key === not ? null : part.match(new RegExp(pat(`(?:台北|臺北)?(?:${w.source})+`), 'i'));
+    return m && (!best || m[0].length > best.text.length) ? { key, text: m[0] } : best;
+  }, null);
+  for (const m of s.matchAll(/轉帳?[入出到給至]?|→|->/g)) {
+    const head = s.slice(0, m.index).trimEnd(), tail = s.slice(m.index + m[0].length).trimStart();
+    const from = find(head.slice(-12), name => `${name}(?:銀行|銀)?$`); if (!from) continue;
+    const to = find(tail.slice(0, 12), name => '^' + name, from.key); if (!to || firm.test(tail.slice(to.text.length))) continue;
+    return { from: from.key, to: to.key, text: s.slice(head.length - from.text.length, s.length - tail.length + to.text.length) };
+  }
+  return null;
+}
 // One unmapped 帳小簿 account whose name names this bank (and the last four digits, when several do), in the same currency.
 function bankSuggest(f, b) {
   const w = bankWords(f?.source); if (!w || bankLinked(b.id)) return null;
@@ -162,14 +182,34 @@ function bankFindPayFrom(card, txt, feedSrc, cur) {
   if (feedSrc) { const l = pool.filter(a => String(a.bankLink || '').startsWith(feedSrc + ':')); if (l.length === 1) return l[0]; }
   return null;
 }
-// The user's other bank account named in the text (bank words, else the account name; last four digits when several); null unless one.
-function bankFindOtherAcct(txt, fromAcct, cur) {
-  const s = String(txt || ''), pool = bankOpenAccts(cur, a => a.type !== 'card' && a.type !== 'cash' && String(a.id) !== String(fromAcct?.id));
-  const hits = bankHits(s); let keys = hits;
+// The user's own accounts that can be the other end of a bank transfer.
+function bankXferPool(fromAcct, cur) { return bankOpenAccts(cur, a => a.type !== 'card' && a.type !== 'cash' && String(a.id) !== String(fromAcct?.id)); }
+// Several candidates: the ones whose name or link has four digits from the text, then the one the other bank's row is on.
+function bankNarrow(l, txt, item, ix) {
+  if (l.length > 1) { const d4 = String(txt || '').match(/\d{4}/g) || [], n = l.filter(a => d4.some(d => String(a.name || '').includes(d) || String(a.bankLink || '').includes(d))); if (n.length) l = n; }
+  if (l.length > 1 && item) { const m = bankMirrorAcct(item, ix), n = m ? l.filter(a => String(a.id) === String(m.id)) : []; if (n.length) l = n; }
+  return l;
+}
+// The user's account at this bank (a bankAllWords() key); null unless one.
+function bankFindBankAcct(bankKey, fromAcct, cur, txt, item, ix) {
+  const l = bankNarrow(bankXferPool(fromAcct, cur).filter(a => bankIsBank(bankKey, a)), bankNormText(txt), item, ix);
+  return l.length === 1 ? l[0] : null;
+}
+// The user's other bank account named in the text (bank words, else the account name, else a masked account number;
+// last four digits or the mirrored row when several); null unless one.
+function bankFindOtherAcct(txt, fromAcct, cur, item, ix) {
+  const s = bankNormText(txt), pool = bankXferPool(fromAcct, cur), tail = bankFirmTail();
+  // 國泰人壽, 永豐金 … are not the user's bank
+  const names = Object.values(bankAllWords()).map(w => w.source).join('|'), hits = bankHits(s.replace(new RegExp(`(?:${names})+${tail}`, 'gi'), ' ')); let keys = hits;
   if (hits.length > 1) { const k = hits.filter(h => !bankIsBank(h, fromAcct || {})); if (k.length) keys = k; }
   let l = keys.length ? pool.filter(a => keys.some(k => bankIsBank(k, a))) : [];
-  if (!l.length) { const low = s.toLowerCase(); l = pool.filter(a => String(a.name || '').trim().length >= 2 && low.includes(String(a.name).trim().toLowerCase())); }
-  if (l.length > 1) { const d4 = s.match(/\d{4}/g) || [], n = l.filter(a => d4.some(d => String(a.name || '').includes(d) || String(a.bankLink || '').includes(d))); if (n.length) l = n; }
+  if (!l.length) {
+    const low = s.toLowerCase(), firm = new RegExp('^' + tail);
+    l = pool.filter(a => { const n = bankNormText(a.name).trim().toLowerCase(); return n.length >= 2 && low.split(n).slice(1).some(rest => !firm.test(rest)); });
+  }
+  // ACH存入****4632: the account number's last four digits, as linked by the bank
+  if (!l.length) { const d4 = [...s.matchAll(/[*＊]{2,}(\d{4})/g)].map(m => m[1]); l = pool.filter(a => d4.some(d => new RegExp(`:${d}(?::|$)`).test(String(a.bankLink || '')))); }
+  l = bankNarrow(l, s, item, ix);
   return l.length === 1 ? l[0] : null;
 }
 // The other end of a transfer seen on another synced bank account: an unpaired row of the opposite amount, same currency,
@@ -225,6 +265,7 @@ function bankClassify(i, ix) {
 }
 function bankRules(i, x, a, amt, out, shop, P, ix) {
   const txt = `${x.desc || ''} ${x.party || ''}`.trim(), cur = acctCur(a), src = i.f?.source || '';
+  const norm = bankNormText(txt), nonXferIncome = /(股息|股利|配息|利息|薪資|薪水)/.test(norm);
   if (a.type === 'card' && amt > 0 && /繳款|扣繳|自扣|自動轉帳|payment/i.test(txt)) {
     const from = bankFindPayFrom(a, txt, src, cur);
     return P({ kind: 'transfer', account: from ? from.id : '', toAccount: a.id, name: '繳卡費', ready: !!from, label: from ? `繳卡費 ← ${from.name}` : '繳卡費（請選扣款帳戶）' });
@@ -239,17 +280,27 @@ function bankRules(i, x, a, amt, out, shop, P, ix) {
     const cash = bankCashAcct(a, cur);
     return P({ kind: 'transfer', toAccount: cash ? cash.id : '', name: '提款', ready: !!cash, label: cash ? `提款 → ${cash.name}` : '提款（請選現金帳戶）' });
   }
-  if (a.type !== 'card' && a.type !== 'cash' && amt > 0 && !fee && /(現金存|現存|轉帳存|atm.*存|無卡存|存入現金|跨行存|cash\s*deposit)/i.test(txt)) {
+  // 轉帳存入 is a bank transfer, not cash: the transfer wording below handles it
+  if (a.type !== 'card' && a.type !== 'cash' && amt > 0 && !fee && /(現金存|現存|轉帳存(?!入)|atm.*存|無卡存|存入現金|跨行存|cash\s*deposit)/i.test(txt)) {
     // 轉帳存 from another bank account of the user's (named, or its row seen on that bank) is a transfer in
     const other = /轉帳存/.test(txt) ? bankFindOtherAcct(txt, a, cur) || bankMirrorAcct(i, ix) : null;
     if (other) return P({ kind: 'transfer', account: other.id, toAccount: a.id, name: '轉帳', ready: true, label: `轉入 ← ${other.name}` });
     const cash = bankCashAcct(a, cur);
     return P({ kind: 'transfer', account: cash ? cash.id : '', toAccount: a.id, name: '存款', ready: !!cash, label: cash ? `存款 ← ${cash.name}` : '存款（請選現金帳戶）' });
   }
+  // 中信轉聯邦: both banks written out; this row's account is the sending end when money leaves, else the receiving end
+  const pair = a.type !== 'card' && !fee && !nonXferIncome ? bankPairInText(norm) : null;
+  if (pair) {
+    const other = bankFindBankAcct(out ? pair.to : pair.from, a, cur, norm, i, ix);
+    return out ? P({ kind: 'transfer', toAccount: other ? other.id : '', name: pair.text, ready: !!other, label: other ? `轉帳 → ${other.name}` : '轉帳（請選轉入帳戶）' })
+      : P({ kind: 'transfer', account: other ? other.id : '', toAccount: a.id, name: pair.text, ready: !!other, label: other ? `轉入 ← ${other.name}` : '轉入（請選轉出帳戶）' });
+  }
   // transfers between the user's own bank accounts: the other account when it is clear
-  const isXfer = a.type !== 'card' && !fee && /(跨行轉|跨轉|網銀轉|自行轉|行動轉|轉帳提|轉帳出|轉帳入)/i.test(txt);
-  if (isXfer) {
-    const other = bankFindOtherAcct(txt, a, cur) || bankMirrorAcct(i, ix);
+  const isXfer = a.type !== 'card' && !fee && /(跨行轉|跨轉|網銀轉|自行轉|行動轉|轉帳提|轉帳出|轉帳入)/i.test(norm);
+  // wording also used for payments to others: a transfer only when the other account is found
+  const isSoftXfer = a.type !== 'card' && !fee && !nonXferIncome && /(手機轉帳|行動自轉|行動跨轉|CD轉入|CD轉收|CD轉出|ATMF\s*(?:轉入|轉出|延轉)|連動轉|ACH存入|ACH扣款|轉帳支取|轉帳存入)/i.test(norm);
+  if (isXfer || isSoftXfer) {
+    const other = bankFindOtherAcct(norm, a, cur, i, ix) || bankMirrorAcct(i, ix);
     if (other) return out ? P({ kind: 'transfer', toAccount: other.id, name: '轉帳', ready: true, label: `轉帳 → ${other.name}` })
       : P({ kind: 'transfer', account: other.id, toAccount: a.id, name: '轉帳', ready: true, label: `轉入 ← ${other.name}` });
   }
