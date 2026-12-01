@@ -54,7 +54,7 @@ function einvPeriods(now, n) {
 }
 async function einvPool(list, n, fn) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await fn(list[i++]); })); }
 function einvProgress(text) { window.__einvMsg = text || ''; const el = document.getElementById('einvProgress'); if (el) { el.textContent = window.__einvMsg; el.hidden = !text; } }
-function einvFill(e, h) { let ch = false; for (const k of ['sellerName', 'sellerAddr', 'time', 'code', 'seller']) if (h[k] && !e[k]) { e[k] = h[k]; ch = true; } if (!e.carrier) { e.carrier = '手機條碼'; ch = true; } if (ch) e.mt = Date.now(); return ch; }
+function einvFill(e, h) { let ch = false; for (const k of ['sellerName', 'sellerAddr', 'time', 'code', 'seller']) if (h[k] && !e[k]) { e[k] = h[k]; ch = true; } if (Number(h.total) > 0 && e.total !== Number(h.total)) { e.total = Number(h.total); ch = true; } if (!e.carrier) { e.carrier = '手機條碼'; ch = true; } if (ch) e.mt = Date.now(); return ch; }
 // Data from the MOF is checked before it is stored: well-formed values only, text trimmed to a sane length.
 function einvClean(h) {
   const t = (v, n) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n), m = (v, re) => (re.test(String(v ?? '')) ? String(v) : '');

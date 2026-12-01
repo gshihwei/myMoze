@@ -24,14 +24,17 @@ function invCsvParse(text) {
     if (!/^[A-Z]{2}\d{8}$/.test(no)) { masked.add(no); continue; }
     if (/作廢/.test(r[I.st] || '')) { voided.add(no); continue; }
     let inv = map.get(no);
-    if (!inv) { inv = { no, code: '', date: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`, total: 0, seller: r[I.sid] || '', sellerName: r[I.sn] || '', sellerAddr: r[I.addr] || '', carrier: r[I.car] || '', allowance: r[I.al] === '是', items: [] }; map.set(no, inv); }
-    const name = (r[I.name] || '').slice(0, 60), q = invCsvNum(r[I.q]), p = invCsvNum(r[I.p]); let a = invCsvNum(r[I.a]); if (!Number.isFinite(a)) a = invCsvNum(r[I.amt]);
+    const hdr = invCsvNum(r[I.amt]);
+    if (!inv) { inv = { no, code: '', date: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`, total: 0, _sum: 0, _hdr: Number.isFinite(hdr) ? hdr : null, _sameHdr: Number.isFinite(hdr), seller: r[I.sid] || '', sellerName: r[I.sn] || '', sellerAddr: r[I.addr] || '', carrier: r[I.car] || '', allowance: r[I.al] === '是', items: [] }; map.set(no, inv); }
+    else if (Number.isFinite(hdr) && inv._hdr !== null && hdr !== inv._hdr) inv._sameHdr = false;
+    const name = (r[I.name] || '').slice(0, 60), q = invCsvNum(r[I.q]), p = invCsvNum(r[I.p]); let a = invCsvNum(r[I.a]); if (!Number.isFinite(a)) a = hdr;
     if (!name && !Number.isFinite(a)) continue; if (!Number.isFinite(a)) a = 0;
     inv.items.push(Number.isFinite(q) && Number.isFinite(p) && q && Math.round(q * p) === Math.round(a) ? [name || '品項', q, p] : [name || '品項', 1, a]);
-    inv.total = Math.round((inv.total + a) * 100) / 100;
+    inv._sum = Math.round((inv._sum + a) * 100) / 100;
+    inv.total = inv._sameHdr && inv._hdr !== null ? inv._hdr : inv._sum;
   }
   for (const no of map.keys()) voided.delete(no);
-  return { invoices: [...map.values()].filter(i => i.items.length), voided: voided.size, masked: masked.size };
+  return { invoices: [...map.values()].filter(i => i.items.length).map(({ _sum, _hdr, _sameHdr, ...rest }) => rest), voided: voided.size, masked: masked.size };
 }
 // Short shop name for the merchant field: brand when known, else the company name without 股份有限公司 / 分公司.
 function invShopName(full) {
@@ -49,7 +52,7 @@ function invCsvImport(text) {
   for (const x of p.invoices) {
     const r = invAdd({ ...x, count: x.items.length });
     if (r.error) { linked++; continue; } const e = invDb().list.find(i => i.no === x.no);
-    if (e) for (const k of ['sellerName', 'sellerAddr', 'carrier']) if (x[k] && !e[k]) { e[k] = x[k]; e.mt = Date.now(); } if (e && x.allowance) e.allowance = true; if (r.dup) { dup++; continue; }
+    if (e) { for (const k of ['sellerName', 'sellerAddr', 'carrier']) if (x[k] && !e[k]) { e[k] = x[k]; e.mt = Date.now(); } if (x.total > 0 && e.total !== x.total) { e.total = x.total; e.mt = Date.now(); } if (x.allowance) e.allowance = true; } if (r.dup) { dup++; continue; }
     added++; if (x.date > latest) latest = x.date;
   }
   invStore(); return { added, dup, linked, voided: p.voided, masked: p.masked, latest, total: p.invoices.length };
