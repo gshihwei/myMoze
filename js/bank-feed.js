@@ -430,7 +430,7 @@ function bankNoticeHTML(l) { return l.map(x => `<button type="button" class="not
 
 document.addEventListener('click', async e => {
   const c = q => e.target.closest?.(q); let b;
-  if (c('#moreBank') || c('[data-bank-open]')) { document.getElementById('moreBg')?.classList.remove('open'); const n = document.getElementById('noticeBg'); if (n) n.hidden = true; await openBank(); return; }
+  if (c('#moreBank,#navBank') || c('[data-bank-open]')) { document.getElementById('moreBg')?.classList.remove('open'); const n = document.getElementById('noticeBg'); if (n) n.hidden = true; await openBank(); return; }
   if (!c('#bankBg')) return; const s = bankSt();
   if ((b = c('[data-bank-fold]'))) { bankFold(b.dataset.bankFold); renderBank(); return; }
   if ((b = c('[data-bank-tab]'))) { s.tab = b.dataset.bankTab; s.picked = true; s.scroll = null; s.listScroll = null; renderBank(); return; }

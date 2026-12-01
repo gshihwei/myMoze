@@ -68,3 +68,21 @@ test('頁面接上：更多選單、通知中心、儲存後回寫對應', () =>
   assert.match(html, /id="moreBank"[\s\S]*銀行同步/); assert.match(app, /window\.__bankSave&&typeof bankAfterSave==='function'\)bankAfterSave\(\)/);
   assert.match(fs.readFileSync(path.join(root, 'js', 'notify.js'), 'utf8'), /bankNoticeList/);
 });
+test('桌面版入口：側邊欄「銀行同步」在發票與設定之間，設定頁有開啟按鈕', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const side = html.slice(html.indexOf('<aside class="sidebar">'), html.indexOf('</aside>', html.indexOf('<aside class="sidebar">')));
+  assert.match(side, /id="navInvoice"[^\n]*\n\s*<button class="nav" id="navBank" type="button" aria-label="銀行同步">[^\n]*<span>銀行同步<\/span><\/button>\r?\n\s*<button class="nav" data-view="settings"/);
+  const settings = html.slice(html.indexOf('id="view-settings"'), html.indexOf('</main>'));
+  assert.match(settings, /<h2>電子發票<\/h2>(?:(?!<h2>)[\s\S])*<h2>銀行同步<\/h2>(?:(?!<h2>)[\s\S])*<button type="button" class="secondary" data-bank-open>開啟銀行同步<\/button><\/div>/);
+});
+test('點側邊欄、更多選單或設定頁的按鈕都會打開銀行同步頁', async () => {
+  const b = bundle(base([], feed([])));
+  // the shared harness drops document listeners, so load bank-feed.js again with one that keeps them
+  const clicks = []; b.ctx.document = { addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); }, getElementById: () => null };
+  b.run(`{${fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8')}\n;var __click=true;openBank=async()=>{window.__opened=(window.__opened||0)+1}}`);
+  assert.equal(clicks.length, 1);
+  const press = hit => clicks[0]({ target: { closest: q => (q.split(',').includes(hit) ? {} : null) } });
+  for (const hit of ['#navBank', '#moreBank', '[data-bank-open]']) await press(hit);
+  assert.equal(b.J('window.__opened'), 3);
+  await press('#navInvoice'); assert.equal(b.J('window.__opened'), 3);
+});
