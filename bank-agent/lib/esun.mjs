@@ -5,11 +5,13 @@
 // Run, a fresh login each run (no stored cookies), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import fs from 'node:fs';
 import path from 'node:path';
-import { BankError, hasText, isoDate, last4, NeedUserError, num, str, taipeiNow, uniqueId } from './util.mjs';
+import { BankError, dateChunks, hasText, isoDate, last4, NeedUserError, num, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 const PORTAL_URL = 'https://ebank.esunbank.com.tw/esb/';
 const IESC_ORIGIN = 'https://iesc.esunbank.com';
 const MONTHS = 3;
+// --full: how far back deposits are asked for, and how many pages of the last year's card history are read.
+const FULL_MONTHS = 24, HISTORY_PAGES = 8, FULL_HISTORY_PAGES = 24;
 const BILL_NOT_CLOSED = 'CARD-2026';
 const P = {
   cardInit: 'mib-ccm-portal/ccmB1/ccmB1001/home/init', cardOverview: 'mib-ccm-portal/ccmB1/ccmB1001/home/getCardOverview', depInit: 'mib-ctw-portal/ctw01/ctw01002/home/init',
@@ -98,14 +100,20 @@ function iescOk(v, label) { if (v?.body?.rtnCode === 'S') return; const r = v?.b
 function portalOk(v, label) { if (v?.resultCode !== '0000') throw new BankError(`玉山 ${label} 查詢失敗（${v?.resultCode ?? '未知'}）`); }
 const slashDate = d => { const s = taipeiNow(d); return `${s.getUTCFullYear()}/${String(s.getUTCMonth() + 1).padStart(2, '0')}/${String(s.getUTCDate()).padStart(2, '0')}`; };
 
-async function snapshot(api) {
+// api: the bank page's own calls ({ portal, iesc, realtime }). Exported for tests.
+export async function snapshot(api, { full = false, log } = {}) {
   let hasCard = true;
   try { const b = iesc(await api.iesc('common/isCardholder', {})); hasCard = !(b?.rtnCode === 'S' && b.credit === false); } catch { hasCard = true; }
   const out = { hasCard, realtime: null, history: [], billSummary: null, billPeriod: null, overview: null };
   if (hasCard) {
     out.realtime = await api.realtime(); iescOk(out.realtime, 'realtime');
     const seen = new Set(); let cursor = 1;
-    while (out.history.length < 8 && !seen.has(cursor)) { seen.add(cursor); const raw = await api.iesc('creditLastYear/getFilterResult', { cursor }); iescOk(raw, 'history'); out.history.push(raw); const n = iesc(raw)?.cursor; if (typeof n !== 'number' || n === cursor || n <= 0) break; cursor = n; }
+    while (out.history.length < (full ? FULL_HISTORY_PAGES : HISTORY_PAGES) && !seen.has(cursor)) {
+      seen.add(cursor); const raw = await api.iesc('creditLastYear/getFilterResult', { cursor });
+      // the extra (older) pages of --full never fail the sync
+      try { iescOk(raw, 'history'); } catch (e) { if (out.history.length < HISTORY_PAGES) throw e; step(log, `停止讀取更舊的信用卡明細（${e.message}）`); break; }
+      out.history.push(raw); const n = iesc(raw)?.cursor; if (typeof n !== 'number' || n === cursor || n <= 0) break; cursor = n;
+    }
     const bp = await api.iesc('cardBill/getLastBillYearMonth', { cardType: 'C' }); iescOk(bp, 'bill-period');
     let period = iesc(bp)?.lastBillYearMonth; period = period == null ? null : String(period);
     if (period) {
@@ -116,11 +124,14 @@ async function snapshot(api) {
     try { await api.portal(P.cardInit, {}, true); out.overview = await api.portal(P.cardOverview, {}); } catch { out.overview = null; }
   }
   const start = new Date(); start.setMonth(start.getMonth() - MONTHS);
-  const range = { startDate: slashDate(start), endDate: slashDate(new Date()) };
-  out.tw = await deposits(api, P.twPre, P.twSearch, 'tw', range); out.fr = await deposits(api, P.frPre, P.frSearch, 'fr', range);
+  const slashed = d => d.replace(/-/g, '/');
+  const ranges = full ? dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS }).map(c => ({ startDate: slashed(c.startDay), endDate: slashed(c.endDay) }))
+    : [{ startDate: slashDate(start), endDate: slashDate(new Date()) }];
+  out.tw = await deposits(api, P.twPre, P.twSearch, 'tw', ranges, { full, log }); out.fr = await deposits(api, P.frPre, P.frSearch, 'fr', ranges, { full, log });
   return out;
 }
-async function deposits(api, pre, search, kind, range) {
+// ranges: newest first (one range without --full).
+async function deposits(api, pre, search, kind, ranges, { full, log }) {
   portalOk(await api.portal(P.depInit, {}, true), 'deposit-init');
   const first = await api.portal(pre, { account: null });
   if (first?.resultCode === 'S001' && (kind === 'fr' ? /查無外幣帳號|尚未開立外幣帳戶/ : /查無臺幣帳號|尚未開立臺幣帳戶/).test(first.resultDescription ?? '')) return [];
@@ -130,14 +141,25 @@ async function deposits(api, pre, search, kind, range) {
   for (const no of accounts.length ? accounts : ['']) {
     let body = f;
     if (no && no !== f.demandDeptAcc) { portalOk(await api.portal(P.depInit, {}, true), 'deposit-init'); const raw = await api.portal(pre, { account: no }); portalOk(raw, 'deposit-prequery'); body = portalData(raw) ?? {}; }
-    const groups = []; let start = 1, fallback = false;
-    for (let i = 0; i < 6; i++) {
-      const raw = await api.portal(search, { account: body.demandDeptAcc || no, ...range, startIndex: start, count: 100, customerInputHashtag: [] });
-      if (raw?.resultCode !== '0000') { fallback = true; break; }
-      const g = raw.resultBody?.queryDeptTxDtlResult?.detailListData ?? [], n = g.reduce((s, x) => s + (x.detailInfo?.length ?? 0), 0);
-      if (i === 0 && n === 0) { fallback = true; break; } groups.push(...g); if (n < 100) break; start += 100;
-    }
-    const details = (fallback ? body.queryDeptTxDtlResult?.detailListData ?? [] : groups).flatMap(g => g.detailInfo ?? []);
+    const details = [], who = `${kind === 'tw' ? '臺幣' : '外幣'}存款末四碼 ${last4(body.demandDeptAcc || no) || ''}`;
+    await walkBack(ranges, async (range, older) => {
+      if (full) step(log, `查詢${who}：${range.startDate}～${range.endDate}`);
+      const groups = []; let start = 1, fallback = false;
+      for (let i = 0; i < 6; i++) {
+        const raw = await api.portal(search, { account: body.demandDeptAcc || no, ...range, startIndex: start, count: 100, customerInputHashtag: [] });
+        if (raw?.resultCode !== '0000') {
+          if (older) { step(log, `${who}：停止往更舊查詢（${raw?.resultCode ?? '未知'}）`); return undefined; }
+          fallback = true; break;
+        }
+        const g = raw.resultBody?.queryDeptTxDtlResult?.detailListData ?? [], n = g.reduce((s, x) => s + (x.detailInfo?.length ?? 0), 0);
+        // only the newest period falls back to the pre-query list: for an older one it would repeat the newest rows
+        if (!older && i === 0 && n === 0) { fallback = true; break; } groups.push(...g); if (n < 100) break; start += 100;
+      }
+      let found = (fallback ? body.queryDeptTxDtlResult?.detailListData ?? [] : groups).flatMap(g => g.detailInfo ?? []);
+      // the pre-query list ignores the period: with --full the older periods bring their own rows
+      if (fallback && full) { const from = range.startDate.replace(/\//g, '-'); found = found.filter(d => !(isoDate(d.txDate) < from)); }
+      details.push(...found); return found.length;
+    });
     const accountNo = body.demandDeptAcc?.trim() ?? '', alias = body.accountAlias?.trim() ?? '';
     if (kind === 'tw') out.push({ accountNo, alias, currency: 'TWD', balance: num(body.twCurrInfo?.realBalance) ?? 0, details });
     else { const cs = body.currInfoList ?? []; if (!cs.length) out.push({ accountNo, alias, currency: 'TWD', balance: num(body.totalTWBalance) ?? 0, details }); else cs.forEach((c, i) => out.push({ accountNo, alias, currency: c.currency?.trim() || 'TWD', balance: num(c.totalAmount) ?? 0, details: details.filter(d => (d.currency ? d.currency === c.currency : i === 0)) })); }
@@ -151,7 +173,7 @@ const compactMD = v => { const d = str(v).replace(/\D/g, ''); return d.length ==
 function monthDay(year, md) { const m = str(md).trim().replace(/\./g, '/').match(/^(\d{1,2})\/(\d{1,2})$/); return m ? `${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : undefined; }
 const REFUND = /退款|退貨|折抵|折讓|回饋|沖銷|貸方|繳款|自動轉帳扣繳|refund|credit|payment/i;
 
-export function parseEsun(s) {
+export function parseEsun(s, { full = false } = {}) {
   const used = new Set(), accounts = [], tx = [];
   // credit cards: realtime (pending) and the last year's history, posted rows replacing their pending twins
   const cands = [];
@@ -162,7 +184,7 @@ export function parseEsun(s) {
     cands.push({ feed, life, date, time: d.transTime?.match(/(\d{1,2}:\d{2})/)?.[1]?.padStart(5, '0') || '', amount, currency: cur, desc: store, card, key: [date, card || 'main', store, Math.round(signed), cur].join(':') });
   } } };
   for (const p of s.history || []) addMonths(p, 'history'); addMonths(s.realtime, 'realtime');
-  const start = new Date(); start.setMonth(start.getMonth() - MONTHS); const cutoff = start.toISOString().slice(0, 10);
+  const start = new Date(); start.setMonth(start.getMonth() - MONTHS); const cutoff = full ? '' : start.toISOString().slice(0, 10);
   const groups = new Map(); for (const c of cands) { if (!c.date || c.date < cutoff) continue; groups.set(c.key, [...(groups.get(c.key) || []), c]); }
   const cardIds = new Set(cands.map(c => c.card).filter(Boolean));
   for (const no of (iesc(s.realtime)?.cardInfoList ?? []).map(c => last4(c.cardNo)).filter(Boolean)) cardIds.add(no);
@@ -200,7 +222,7 @@ export function parseEsun(s) {
 }
 
 // onRaw(snap): called with the bank's own data before parsing (for output/raw-esun.json); never gets the login or tokens.
-export function createEsun({ log, show = false, onRaw } = {}) {
+export function createEsun({ log, show = false, onRaw, full = false } = {}) {
   return {
     id: 'esun', name: '玉山銀行',
     async sync(cfg) {
@@ -219,9 +241,9 @@ export function createEsun({ log, show = false, onRaw } = {}) {
         step(log, '登入'); await loginPage(page, cfg);
         step(log, '讀取信用卡與存款');
         const iescPage = await openIescPage(browser, page);
-        const snap = await snapshot({ portal: (p, b, r) => postPortal(page, p, b, r), iesc: (p, b) => postIesc(iescPage, p, b), realtime: () => readRealtime(iescPage) });
+        const snap = await snapshot({ portal: (p, b, r) => postPortal(page, p, b, r), iesc: (p, b) => postIesc(iescPage, p, b), realtime: () => readRealtime(iescPage) }, { full, log });
         await onRaw?.(snap);
-        return parseEsun(snap);
+        return parseEsun(snap, { full });
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
         throw new BankError(`玉山網銀頁面和預期的不一樣（${str(e?.name || 'Error')}）。可能是網銀改版，或需要額外驗證；可以加 --show 看畫面。`);

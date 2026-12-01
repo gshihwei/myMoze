@@ -35,6 +35,35 @@ export function hhmm(v) { const m = /(?:^|[T\s])(\d{1,2})[:：](\d{2})/.exec(str
 export function taipeiNow(now = new Date()) { return new Date(now.getTime() + 8 * 3600e3); }
 export function taipeiDate(now = new Date()) { return taipeiNow(now).toISOString().slice(0, 10); }
 
+// "2026-05-31" − 3 months → "2026-02-28": the day is clamped to the target month's end.
+export function shiftMonths(day, deltaMonths) {
+  const [y, m, d] = str(day).split('-').map(Number), x = new Date(Date.UTC(y, m - 1 + deltaMonths, 1));
+  x.setUTCDate(Math.min(d, new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0)).getUTCDate()));
+  return x.toISOString().slice(0, 10);
+}
+export function addDays(day, deltaDays) { return new Date(Date.parse(`${day}T00:00:00Z`) + deltaDays * 864e5).toISOString().slice(0, 10); }
+// The last `months` months up to today (Taiwan date) as back-to-back { startDay, endDay } periods, newest first.
+export function dateChunks({ months = 3, stepMonths = 3, now = new Date() } = {}) {
+  const today = taipeiDate(now), minDay = shiftMonths(today, -months), out = [];
+  for (let k = 0, endDay = today; endDay >= minDay; k++) {
+    const from = shiftMonths(today, -(k + 1) * stepMonths), startDay = from > minDay ? from : minDay;
+    out.push({ startDay, endDay }); endDay = addDays(startDay, -1);
+  }
+  return out;
+}
+// Reads periods from the newest to the oldest (--full). read(chunk, index) resolves with the number of rows it got, or
+// undefined to stop. The newest period fails like a normal sync; an older one that fails with a non-fatal error only ends
+// the walk (what was read stays). `emptyLimit` empty periods in a row end it too: there is nothing older.
+export async function walkBack(chunks, read, { fatal = e => e?.needUser || !(e instanceof BankError), onStop, emptyLimit = 2 } = {}) {
+  let empty = 0;
+  for (const [i, chunk] of chunks.entries()) {
+    let count;
+    try { count = await read(chunk, i); } catch (e) { if (i === 0 || fatal(e)) throw e; onStop?.(e, chunk); return; }
+    if (count === undefined) return;
+    empty = count ? 0 : empty + 1; if (empty >= emptyLimit) return;
+  }
+}
+
 // Long digit runs in descriptions are account or card numbers: keep only the last four.
 export function maskDigits(s) { return str(s).replace(/\d[\d -]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 8 ? `…${d.slice(-4)}` : m; }).replace(/\s+/g, ' ').trim(); }
 

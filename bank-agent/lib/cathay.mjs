@@ -24,6 +24,9 @@ export const LOGOUT_URL = `${ORIGIN}/OnlineBanking/Logout/Index`;
 export const API = { depositTx: 'B_ACCT_Q_TransferDetail', foreignOverview: 'R_ACCT_Q_OverView', cardStatus: 'C_COM_Q_CardStatus', cardLatestBill: 'C_CardInfo_Q_LatestBill' };
 export const LOOKBACK_DAYS = 90;
 const INITIAL_DAYS = 30, PERIOD_LABEL = '近 90 天', BILL_MONTHS = 3, MONTHS = 3;
+// --full: the longest period the web bank's menu offers, and every statement it lists (at most twelve).
+export const LOOKBACK_FULL_DAYS = 365;
+const PERIOD_FULL_LABEL = '近 1 年', FULL_BILL_MONTHS = 12;
 const LOGIN_WAIT_MS = 180000, LOGIN_FORM_MS = 15000;
 const VIEWPORT = { width: 1280, height: 800 };
 const LOGIN_FIELDS = ['#CustID', '#UserIdKeyin', '#PasswordKeyin'];
@@ -93,13 +96,15 @@ export function parseCathayForeignDeposits(value) {
   return out;
 }
 
-// The B_ACCT_Q_TransferDetail request the page sent: one account (ours) and a period of exactly periodDays days (both ends included).
+// The B_ACCT_Q_TransferDetail request the page sent: one account (ours) and a period of exactly periodDays days (both ends
+// included; one year may also be 366 days, across a leap day).
 export function assertCathayDepositQuery(value, accountNumber, periodDays) {
   const f = rec(value)?.content?.queryFilters;
   const one = Array.isArray(f) && f.length === 1 && isRecord(f[0]) ? f[0] : undefined;
   if (!one || !isDigits(one.accountNumber) || !/^\d{4}-\d{2}-\d{2}$/.test(str(one.startDate)) || !/^\d{4}-\d{2}-\d{2}$/.test(str(one.endDate))) throw new BankError('國泰世華存款交易查詢格式無法辨識，未更新資料。', 'CATHAY_FORMAT');
-  const start = Date.parse(one.startDate), end = Date.parse(one.endDate);
-  if (!matchesAccount(one.accountNumber, accountNumber) || !Number.isFinite(start) || !Number.isFinite(end) || (end - start) / 864e5 + 1 !== periodDays) {
+  const start = Date.parse(one.startDate), end = Date.parse(one.endDate), days = (end - start) / 864e5 + 1;
+  const wrongPeriod = days !== periodDays && !(periodDays === LOOKBACK_FULL_DAYS && days === LOOKBACK_FULL_DAYS + 1);
+  if (!matchesAccount(one.accountNumber, accountNumber) || !Number.isFinite(start) || !Number.isFinite(end) || wrongPeriod) {
     throw new BankError('國泰世華存款交易查詢帳號或期間不符，未更新資料。', 'CATHAY_FORMAT');
   }
 }
@@ -198,8 +203,8 @@ export function mergeCathayCurrentBills(historyBills, currentBills) {
 // raw: { deposits?: { accounts: [{ acctNo, accountTypeName, balance, availableBalance, currency }], transactions: [{ acctNo, response }] },
 // foreignDeposits?: R_ACCT_Q_OverView response, card?: { hasCreditCard: false } | { hasCreditCard: true, overviewText?, latestBill?,
 // recentBillInfo?, billInfo?, allBills?, monthDetails? } }. A part that does not parse only drops its own data.
-export function parseCathay(raw, now = new Date()) {
-  const p = rec(raw), used = new Set(), accounts = [], tx = [], errors = [], cutoff = cathayCutoff(now);
+export function parseCathay(raw, now = new Date(), { full = false } = {}) {
+  const p = rec(raw), used = new Set(), accounts = [], tx = [], errors = [], cutoff = full ? '' : cathayCutoff(now);
   const attempt = fn => { try { return fn(); } catch (e) { if (!(e instanceof BankError)) throw e; errors.push(e); return undefined; } };
   const ids = new Map(), dep = rec(p.deposits);
   for (const a of arr(dep.accounts).filter(isRecord)) {
@@ -470,6 +475,7 @@ async function scrapeDeposits(s) {
   const { accounts, unparsedCount } = rec(await page.evaluate(pageScrapeDomAccounts));
   if (unparsedCount > 0) throw new BankError('國泰世華存款總覽有帳戶無法讀取餘額，未更新資料。', 'CATHAY_FORMAT');
   const list = arr(accounts), transactions = []; let onDetail = false;
+  const period = s.full ? PERIOD_FULL_LABEL : PERIOD_LABEL, days = s.full ? LOOKBACK_FULL_DAYS : LOOKBACK_DAYS;
   for (const acct of list) {
     try {
       if (!onDetail) {
@@ -479,12 +485,13 @@ async function scrapeDeposits(s) {
           await page.waitForSelector("input[role='combobox']", { timeout: 15000 });
         });
         onDetail = true;
-        await settleCathayDepositSelectors(s, () => chooseCathayComboboxOption(s, 'period', PERIOD_LABEL));
+        await settleCathayDepositSelectors(s, () => chooseCathayComboboxOption(s, 'period', period));
       } else {
         // Stay on the detail page: reopening the overview can end the session.
-        await settleCathayDepositSelectors(s, async () => { await chooseCathayComboboxOption(s, 'account', acct.acctNo); await chooseCathayComboboxOption(s, 'period', PERIOD_LABEL); });
+        await settleCathayDepositSelectors(s, async () => { await chooseCathayComboboxOption(s, 'account', acct.acctNo); await chooseCathayComboboxOption(s, 'period', period); });
       }
-      const response = await readDepositQuery(s, acct.acctNo, LOOKBACK_DAYS, async () => {
+      if (s.full) s.log?.(`國泰世華銀行：查詢臺幣帳戶末四碼 ${str(acct.acctNo).slice(-4)}：${period}`);
+      const response = await readDepositQuery(s, acct.acctNo, days, async () => {
         if (!(await page.evaluate(pageClickQueryButton))) throw new BankError('國泰世華存款交易查詢按鈕不存在，未更新資料。', 'CATHAY_FORMAT');
       });
       transactions.push({ acctNo: acct.acctNo, response });
@@ -519,7 +526,8 @@ async function scrapeCreditCards(s) {
   const card = { hasCreditCard: true, overviewText, latestBill: latest ? { dueDate: latest.dueDate, twdBillDetail: { payBillStatus: rec(latest.twdBillDetail).payBillStatus } } : undefined };
   await open(s, CREDIT_CARD_BILL_URL);
   await delay(s.billSettleMs);
-  const bills = await page.evaluate(pageReadCardBills, BILL_MONTHS);
+  if (s.full) s.log?.(`國泰世華銀行：查詢最多 ${FULL_BILL_MONTHS} 期信用卡帳單`);
+  const bills = await page.evaluate(pageReadCardBills, s.full ? FULL_BILL_MONTHS : BILL_MONTHS);
   assertNotLoggedOut(page);
   if (!isRecord(bills)) { s.log?.('國泰世華銀行：信用卡帳單資料暫時無法取得，只更新總覽'); return card; }
   return { ...card, recentBillInfo: bills.recentBillInfo, billInfo: bills.billInfo, allBills: arr(bills.allBills), monthDetails: arr(bills.monthDetails) };
@@ -564,7 +572,7 @@ async function fillLogin(page, cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-cathay.json); never gets the login, ID, JWT
 // or cookies. launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 100, pageTimeoutMs = 60000, queryTimeoutMs = 60000, optionalTimeoutMs = 8000, settleQuietMs = 500, settleTimeoutMs = 10000, billSettleMs = 2000, logoutTimeoutMs = 12000 } = {}) {
+export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 100, pageTimeoutMs = 60000, queryTimeoutMs = 60000, optionalTimeoutMs = 8000, settleQuietMs = 500, settleTimeoutMs = 10000, billSettleMs = 2000, logoutTimeoutMs = 12000, full = false } = {}) {
   return {
     id: 'cathay', name: '國泰世華銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -579,7 +587,7 @@ export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTime
         await waitForManualLogin(browser, () => isCathayAuthenticatedUrl(page.url()), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '國泰世華銀行' });
         loggedIn = true;
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
-        const s = { page, browser, log, pollMs, pageTimeoutMs, queryTimeoutMs, optionalTimeoutMs, settleQuietMs, settleTimeoutMs, billSettleMs };
+        const s = { page, browser, log, full, pollMs, pageTimeoutMs, queryTimeoutMs, optionalTimeoutMs, settleQuietMs, settleTimeoutMs, billSettleMs };
         raw = maskIdentity(await fetchCathay(s), [cfg.userId]); // bank responses only: no ID, password, JWT or cookies
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
@@ -590,7 +598,7 @@ export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTime
         await close();
       }
       await onRaw?.(raw);
-      return parseCathay(raw, now);
+      return parseCathay(raw, now, { full });
     },
   };
 }

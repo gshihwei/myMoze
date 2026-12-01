@@ -10,7 +10,7 @@
 // sessions, no extra npm packages (hashes with node:crypto), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import { createHash } from 'node:crypto';
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, hasText, isRecord, NeedUserError, rec, str, taipeiDate, uniqueId } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, isRecord, NeedUserError, rec, str, taipeiDate, uniqueId, walkBack } from './util.mjs';
 
 export const ORIGIN = 'https://ebank.taipeifubon.com.tw';
 export const LOGIN_URL = `${ORIGIN}/B2C/cmfqu/cmfqu021/CMFQU021_Home.faces?menuId=CMF06&showLogin=true`;
@@ -27,6 +27,8 @@ export const PAGES = {
 const CONTENT_FRAME = 'txnFrame';
 const BILL_PERIODS = ['1', '2', '3'];
 const MONTHS = 3, MAX_RANGE_MONTHS = 6, MAX_QUERIES_PER_ACCOUNT = 12;
+// --full: the web bank offers one year of deposit details and up to twelve statements.
+const FULL_MONTHS = 12, FULL_MAX_QUERIES_PER_ACCOUNT = 24, FULL_BILL_PERIODS = Array.from({ length: 12 }, (_, i) => String(i + 1));
 const LOGIN_WAIT_MS = 180000, LOGIN_FORM_MS = 30000;
 const VIEWPORT = { width: 1280, height: 900 };
 const LOGIN_INPUTS = '#tab1 .m1_login_input table.login_tb input', CODE_INPUT = '#m1_userCaptcha';
@@ -326,8 +328,8 @@ export function parseFubonUnbilled(html) {
 // ---- parsing into 帳小簿's feed shape ----
 // raw: { depositOverviewHtml?, depositTransactions: [{ accountNo, currency, pages: [html] }], card?: { hasCreditCard: false } |
 // { hasCreditCard: true, statusHtml?, billHtmls: [html], unbilledHtml? } }. A page that does not parse only drops its own data.
-export function parseFubon(raw, now = new Date()) {
-  const p = rec(raw), used = new Set(), accounts = [], tx = [], errors = [], cutoff = fubonTransactionRange(now).start.replace(/\//g, '-');
+export function parseFubon(raw, now = new Date(), { full = false } = {}) {
+  const p = rec(raw), used = new Set(), accounts = [], tx = [], errors = [], cutoff = full ? '' : fubonTransactionRange(now).start.replace(/\//g, '-');
   const attempt = fn => { try { return fn(); } catch (e) { if (!(e instanceof BankError)) throw e; errors.push(e); return undefined; } };
   const ids = new Map();
   if (p.depositOverviewHtml !== undefined) {
@@ -354,17 +356,17 @@ export function parseFubon(raw, now = new Date()) {
       }
     }
   }
-  if (isRecord(p.card) && p.card.hasCreditCard !== false) parseCard(p.card, used, accounts, tx, cutoff, now, attempt);
+  if (isRecord(p.card) && p.card.hasCreditCard !== false) parseCard(p.card, used, accounts, tx, cutoff, now, attempt, full);
   if (!accounts.length && errors.length) throw errors[0];
   return { accounts, tx };
 }
 
-function parseCard(c, used, accounts, tx, cutoff, now, attempt) {
+function parseCard(c, used, accounts, tx, cutoff, now, attempt, full) {
   let status;
   if (c.statusHtml !== undefined) { const s = attempt(() => parseFubonCardStatus(c.statusHtml)); if (s?.hasCreditCard === false) return; status = s; }
   const byPeriod = new Map();
   for (const html of arr(c.billHtmls)) { const b = attempt(() => parseFubonBill(html)); if (b && !byPeriod.has(b.period)) byPeriod.set(b.period, b); }
-  const bills = [...byPeriod.values()].sort((a, b) => b.period.localeCompare(a.period)).slice(0, MONTHS);
+  const bills = [...byPeriod.values()].sort((a, b) => b.period.localeCompare(a.period)).slice(0, full ? undefined : MONTHS);
   const unbilled = c.unbilledHtml === undefined ? undefined : attempt(() => parseFubonUnbilled(c.unbilledHtml));
   if (!status && !bills.length && !unbilled) return;
   const id = uniqueId(used, 'fubon:card'), occ = new Map(), keys = new Set(), rows = [];
@@ -626,14 +628,14 @@ async function queryDepositTransactions(s, frame, value, range, preferConvenient
   if (!r.ok) throw new BankError(r.reason === 'validate_failed' ? `台北富邦交易明細查詢條件未通過網頁檢核${r.message ? `：${r.message}` : ''}。` : '台北富邦交易明細查詢表單格式已變更。', 'FUBON_FORMAT');
   return waitForContentFrame(s, [PAGES.depositTransactions.path]);
 }
-// One account's last three months: query, check the account and dates the page echoes, and split the period when the page
-// may be cut off (at most MAX_QUERIES_PER_ACCOUNT queries).
-async function queryAccountTransactions(s, initial, option, range) {
-  let frame = initial, queries = 0; const pages = [], pending = [{ ...range, full: true }];
+// One account's period: query, check the account and dates the page echoes, and split the period when the page may be cut
+// off. budget counts the account's queries over all its periods; preferConvenient: try the bank's 「近3個月」 quick query.
+async function queryAccountTransactions(s, initial, option, range, { budget, preferConvenient }) {
+  let frame = initial, count = 0; const pages = [], pending = [{ ...range, full: preferConvenient }];
   while (pending.length) {
     const cur = pending.shift();
     if (exceedsFubonRangeLimit(cur)) { const h = splitFubonRange(cur); if (!h) throw formatError('交易明細期間'); pending.unshift(...h.map(x => ({ ...x, full: false }))); continue; }
-    if (++queries > MAX_QUERIES_PER_ACCOUNT) throw new BankError('台北富邦交易明細筆數過多，分段查詢次數已達上限。', 'FUBON_TOO_MANY');
+    if (++budget.used > budget.max) throw new BankError('台北富邦交易明細筆數過多，分段查詢次數已達上限。', 'FUBON_TOO_MANY');
     frame = await queryDepositTransactions(s, frame, option.value, cur, cur.full);
     const html = await frameHtml(frame), parsed = parseFubonDepositTransactionsPage(html);
     if (parsed.selectedAccount !== option.value) throw new BankError('台北富邦交易明細回應的帳號與查詢不符。', 'FUBON_FORMAT');
@@ -642,8 +644,25 @@ async function queryAccountTransactions(s, initial, option, range) {
       const h = splitFubonRange(cur); if (!h) throw new BankError('台北富邦單日交易明細超過一頁，無法確認資料完整。', 'FUBON_TOO_MANY');
       pending.unshift(...h.map(x => ({ ...x, full: false }))); continue;
     }
-    pages.push(html);
+    pages.push(html); count += parsed.rows.length + parsed.rejected.length;
   }
+  return { frame, pages, count };
+}
+// One account's last three months, or with --full one three-month period after another going back a year.
+async function queryAccountHistory(s, initial, option, now, who) {
+  const slashed = d => d.replace(/-/g, '/');
+  const ranges = s.full ? dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS, now }).map(c => ({ start: slashed(c.startDay), end: slashed(c.endDay) })) : [fubonTransactionRange(now)];
+  const budget = { used: 0, max: s.full ? FULL_MAX_QUERIES_PER_ACCOUNT : MAX_QUERIES_PER_ACCOUNT }, pages = [];
+  let frame = initial;
+  await walkBack(ranges, async (range, older) => {
+    if (s.full) step(s.log, `查詢${who}：${range.start}～${range.end}`);
+    const r = await queryAccountTransactions(s, frame, option, range, { budget, preferConvenient: !older });
+    frame = r.frame; pages.push(...r.pages); return r.count;
+  }, {
+    // a session that ended, a closed window or a #deny lock is never just "an older period that failed"
+    fatal: e => isFatal(s, e) || Boolean(assertStillLoggedIn(s.page)), // throws when the bank logged us out
+    onStop: e => { frame = undefined; step(s.log, `${who}：停止往更舊查詢（${e instanceof BankError ? e.message : str(e?.name || 'Error')}）`); },
+  });
   return { frame, pages };
 }
 async function openTransactionsFromOverview(s, account) {
@@ -661,19 +680,20 @@ async function changeBillPeriod(s, frame, period) {
 }
 
 const BROWSER_GONE = /Target closed|Session closed|Connection closed|WebSocket is not open|browser has disconnected|Browser closed|frame was detached/i;
+const isFatal = (s, e) => Boolean(e?.needUser || e?.fatal || s.browser?.connected === false || BROWSER_GONE.test(str(e?.message)));
 async function fetchFubon(s, now) {
   const log = m => s.log?.(`台北富邦銀行：${m}`);
   // One failing part is logged and skipped; a session that ended, a closed window or a #deny lock stops the whole sync.
   const attempt = async (what, fn) => {
     try { assertStillLoggedIn(s.page); return await fn(); } catch (e) {
-      if (e?.needUser || e?.fatal || s.browser?.connected === false || BROWSER_GONE.test(str(e?.message))) throw e;
+      if (isFatal(s, e)) throw e;
       log(`${what}讀取失敗，已略過（${e instanceof BankError ? e.message : str(e?.name || 'Error')}）`); return undefined;
     }
   };
   const overview = await attempt('存款總覽', async () => { const f = await openContentPage(s, PAGES.depositOverview), html = await frameHtml(f); return { html, parsed: parseFubonDepositOverview(html) }; });
   const depositTransactions = [], twd = (overview?.parsed.accounts ?? []).filter(a => a.currency === 'TWD');
   if (twd.length) {
-    const range = fubonTransactionRange(now); let frame;
+    let frame; const who = a => `臺幣帳戶末四碼 ${a.accountNo.slice(-4)}`;
     const selection = await attempt('臺幣交易明細', async () => {
       frame = await openContentPage(s, PAGES.depositTransactions);
       const snap = rec(await frame.evaluate(pageTransactionAccounts));
@@ -682,7 +702,7 @@ async function fetchFubon(s, now) {
     for (const { account, option } of selection?.matched ?? []) {
       const pages = await attempt(`臺幣帳戶末四碼 ${account.accountNo.slice(-4)} 的交易明細`, async () => {
         frame ??= await openContentPage(s, PAGES.depositTransactions);
-        try { const r = await queryAccountTransactions(s, frame, option, range); frame = r.frame; return r.pages; } catch (e) { frame = undefined; throw e; }
+        try { const r = await queryAccountHistory(s, frame, option, now, who(account)); frame = r.frame; return r.pages; } catch (e) { frame = undefined; throw e; }
       });
       if (pages) depositTransactions.push({ accountNo: account.accountNo, currency: 'TWD', pages });
     }
@@ -692,7 +712,7 @@ async function fetchFubon(s, now) {
         const entry = await openTransactionsFromOverview(s, account), snap = rec(await entry.evaluate(pageTransactionAccounts));
         const m = matchAccounts([account], parseFubonTransactionAccounts(snap.html, [...arr(snap.windowValues), ...arr(snap.liveOptionValues)])).matched[0];
         if (!m) throw new BankError('台北富邦交易明細帳號選單沒有此帳戶。', 'FUBON_FORMAT');
-        const r = await queryAccountTransactions(s, entry, m.option, range); frame = r.frame; return r.pages;
+        const r = await queryAccountHistory(s, entry, m.option, now, who(account)); frame = r.frame; return r.pages;
       });
       if (pages) depositTransactions.push({ accountNo: account.accountNo, currency: 'TWD', pages });
     }
@@ -702,16 +722,24 @@ async function fetchFubon(s, now) {
   let card;
   if (noCard) { log('沒有信用卡，略過帳單與未出帳消費'); card = { hasCreditCard: false }; } else {
     const billHtmls = []; let billFrame;
-    for (const period of BILL_PERIODS) {
+    for (const period of s.full ? FULL_BILL_PERIODS : BILL_PERIODS) {
+      let mismatch = false;
       const html = await attempt(`信用卡第 ${period} 期帳單`, async () => {
         try {
           if (!billFrame) { billFrame = await openContentPage(s, PAGES.cardBills); if (period !== '1') billFrame = await changeBillPeriod(s, billFrame, period); } // a fresh bill page shows period 1
           else billFrame = await changeBillPeriod(s, billFrame, period);
-          const h = await frameHtml(billFrame); if (fubonBillPeriodIndex(h) !== period) throw new BankError('台北富邦信用卡帳單期別切換結果不符。', 'FUBON_FORMAT');
+          const h = await frameHtml(billFrame); if (fubonBillPeriodIndex(h) !== period) { mismatch = true; throw new BankError('台北富邦信用卡帳單期別切換結果不符。', 'FUBON_FORMAT'); }
           return h;
         } catch (e) { billFrame = undefined; throw e; }
       });
-      if (html !== undefined) billHtmls.push(html);
+      // --full stops at the first period the bank does not have; periods older than a normal sync reads also stop on failure
+      const older = Number(period) > BILL_PERIODS.length;
+      if (html === undefined) { if (s.full && (mismatch || older)) break; continue; }
+      if (s.full) {
+        let bill; try { bill = parseFubonBill(html); } catch (e) { if (older) { log(`停止讀取更舊的信用卡帳單（${e.message}）`); break; } billHtmls.push(html); continue; }
+        if (!bill) break;
+      }
+      billHtmls.push(html);
     }
     const unbilledHtml = await attempt('信用卡未出帳消費', async () => frameHtml(await openContentPage(s, PAGES.cardUnbilled)));
     card = { hasCreditCard: true, statusHtml, billHtmls, unbilledHtml };
@@ -741,7 +769,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own pages before parsing (for output/raw-fubon.json); never gets the login, ID or cookies.
 // launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 300, pageTimeoutMs = 30000, markerGraceMs = 10000, homeWaitMs = 8000, logoutTimeoutMs = 10000, logoutWaitMs = 1500 } = {}) {
+export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 300, pageTimeoutMs = 30000, markerGraceMs = 10000, homeWaitMs = 8000, logoutTimeoutMs = 10000, logoutWaitMs = 1500, full = false } = {}) {
   return {
     id: 'fubon', name: '台北富邦銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -759,7 +787,7 @@ export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeo
         await waitForManualLogin(browser, () => readFubonLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '台北富邦銀行' });
         loggedIn = true;
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
-        const s = { page, browser, log, menuHrefs: new Map(), pollMs, pageTimeoutMs, markerGraceMs, homeWaitMs };
+        const s = { page, browser, log, full, menuHrefs: new Map(), pollMs, pageTimeoutMs, markerGraceMs, homeWaitMs };
         await collectMenuHrefs(s);
         raw = maskIdentity(await fetchFubon(s, now), [cfg.userId]); // bank pages only: no ID, password or cookies
       } catch (e) {
@@ -771,7 +799,7 @@ export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeo
         await close();
       }
       await onRaw?.(raw);
-      return parseFubon(raw, now);
+      return parseFubon(raw, now, { full });
     },
   };
 }

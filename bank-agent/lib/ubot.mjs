@@ -7,7 +7,7 @@
 // flow follows lib/taishin.mjs. No npm packages beyond the shared browser helpers.
 import { createHash } from 'node:crypto';
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, hasText, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 export const ORIGIN = 'https://www.ubot.com.tw';
 export const LOGIN_URL = `${ORIGIN}/?pth=allaccount`;
@@ -21,6 +21,8 @@ export const API = {
 const LOGIN_FIELDS = ['#sid', '#nickname', '#password'];
 const LOGIN_WAIT_MS = 180000, LOGIN_FORM_MS = 20000, REQUEST_TIMEOUT = 30000, LOGOUT_TIMEOUT = 8000, MAX_BILLS = 3;
 const VIEWPORT = { width: 1280, height: 900 };
+// --full: the web bank keeps one year of deposit details (checking accounts: six months) and up to twelve statements.
+const FULL_MONTHS = 12, FULL_CHECK_MONTHS = 6, FULL_BILLS = 12, EMPTY_BILLS = 6;
 const SESSION_CODES = new Set(['PS013', 'PS014']); // 逾時、他處登入: the page clears UserManager
 const EMPTY_CODES = new Set(['0002', '0021', 'MA05']);
 const EMPTY_TEXT = /查無|無資料|無消費|無未出帳|無帳單|無外幣/;
@@ -129,8 +131,7 @@ async function ubotPost(page, apiPath, payload, timeoutMs) {
 
 // ---- reading after login ----
 const fatal = e => e?.needUser || !(e instanceof BankError);
-async function fetchUbot(post, log, now) {
-  const { beginDate, endDate } = ubotDateRange(now);
+async function fetchUbot(post, log, now, full) {
   let answered = 0;
   const request = async (p, b = {}) => { const r = classifyUbotResponse(p, await post(p, b)); answered++; return r; };
   // One query that fails is skipped (logged); a logged-out session or a closed window stops everything.
@@ -144,27 +145,35 @@ async function fetchUbot(post, log, now) {
   const twdList = await optional('臺幣可查詢帳戶', () => request(API.twdTxAccounts));
   const twdAccts = uniq(twdList ? arr(body(twdList.data).NTList).filter(isRecord).map(a => a.Account)
     : arr(body(raw.twdAccounts).NTList).filter(isRecord).map(a => str(a.Account)).filter(a => ['20', '30', '50'].includes(a.substr(3, 2))));
-  for (const acctNo of twdAccts) {
-    const r = await optional('臺幣交易明細', () => request(API.twdTx, { acctNo, beginDate, endDate }));
-    if (r) raw.twdTransactions.push({ acctNo, payload: r.data });
-  }
+  // One account's details: the last three months, or with --full one three-month query after another going back. A query
+  // that fails ends that account (what was read stays).
+  const details = async ({ what, apiPath, acctNo, extra, months, listKey, out }) => {
+    await walkBack(full ? dateChunks({ months, stepMonths: MONTHS, now }) : [ubotDateRange(now)], async ({ startDay, endDay }) => {
+      if (full) log?.(`聯邦銀行：查詢${what}末四碼 ${digitsOnly(acctNo).slice(-4)}：${startDay}～${endDay}`);
+      const r = await optional(what, () => request(apiPath, { acctNo, beginDate: startDay.replace(/-/g, ''), endDate: endDay.replace(/-/g, ''), ...extra }));
+      if (!r) return undefined;
+      out.push({ acctNo, payload: r.data }); return arr(body(r.data)[listKey]).length;
+    });
+  };
+  for (const acctNo of twdAccts) await details({ what: '臺幣交易明細', apiPath: API.twdTx, acctNo, months: acctNo.substr(3, 2) === '30' ? FULL_CHECK_MONTHS : FULL_MONTHS, listKey: 'NTDetailList', out: raw.twdTransactions });
   const fxList = await optional('外幣可查詢帳戶', () => request(API.fxTxAccounts));
   const fxAccts = uniq(arr(body(fxList ? fxList.data : raw.fxAccounts).FTList).filter(isRecord).map(a => a.Account));
-  for (const acctNo of fxAccts) {
-    const r = await optional('外幣交易明細', () => request(API.fxTx, { acctNo, beginDate, endDate, currency: '99' }));
-    if (r) raw.fxTransactions.push({ acctNo, payload: r.data });
-  }
+  for (const acctNo of fxAccts) await details({ what: '外幣交易明細', apiPath: API.fxTx, acctNo, extra: { currency: '99' }, months: FULL_MONTHS, listKey: 'FTDetailList', out: raw.fxTransactions });
 
   const summary = await optional('信用卡總覽', () => request(API.cardSummary));
   if (summary?.noCreditCard) raw.card = { hasCreditCard: false };
   else {
     const card = raw.card = { hasCreditCard: true, summary: summary?.data ?? null, billDates: null, bills: [], unbilled: null };
-    const dates = await optional('信用卡帳單期別', () => request(API.billDates, { month: '4' }));
+    const dates = await optional('信用卡帳單期別', () => request(API.billDates, { month: full ? String(FULL_BILLS) : '4' }));
     card.billDates = dates?.data ?? null;
-    const list = dates?.ok ? [...new Set(arr(body(dates.data).DateList).map(d => str(d).trim()).filter(Boolean))].slice(0, MAX_BILLS) : [];
-    for (const date of list) {
+    const list = dates?.ok ? [...new Set(arr(body(dates.data).DateList).map(d => str(d).trim()).filter(Boolean))].slice(0, full ? FULL_BILLS : MAX_BILLS) : [];
+    let emptyBills = 0;
+    for (const [i, date] of list.entries()) {
+      if (full) log?.(`聯邦銀行：查詢信用卡 ${date} 帳單`);
       const b = await optional(`信用卡 ${date} 帳單`, () => request(API.bill, { date }));
       if (b?.ok) card.bills.push({ date, payload: b.data });
+      if (!b && i >= MAX_BILLS) break; // an older statement the bank refuses: nothing older either
+      emptyBills = b?.ok && arr(body(b.data).CardList).length ? 0 : emptyBills + 1; if (full && emptyBills >= EMPTY_BILLS) break;
     }
     const u = await optional('信用卡未出帳消費', () => request(API.unbilled)); card.unbilled = u?.data ?? null;
   }
@@ -173,8 +182,8 @@ async function fetchUbot(post, log, now) {
 }
 
 // ---- parsing ----
-export function parseUbot(raw, now = new Date()) {
-  const p = rec(raw), used = new Set(), accounts = [], tx = [], { startDay: cutoff } = ubotDateRange(now);
+export function parseUbot(raw, now = new Date(), { full = false } = {}) {
+  const p = rec(raw), used = new Set(), accounts = [], tx = [], cutoff = full ? '' : ubotDateRange(now).startDay;
   parseDeposits(p, used, accounts, tx, cutoff);
   parseCard(rec(p.card), used, accounts, tx, cutoff);
   return { accounts, tx };
@@ -323,7 +332,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-ubot.json); never gets the login, ID,
 // session id or cookies. launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, loginFormMs = LOGIN_FORM_MS, requestTimeoutMs = REQUEST_TIMEOUT, logoutTimeoutMs = LOGOUT_TIMEOUT, origin = ORIGIN } = {}) {
+export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, loginFormMs = LOGIN_FORM_MS, requestTimeoutMs = REQUEST_TIMEOUT, logoutTimeoutMs = LOGOUT_TIMEOUT, origin = ORIGIN, full = false } = {}) {
   return {
     id: 'ubot', name: '聯邦銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -339,7 +348,7 @@ export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeou
         await waitForManualLogin(browser, () => isUbotLoggedIn(page, origin), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '聯邦銀行' });
         loggedIn = true;
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
-        raw = maskIdentity(await fetchUbot((p, b) => ubotPost(page, p, b, requestTimeoutMs), log, now), [cfg.userId]); // bank responses only: no ID, password, session id or cookies
+        raw = maskIdentity(await fetchUbot((p, b) => ubotPost(page, p, b, requestTimeoutMs), log, now, full), [cfg.userId]); // bank responses only: no ID, password, session id or cookies
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
         if (browser?.connected === false) throw new NeedUserError('已取消聯邦銀行登入。', 'LOGIN_CANCELLED');
@@ -349,7 +358,7 @@ export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeou
         await close();
       }
       await onRaw?.(raw);
-      return parseUbot(raw, now);
+      return parseUbot(raw, now, { full });
     },
   };
 }

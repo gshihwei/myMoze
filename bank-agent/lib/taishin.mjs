@@ -7,7 +7,7 @@
 // a visible Edge window with a manual login instead of Cloudflare Browser Run (the automatic verification-code path was left
 // out on purpose), no stored cookies, no zod or node-forge, output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 export const RWD_URL = 'https://my.taishinbank.com.tw/TIBNetBank/svc/rwd/index.html';
 const BANK_ORIGIN = 'https://my.taishinbank.com.tw';
@@ -25,6 +25,8 @@ const NO_PERMISSION_PATHS = [API.twdBalance, API.fxBalance, API.fxTx];
 const CARD_PATHS = [API.realtime, API.unbilled, API.summary, API.overview, API.bill];
 const LOGIN_WAIT_MS = 180000, REQUIRED_TIMEOUT = 8000, OPTIONAL_TIMEOUT = 4000, REALTIME_RETRIES = 3, REMINDER_WAIT_MS = 15000;
 const VIEWPORT = { width: 960, height: 820, isMobile: false };
+// --full: how far back deposits and statements are asked for; this many empty periods in a row mean there is nothing older.
+const FULL_MONTHS = 24, FULL_BILL_MONTHS = 12, EMPTY_PERIODS = 2;
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const FORMAT = what => new BankError(`台新銀行${what}格式已變更，暫時無法同步。`, 'TAISHIN_FORMAT');
@@ -153,8 +155,13 @@ function fxGroupsOf(p) {
 }
 function twdComplete(p) { const d = rec(twdData(p)), i = money(d.inNo), o = money(d.outNo); return !Array.isArray(d.userList) || i == null || o == null || i + o === d.userList.length; }
 
-async function fetchDeposits(request, now) {
-  const { startDay, endDay } = taishinRange(now), compact = d => d.replace(/-/g, '');
+async function fetchDeposits(request, now, { full, log }) {
+  // newest first: one three-month period, or with --full one after another going back
+  const periods = full ? dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS, now }) : [taishinRange(now)], compact = d => d.replace(/-/g, '');
+  const history = (who, read) => walkBack(periods, async (c, i) => {
+    if (full) step(log, `查詢${who}：${c.startDay}～${c.endDay}`);
+    return read(c, i);
+  }, { emptyLimit: EMPTY_PERIODS, onStop: e => step(log, `${who}：停止往更舊查詢（${e.message}）`) });
   const raw = { twdAccounts: await request(API.twdAccounts, ''), fxAccounts: await request(API.fxAccounts, ''), twd: [], fx: [] };
   const twd = twdAccountsOf(raw.twdAccounts);
   if (twd.length) {
@@ -171,7 +178,12 @@ async function fetchDeposits(request, now) {
       const entry = { accountNo: a.accountNo, balance: null, transactions: [] }; raw.twd.push(entry);
       // EBF0015: keep the account with the overview balance and skip its details
       entry.balance = await request(API.twdBalance, { account: a.accountNo }).catch(skipNoPermission);
-      if (entry.balance && options.includes(accountIdentity(a.accountNo))) entry.transactions = await rows(a.accountNo, startDay, endDay);
+      if (!entry.balance || !options.includes(accountIdentity(a.accountNo))) continue;
+      await history(`臺幣帳戶末四碼 ${accountIdentity(a.accountNo).slice(-4)}`, async ({ startDay, endDay }, older) => {
+        const got = await rows(a.accountNo, startDay, endDay);
+        if (older && !got.every(p => Array.isArray(rec(twdData(p)).userList))) throw FORMAT('臺幣交易清單');
+        entry.transactions.push(...got); return got.reduce((n, p) => n + arr(rec(rec(p).OUTPUTDATA).userList).length, 0);
+      });
     }
   }
   const fx = fxGroupsOf(raw.fxAccounts);
@@ -184,7 +196,13 @@ async function fetchDeposits(request, now) {
         const entry = { accountNo: g.ACCOUNT_NO, currencyCode: d.CURRENCY_CODE, balance: null, transactions: null }; raw.fx.push(entry);
         entry.balance = await request(API.fxBalance, { requestAccount: d.ACCOUNT_NO ?? g.ACCOUNT_NO, requestAccountAlias: d.ACCOUNT_ALIAS ?? '', requestCcyCode: d.CURRENCY_CODE }).catch(skipNoPermission);
         if (!entry.balance || !option) continue;
-        entry.transactions = await request(API.fxTx, { requestAcctNo: option.value, requestCurrency: d.CURRENCY_CODE, requestStartDate: compact(startDay), requestEndDate: compact(endDay), requestDateType: 'I', nextNextWorkDay: o.NEXT_NEXT_WORK_DAY ?? '', requestEmail: o.EMAIL ?? '', rb0802OrderType: String(o.RB0802_ORDER_TYPE ?? 0) }).catch(skipNoPermission);
+        await history(`外幣帳戶末四碼 ${accountIdentity(g.ACCOUNT_NO).slice(-4)}（${normalizeTaishinCurrency(d.CURRENCY_CODE)}）`, async ({ startDay, endDay }, older) => {
+          const p = await request(API.fxTx, { requestAcctNo: option.value, requestCurrency: d.CURRENCY_CODE, requestStartDate: compact(startDay), requestEndDate: compact(endDay), requestDateType: 'I', nextNextWorkDay: o.NEXT_NEXT_WORK_DAY ?? '', requestEmail: o.EMAIL ?? '', rb0802OrderType: String(o.RB0802_ORDER_TYPE ?? 0) }).catch(skipNoPermission);
+          if (older && p) fxData(p);
+          // one response without --full, a list of them with it
+          if (!full) entry.transactions = p; else if (p) (entry.transactions ??= []).push(p);
+          return p ? arr(rec(rec(p).data).TRANS_DETAILS).length : undefined;
+        });
       }
     }
   }
@@ -208,34 +226,45 @@ async function fetchRealtime(frame, log) {
     }
   }
 }
-async function fetchCardholder(frame, log, now) {
-  let summary = null, overview = null, months = [], fetchBill; const bills = [];
+async function fetchCardholder(frame, log, now, full) {
+  let summary = null, overview = null, months = [], fetchBill, currentRead = false; const bills = [];
   try { // optional: summary, current bill and payment overview
     summary = await postJson(frame, API.summary, {}, OPTIONAL_TIMEOUT);
-    const ctx = billingContext(summary, now); months = recentMonths(MONTHS, ctx.anchor);
+    const ctx = billingContext(summary, now); months = recentMonths(full ? FULL_BILL_MONTHS : MONTHS, ctx.anchor);
     fetchBill = ({ year, month }) => postJson(frame, API.bill, { org: ctx.org, byear: String(year), bmonth: String(month).padStart(2, '0'), cardHolderFlagSelected: '1', cardNo: '' }, OPTIONAL_TIMEOUT);
-    const current = await fetchBill(months[0]);
+    const current = await fetchBill(months[0]); currentRead = true;
     overview = await postJson(frame, API.overview, {}, OPTIONAL_TIMEOUT).catch(e => { if (e instanceof NoCreditCard || e?.needUser || !(e instanceof BankError)) throw e; log?.(`台新銀行：略過繳款總覽（${e.message}）`); return null; });
     if (hasBill(current)) bills.push(current);
   } catch (e) { if (e instanceof NoCreditCard || e?.needUser || !(e instanceof BankError)) throw e; log?.(`台新銀行：略過信用卡帳單（${e.message}）`); }
   // required, after the summary like the bank page
   const realtime = await fetchRealtime(frame, log);
   const unbilled = await postJson(frame, API.unbilled, '', REQUIRED_TIMEOUT);
-  if (bills.length && fetchBill) for (const m of months.slice(1)) {
-    try { const b = await fetchBill(m); if (hasBill(b)) bills.push(b); } catch (e) { if (e instanceof NoCreditCard || e?.needUser || !(e instanceof BankError)) throw e; }
+  if (fetchBill && (full ? currentRead : bills.length)) {
+    let empty = bills.length ? 0 : 1;
+    for (const [i, m] of months.entries()) {
+      if (!i) continue;
+      if (full) step(log, `查詢信用卡 ${m.year}/${String(m.month).padStart(2, '0')} 帳單`);
+      try {
+        const b = await fetchBill(m); if (hasBill(b)) bills.push(b);
+        empty = hasBill(b) ? 0 : empty + 1; if (full && empty >= EMPTY_PERIODS) break;
+      } catch (e) {
+        if (e instanceof NoCreditCard || e?.needUser || !(e instanceof BankError)) throw e;
+        if (i >= MONTHS) { step(log, `停止讀取更舊的信用卡帳單（${e.message}）`); break; }
+      }
+    }
   }
   return { hasCreditCard: true, summary, overview, bills, realtime, unbilled };
 }
-async function fetchCreditCard(frame, log, now) {
-  try { return await fetchCardholder(frame, log, now); } catch (e) {
+async function fetchCreditCard(frame, log, now, full) {
+  try { return await fetchCardholder(frame, log, now, full); } catch (e) {
     if (e instanceof NoCreditCard) return { hasCreditCard: false, summary: null, overview: null, bills: [], realtime: null, unbilled: null };
     throw e;
   }
 }
 
 // ---- parsing ----
-export function parseTaishin(raw, now = new Date()) {
-  const p = rec(raw), used = new Set(), accounts = [], tx = [], { startDay: cutoff } = taishinRange(now);
+export function parseTaishin(raw, now = new Date(), { full = false } = {}) {
+  const p = rec(raw), used = new Set(), accounts = [], tx = [], cutoff = full ? '' : taishinRange(now).startDay;
   if (isRecord(p.deposits)) parseDeposits(p.deposits, used, accounts, tx, cutoff);
   if (isRecord(p.creditCard)) parseCard(p.creditCard, used, accounts, tx, cutoff);
   return { accounts, tx };
@@ -271,8 +300,9 @@ function parseDeposits(d, used, accounts, tx, cutoff) {
     const balance = money(live?.BALANCE) ?? money(det.BALANCE); if (balance == null) throw FORMAT('外幣餘額');
     const alias = taishinText(det.ACCOUNT_ALIAS) || taishinText(g.ACCOUNT_NAME), id = uniqueId(used, `taishin:dep:${l4}:${cur}`);
     accounts.push({ id, name: `${alias || '台新外幣'}（${cur}） 末四碼 ${l4}`, type: 'bank', currency: cur, balance });
-    const details = entry?.transactions ? rec(fxData(entry.transactions)).TRANS_DETAILS : undefined; // {} when there is nothing
-    for (const r of arr(details).filter(isRecord)) {
+    // one response, or a list of them (--full); {} when there is nothing
+    const details = [entry?.transactions].flat().filter(Boolean).flatMap(p => arr(rec(fxData(p)).TRANS_DETAILS));
+    for (const r of details.filter(isRecord)) {
       if (normalizeTaishinCurrency(r.CCY_CODE) !== cur) continue;
       const when = whenOf(r.TRANSACTION_DATE_TIME_DSC) ?? whenOf(r.TRANSACTION_DATE_TIME) ?? whenOf(r.TX_DATE); if (!when) continue;
       const out = isDash(r.DRWAMT), inc = isDash(r.DEPAMT);
@@ -468,7 +498,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-taishin.json); never gets the login.
 // launch is for tests; the default opens a visible Edge window with a throw-away profile.
-export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS } = {}) {
+export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, full = false } = {}) {
   return {
     id: 'taishin', name: '台新銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -484,8 +514,8 @@ export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTim
           const session = await waitForManualLogin(browser, () => findSessionFrame(page), { timeoutMs: loginTimeoutMs, label: '台新銀行' });
           step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
           const ctx = await dismissPasswordReminder(page, session, log);
-          const deposits = await fetchDeposits((p, b) => postJson(ctx, p, b), now);
-          const creditCard = await fetchCreditCard(ctx, log, now);
+          const deposits = await fetchDeposits((p, b) => postJson(ctx, p, b), now, { full, log });
+          const creditCard = await fetchCreditCard(ctx, log, now, full);
           raw = { deposits, creditCard }; // bank responses only: no ID, user code, password or cookies
         } catch (e) {
           if (e?.needUser || e instanceof BankError) throw e;
@@ -493,7 +523,7 @@ export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTim
           throw new BankError(`台新網銀頁面和預期的不一樣（${str(e?.name || 'Error')}）。可能是網銀改版，請稍後再試。`);
         }
         await onRaw?.(raw);
-        return parseTaishin(raw, now);
+        return parseTaishin(raw, now, { full });
       } finally { await close(); }
     },
   };

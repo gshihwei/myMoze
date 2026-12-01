@@ -18,6 +18,8 @@ const TIMEOUT = 45000;
 const PIN_RSA_E = 0x9719n;
 const PIN_RSA_N = BigInt('0xDF63FFC2F35068BA9A964D234C3400E6394148BC69DF0DD8257340747AD73BF8514C76254F5BEA223BFF76B63840034518E0FA0A1E1905129EC69203A0873A63E5238FFE538DBEFBB64F9318C0BEEF75595DE991E004213B7FE9DA62229BDA1722B45ABAF906F26CF6D88B5BE8F18C26FCA630C6813B0D370E64E1C8D80A790F936C064A5620BFA2C6EE4B5BB962F7703A258028D53923866E43C98C36758262D6DE9D02DECFD74B211E3233924D499B864E1CA86DF012EAFFC9933A0CD2E011843B772E53C6435F78A60437E82D1677664221D01F59797D28771B2AE207EAB00E8500AA2A4FB61FF330B59FC5B699A241D9A44139CF876A74F0DE180107D7DF');
 export const MONTHS = 3;
+// --full: calendar months of deposits asked for, and how many empty months in a row mean there is nothing older.
+const FULL_MONTHS = 24, EMPTY_MONTHS = 6;
 
 const R = {
   login: '/twrbm-general/ot001/010', twoStageStatus: '/twrbm-general/ot001/002', twoStageEmail: '/twrbm-general/ot001/003', twoStageEmailVerify: '/twrbm-general/ot001/004', logout: '/twrbm-general/ot002/010',
@@ -159,18 +161,26 @@ function pagination(d, length, mode) {
   const pages = paging ? Math.max(1, Math.ceil(total / size)) : 1; if (pages > 20 || (!paging && total !== length)) throw invalid();
   return { pages, total };
 }
-export async function fetchCardStatements(request, overview) {
+// full: every statement period the bank lists (otherwise the newest MONTHS).
+export async function fetchCardStatements(request, overview, { full = false, log } = {}) {
   const d = rec(overview.rsData); if (!isRecord(d.billData)) throw invalid(); const billData = {};
   for (const [cur, values] of Object.entries(d.billData)) {
     if (!/^[A-Z]{3}$/.test(cur)) throw invalid();
     const periods = Object.entries(rec(values)).filter(([, g]) => rec(g).summary !== null);
     if (periods.some(([p]) => !/^\d{4}[/-](0[1-9]|1[0-2])$/.test(p))) throw invalid();
     const sel = {};
-    for (const [month, g] of periods.sort(([a], [b]) => b.replace('/', '-').localeCompare(a.replace('/', '-'))).slice(0, MONTHS)) {
-      const detail = await query(request, R.cardBillDetail, { curCode: cur, month, billCycle: d.billCycle }), bills = [...rows(detail.bills)], { pages, total } = pagination(detail, bills.length, 'statement');
-      for (let n = 2; n <= pages; n++) bills.push(...rows((await query(request, R.cardBillPage, { curCode: cur, month, pageNum: n })).bills));
-      if (bills.length !== total) throw invalid();
-      sel[month] = { ...rec(g), ...detail, summary: detail.summary ?? rec(g).summary, bills };
+    const newest = periods.sort(([a], [b]) => b.replace('/', '-').localeCompare(a.replace('/', '-'))).slice(0, full ? undefined : MONTHS);
+    for (const [i, [month, g]] of newest.entries()) {
+      if (full) log?.(`中國信託：查詢信用卡帳單 ${cur} ${month}`);
+      try {
+        const detail = await query(request, R.cardBillDetail, { curCode: cur, month, billCycle: d.billCycle }), bills = [...rows(detail.bills)], { pages, total } = pagination(detail, bills.length, 'statement');
+        for (let n = 2; n <= pages; n++) bills.push(...rows((await query(request, R.cardBillPage, { curCode: cur, month, pageNum: n })).bills));
+        if (bills.length !== total) throw invalid();
+        sel[month] = { ...rec(g), ...detail, summary: detail.summary ?? rec(g).summary, bills };
+      } catch (e) {
+        if (i < MONTHS || e?.needUser) throw e;
+        log?.(`中國信託：停止讀取更舊的信用卡帳單（${cur} ${month}：${e.message}）`); break;
+      }
     }
     billData[cur] = sel;
   }
@@ -184,7 +194,7 @@ export async function fetchPagedCardItems(request, first, page, d, mode) {
 }
 function monthlyRanges(months, now = new Date()) {
   const t = taipeiNow(now), out = [], c = d => `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
-  for (let o = 0; o < Math.max(1, Math.min(6, months)); o++) {
+  for (let o = 0; o < Math.max(1, Math.min(FULL_MONTHS, months)); o++) {
     const start = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - o, 1)), end = o === 0 ? t : new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - o + 1, 0));
     out.push({ startDate: c(start), endDate: c(end) });
   }
@@ -199,11 +209,22 @@ function selectTxAccountId(payload, requested) {
   const l = [...arr(d.accountSelections), ...arr(d.accountInfoList), ...arr(d.selectList)].flatMap(v => (isRecord(v) && str(v.accountId ?? v.acctId).trim() ? [str(v.accountId ?? v.acctId).trim()] : []));
   return l.find(v => v === selected) ?? l.find(v => v === requested) ?? l[0] ?? (selected || requested);
 }
-async function fetchDepositTransactions(s, overview) {
+async function fetchDepositTransactions(s, overview, { full, log }) {
   const out = [];
   for (const accountId of depositAccountsOf(overview)) {
     const q = selectTxAccountId(await s.resource(R.depositInit, { accountId }), accountId);
-    for (const range of monthlyRanges(MONTHS)) for (const item of arr(data(await s.resource(R.depositTx, { accountId: q, ...range, keyWord: '', type: 'custom' })).detailList)) if (isRecord(item)) out.push({ ...item, sourceAccountId: accountId });
+    let empty = 0;
+    for (const [i, range] of monthlyRanges(full ? FULL_MONTHS : MONTHS).entries()) {
+      if (full) log?.(`中國信託：查詢存款末四碼 ${last4(accountId) || ''}：${range.startDate}～${range.endDate}`);
+      let list;
+      try { list = arr(data(await s.resource(R.depositTx, { accountId: q, ...range, keyWord: '', type: 'custom' })).detailList); } catch (e) {
+        // months older than a normal sync reads may be refused by the bank: keep what was read
+        if (i < MONTHS || e?.needUser) throw e;
+        log?.(`中國信託：存款末四碼 ${last4(accountId) || ''} 停止往更舊查詢（${e.message}）`); break;
+      }
+      for (const item of list) if (isRecord(item)) out.push({ ...item, sourceAccountId: accountId });
+      empty = list.length ? 0 : empty + 1; if (full && empty >= EMPTY_MONTHS) break;
+    }
   }
   return { rsData: { detailList: out } };
 }
@@ -212,7 +233,7 @@ function currencyCodes(d) {
 }
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-ctbc.json); never gets the login or tokens.
-export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), interact = null, onDevice, onRaw } = {}) {
+export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), interact = null, onDevice, onRaw, log, full = false } = {}) {
   return {
     id: 'ctbc', name: '中國信託',
     async sync(cfg) {
@@ -222,10 +243,10 @@ export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), intera
       const req = (r, d) => s.resource(r, d);
       try {
         await s.bootstrap(); await s.login(cfg);
-        const depositOverview = await s.resource(R.depositOverview, {}), depositTransactions = await fetchDepositTransactions(s, depositOverview);
+        const depositOverview = await s.resource(R.depositOverview, {}), depositTransactions = await fetchDepositTransactions(s, depositOverview, { full, log });
         const bills = s.haveCC === '0' ? undefined : await s.resource(R.cardBills, {});
         const noCard = !bills || (!isVerificationResponse(bills) && (isNoCreditCardMessage(bills.message) || isNoCreditCardCode(bills) || (Array.isArray(data(bills).cardDataList) && !data(bills).cardDataList.length && isRecord(data(bills).billData) && !Object.keys(data(bills).billData).length)));
-        const creditCards = noCard ? undefined : await fetchCardStatements(req, bills);
+        const creditCards = noCard ? undefined : await fetchCardStatements(req, bills, { full, log });
         if (creditCards) await s.resource(R.cardSummary, {});
         let unbilled;
         if (creditCards) {
@@ -237,7 +258,7 @@ export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), intera
         const raw = { depositOverview, depositTransactions, creditCards, unbilled, realtime };
         // responses carry the session's transaction token at the top level: leave it out of the saved copy
         if (onRaw) await onRaw(Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, isRecord(v) ? (({ token, ...rest }) => rest)(v) : v])));
-        return parseCtbc(raw);
+        return parseCtbc(raw, { full });
       } finally { await s.logout(); }
     },
   };
@@ -257,7 +278,7 @@ function displayLast4(v) { const t = str(v).trim(), i = t.lastIndexOf('_'); retu
 function txCard(v) { const c = [v.cardNoSuffixFour, v.cardNo, v.fullCardNo].map(displayLast4).filter(Boolean); return new Set(c).size === 1 ? c[0] : undefined; }
 const isPayment = t => t.amount > 0 && /繳款|扣繳|自扣|payment/i.test(t.desc || '');
 
-export function parseCtbc(p) {
+export function parseCtbc(p, { full = false } = {}) {
   const used = new Set(), accounts = [], tx = [];
   // deposits
   const deps = arr(rec(rec(data(p.depositOverview).twdAcctSummaryResponse).demDepBalSummaryResponse).infoList).flatMap(v => (isRecord(v) && str(v.accountId).trim() && num(v.balance) != null ? [v] : []));
@@ -274,7 +295,7 @@ export function parseCtbc(p) {
     const key = ['ctbc-dep', n, date ?? '', amount, desc, str(v.defaultSeq), num(v.balanceAmt) ?? ''].join(':'), o = (occ.get(key) ?? 0) + 1; occ.set(key, o);
     tx.push({ key: `${key}:${o}`, acct, date, time: taipeiTime(v.trnDtFull), amount, currency: TWD, desc, party: opt(v.memo2) });
   }
-  // credit cards: up to MONTHS statements per currency
+  // credit cards: up to MONTHS statements per currency (all of them with --full)
   const groups = [];
   for (const [ck, cv] of Object.entries(recAt(data(p.creditCards), 'billData'))) {
     const currency = curCode(ck) ?? TWD; if (!isRecord(cv)) continue;
@@ -283,14 +304,14 @@ export function parseCtbc(p) {
       groups.push({ currency, billingPeriod, currentPayment: num(s.currPmtAmt), minimumPayment: num(s.minPmtAmt), due: cardDate(s.pmtExpDt), closing: cardDate(s.billDt), statementAmount: num(s.billAmt), previousBalance: num(s.prevBal), cyclePayment: num(s.pmtAmt), bills: arrAt(gv, 'bills').filter(isRecord) });
     }
   }
-  const byCur = new Map(); for (const g of groups.sort((a, b) => b.billingPeriod.localeCompare(a.billingPeriod))) { const l = byCur.get(g.currency) || []; if (l.length < MONTHS) l.push(g); byCur.set(g.currency, l); }
+  const byCur = new Map(); for (const g of groups.sort((a, b) => b.billingPeriod.localeCompare(a.billingPeriod))) { const l = byCur.get(g.currency) || []; if (full || l.length < MONTHS) { g.older = l.length >= MONTHS; l.push(g); } byCur.set(g.currency, l); }
   const selected = [...byCur.values()].flat();
   const cardAcct = cur => `ctbc:card${cur === TWD ? '' : ':' + cur}`;
   const posted = [];
   for (const g of selected) for (const b of g.bills) {
     const purchase = cardDate(b.purchaseDt), postedDate = cardDate(b.postingDt) ?? cardDate(b.clearingDt) ?? purchase, desc = opt(b.description) || opt(b.merchantChiName) || '中國信託信用卡消費';
     const raw = g.currency === TWD ? num(b.ntAmt) : num(b.foreignAmt) ?? num(b.ntAmt); if (raw === 0) continue;
-    if (raw == null || !postedDate) throw new BankError('中信已入帳明細日期或金額格式無法辨識。');
+    if (raw == null || !postedDate) { if (g.older) continue; throw new BankError('中信已入帳明細日期或金額格式無法辨識。'); } // an unreadable old row never fails --full
     const amount = raw < 0 || REFUND.test(desc) ? Math.abs(raw) : -Math.abs(raw), c4 = last4(str(b.cardNoSuffixFour)) ?? last4(str(b.cardNo)) ?? last4(str(b.fullCardNo));
     posted.push({ acct: cardAcct(g.currency), date: purchase || postedDate, time: '', amount, currency: g.currency, desc, card: txCard(b), auth: authHash(b.authCode), identity: [g.currency, purchase ?? '', amount, c4, merchantKey(desc), str(b.sorting)].join(':') });
   }

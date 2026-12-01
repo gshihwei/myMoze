@@ -4,6 +4,8 @@ import { maskDigits, sha256Hex, str, taipeiDate } from './util.mjs';
 
 export const KEEP_DAYS = 120;
 export const MAX_TX = 1500;
+// After a --full sync the older rows are kept for good (no KEEP_DAYS cut), up to this many.
+export const FULL_MAX_TX = 10000;
 export const feedId = source => `__bank_${source}__`;
 
 const round = v => Math.round(Number(v) * 100) / 100;
@@ -28,8 +30,10 @@ export function cleanTx(source, t) {
 }
 
 // prev = the record now in the cloud (or null). result = { accounts, tx } on success; error/needUser on failure.
-export function buildFeed(prev, { source, name, result, error, needUser, now = new Date() }) {
+export function buildFeed(prev, { source, name, result, error, needUser, full = false, now = new Date() }) {
   const p = prev?.bank || {}, at = now.toISOString(), keepFrom = taipeiDate(new Date(now.getTime() - KEEP_DAYS * 864e5));
+  // Once a bank was synced with --full, later normal syncs (and --auto) must not trim that history away.
+  const preserveHistory = Boolean(full || p.full);
   let accounts = Array.isArray(p.accounts) ? p.accounts : [], tx = Array.isArray(p.tx) ? p.tx : [], okAt = p.okAt || '';
   if (result) {
     accounts = (result.accounts || []).map(cleanAccount);
@@ -37,12 +41,13 @@ export function buildFeed(prev, { source, name, result, error, needUser, now = n
     const seen = new Set(fresh.map(t => t.id));
     // Older rows the bank no longer lists stay (the app may have matched them); pending card authorisations do not,
     // because every fetch returns the complete pending list and a posted row replaces them.
-    const kept = tx.filter(t => !seen.has(t.id) && t.status !== 'pending' && t.date >= keepFrom);
+    const kept = tx.filter(t => !seen.has(t.id) && t.status !== 'pending' && (preserveHistory || t.date >= keepFrom));
     const byId = new Map(); for (const t of [...fresh, ...kept]) if (!byId.has(t.id)) byId.set(t.id, t);
-    tx = [...byId.values()].sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '')).slice(0, MAX_TX);
+    tx = [...byId.values()].sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '')).slice(0, preserveHistory ? FULL_MAX_TX : MAX_TX);
     okAt = at;
   }
   const bank = { v: 1, source, name, at, ok: !!result, okAt, accounts, tx };
+  if (preserveHistory) bank.full = true;
   if (!result) { bank.error = str(error || '同步失敗').slice(0, 200); if (needUser) bank.need = true; }
   return { id: feedId(source), kind: 'prefs', name: `銀行同步：${name}`, icon: '🏦', hidden: true, order: 1e9, at: Date.now(), bank };
 }

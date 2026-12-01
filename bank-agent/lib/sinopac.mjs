@@ -10,7 +10,7 @@
 // shape. See bank-agent/LICENSE-ALLSET.txt.
 import { randomUUID } from 'node:crypto';
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 export const MOBILE_HOST = 'https://m.sinopac.com';
 export const LOGIN_URL = `${MOBILE_HOST}/m/member/login/m_login.aspx`;
@@ -28,6 +28,8 @@ const LABELS = {
 export const ANDROID_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UP1A.231105.003) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const VIEWPORT = { width: 430, height: 860, isMobile: true };
 const LOGIN_WAIT_MS = 180000, REQUEST_TIMEOUT = 20000;
+// --full: how far back deposits and statements are asked for; this many empty periods in a row mean there is nothing older.
+const FULL_MONTHS = 24, FULL_BILL_MONTHS = 12, EMPTY_PERIODS = 2;
 const USER_ID_SELECTOR = 'input[placeholder="ID"], input[placeholder*="身分證"]';
 
 const FORMAT = what => new BankError(`永豐銀行${what}格式已變更，暫時無法同步。`, 'SINOPAC_FORMAT');
@@ -222,8 +224,9 @@ function depositComplete(p) {
   if (env.RecordCount == null || str(env.RecordCount).trim() === '' || !Number.isInteger(last)) return true;
   return env.SubInfo.length ? last === env.SubInfo.length - 1 : last <= 0;
 }
-async function fetchDeposits(client, now) {
-  const { startDay, endDay } = sinopacRange(now), compact = d => d.replace(/-/g, '');
+async function fetchDeposits(client, now, { full, log }) {
+  // newest first: one three-month period, or with --full one after another going back
+  const periods = full ? dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS, now }) : [sinopacRange(now)], compact = d => d.replace(/-/g, '');
   const accounts = await client.post(API.depositAccounts, ''), transactions = [];
   const rows = async (a, from, to, depth = 0) => {
     const p = await client.post(API.depositTx, new URLSearchParams({ AcctValue: a.AcctValue, Curr: a.Curr, QueryType: '3', StartDate: compact(from), EndDate: compact(to) }).toString());
@@ -231,17 +234,43 @@ async function fetchDeposits(client, now) {
     const mid = new Date(Math.floor((Date.parse(from) + Date.parse(to)) / 2 / 864e5) * 864e5), next = new Date(mid.getTime() + 864e5);
     return [...await rows(a, from, mid.toISOString().slice(0, 10), depth + 1), ...await rows(a, next.toISOString().slice(0, 10), to, depth + 1)];
   };
-  for (const a of depositAccountsOf(accounts)) transactions.push({ AcctValue: a.AcctValue, Curr: a.Curr, responses: await rows(a, startDay, endDay) });
+  for (const a of depositAccountsOf(accounts)) {
+    const responses = [], who = `存款末四碼 ${digitsOf(a.AcctValue).slice(-4)}（${a.Curr}）`;
+    await walkBack(periods, async ({ startDay, endDay }, older) => {
+      if (full) step(log, `查詢${who}：${startDay}～${endDay}`);
+      const got = await rows(a, startDay, endDay), listed = got.filter(p => !isSinopacDepositEmpty(p));
+      if (older) for (const p of listed) if (depositEnvelope(p, '存款交易').Header !== 'SUCCESS') throw FORMAT('存款交易');
+      responses.push(...got); return listed.reduce((n, p) => n + arr(p?.[0]?.SubInfo).length, 0);
+    }, { fatal: e => e?.needUser, emptyLimit: EMPTY_PERIODS, onStop: e => step(log, `${who}：停止往更舊查詢（${e.message}）`) });
+    transactions.push({ AcctValue: a.AcctValue, Curr: a.Curr, responses });
+  }
   return { accounts, transactions };
 }
 
 // ---- credit cards ----
 function advertisedBillMonths(p) { for (const r of flatten(p)) { const m = [r.Last1Mon, r.Last2Mon, r.Last3Mon].map(str).filter(v => /^\d{6}$/.test(v)); if (m.length) return m; } return []; }
-async function fetchCreditCard(client) {
+// --full: asks month by month, backwards from the newest statement, for those the bank does not advertise.
+async function fetchOlderBills(client, first, bills, log) {
+  const advertised = advertisedBillMonths(first), newest = advertised[0] ?? parseBills([first])[0]?.period.replace('-', '');
+  if (!newest) return;
+  const read = new Set(advertised.length ? advertised.slice(0, MONTHS) : [newest]), y = Number(newest.slice(0, 4)), m = Number(newest.slice(4));
+  let empty = 0;
+  for (let back = 1; back < FULL_BILL_MONTHS; back++) {
+    const month = new Date(Date.UTC(y, m - 1 - back, 1)).toISOString().slice(0, 7).replace('-', ''); if (read.has(month)) continue;
+    step(log, `查詢信用卡 ${month} 帳單`);
+    let b;
+    try { b = await client.post(`${API.cardBills}?TxDate=${month}&TxType=01`, ''); } catch (e) { if (e?.needUser) throw e; step(log, `停止讀取更舊的信用卡帳單（${e.message}）`); return; }
+    if (b === undefined) return;
+    bills.push(b);
+    empty = parseBills([b]).length ? 0 : empty + 1; if (empty >= EMPTY_PERIODS) return;
+  }
+}
+async function fetchCreditCard(client, { full, log }) {
   const summary = await client.post(API.cardSummary, ''); if (summary === undefined) return { hasValidCard: false };
   const first = await client.post(`${API.cardBills}?TxDate=default&TxType=01`, ''); if (first === undefined) return { hasValidCard: false, summary };
   const bills = [first];
   for (const m of advertisedBillMonths(first).slice(1, MONTHS)) { const b = await client.post(`${API.cardBills}?TxDate=${m}&TxType=01`, ''); if (b !== undefined) bills.push(b); }
+  if (full) await fetchOlderBills(client, first, bills, log);
   // SinoCard sign-on: the answers carry the customer id, so they are not kept in the raw output.
   const sso = await client.postSinoCard(API.cardSso, {});
   const id = str(rec(rec(sso).Result).ID); if (id) client.customerId = id;
@@ -263,10 +292,10 @@ function maskIdentity(value, ids) {
 }
 
 // ---- parsing ----
-export function parseSinopac(raw, now = new Date()) {
-  const p = rec(raw), used = new Set(), accounts = [], tx = [], { startDay: cutoff } = sinopacRange(now);
+export function parseSinopac(raw, now = new Date(), { full = false } = {}) {
+  const p = rec(raw), used = new Set(), accounts = [], tx = [], cutoff = full ? '' : sinopacRange(now).startDay;
   if (isRecord(p.deposits)) parseDeposits(p.deposits, used, accounts, tx, cutoff);
-  if (isRecord(p.creditCard)) parseCard(p.creditCard, used, accounts, tx, cutoff);
+  if (isRecord(p.creditCard)) parseCard(p.creditCard, used, accounts, tx, cutoff, full);
   return { accounts, tx };
 }
 
@@ -310,7 +339,7 @@ function parseSummary(payload) {
     cardLast4: labeled(records, /卡號|card(?:no|number)/i, v => str(v).match(/(\d{4})\D*$/)?.[1]),
   };
 }
-function parseBills(payloads) {
+function parseBills(payloads, full = false) {
   const out = new Map();
   for (const r of logicalRecords(payloads)) {
     const period = recordValue(r, /帳單年月|帳單月份|帳單期|billing|bill(?:month|period|date)|statement(?:month|period)/i, parsePeriod, periodFallback);
@@ -321,7 +350,7 @@ function parseBills(payloads) {
     out.set(k, { period, currency, amount, min: min == null ? undefined : Math.abs(min), due: recordValue(r, /繳款截止|繳費截止|到期日|paymentdue/i, parseDate), closing: recordValue(r, /結帳日|帳單截止|statement(?:closing|date)|billdate/i, parseDate),
       paid: status == null ? undefined : /已繳|繳清|無需繳|免繳/.test(status) ? true : /未繳|待繳/.test(status) ? false : undefined });
   }
-  return [...out.values()].sort((a, b) => b.period.localeCompare(a.period)).slice(0, MONTHS);
+  return [...out.values()].sort((a, b) => b.period.localeCompare(a.period)).slice(0, full ? undefined : MONTHS);
 }
 function parseAccounting(p) {
   if (p == null) return [];
@@ -388,9 +417,9 @@ function unbilledTotals(payload) {
   return totals;
 }
 
-function parseCard(c, used, accounts, tx, cutoff) {
+function parseCard(c, used, accounts, tx, cutoff, full) {
   if (c.hasValidCard === false) return;
-  const summary = parseSummary(c.summary), accounting = parseAccounting(c.accountingInfo), bills = parseBills(arr(c.bills));
+  const summary = parseSummary(c.summary), accounting = parseAccounting(c.accountingInfo), bills = parseBills(arr(c.bills), full);
   const posted = postedOf(c.outstanding), pending = pendingOf(c.latest), id = uniqueId(used, 'sinopac:card');
   // A posted row takes the place (and key) of a pending authorisation with the same currency, day, amount and card: in a
   // group the n-th row keeps key n when it moves from pending to posted; only extra authorisations stay pending.
@@ -464,7 +493,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-sinopac.json); never gets the login, ID or cookies.
 // launch and fetch are for tests; the default opens a visible Edge window with a throw-away profile and uses Node's fetch.
-export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: fetchImpl = globalThis.fetch, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200 } = {}) {
+export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: fetchImpl = globalThis.fetch, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, full = false } = {}) {
   async function login(cfg) {
     const { browser, page, close } = await launch('sinopac', { headless: false, viewport: VIEWPORT, userAgent: ANDROID_USER_AGENT });
     try {
@@ -492,15 +521,15 @@ export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: f
       const client = new SinopacClient(cookie, cfg.userId.trim().toUpperCase(), fetchImpl);
       let raw;
       try {
-        const deposits = await fetchDeposits(client, now);
-        const creditCard = await fetchCreditCard(client);
+        const deposits = await fetchDeposits(client, now, { full, log });
+        const creditCard = await fetchCreditCard(client, { full, log });
         raw = maskIdentity({ deposits, creditCard }, [client.userId, client.customerId]); // bank responses only: no ID, password or cookies
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
         throw new BankError(`永豐銀行資料格式和預期的不一樣（${str(e?.name || 'Error')}）。可能是網銀改版，請稍後再試。`, 'SINOPAC_FORMAT');
       }
       await onRaw?.(raw);
-      return parseSinopac(raw, now);
+      return parseSinopac(raw, now, { full });
     },
   };
 }

@@ -88,8 +88,8 @@ test('原始資料：中信在解析前把銀行原始資料交給 onRaw（不�
 });
 test('原始資料：玉山在 parseEsun 之前呼叫 onRaw(snap)', () => {
   const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'esun.mjs'), 'utf8');
-  assert.match(src, /export function createEsun\(\{ log, show = false, onRaw \} = \{\}\)/);
-  const at = src.indexOf('await onRaw?.(snap);'), parse = src.indexOf('return parseEsun(snap);');
+  assert.match(src, /export function createEsun\(\{ log, show = false, onRaw, full = false \} = \{\}\)/);
+  const at = src.indexOf('await onRaw?.(snap);'), parse = src.indexOf('return parseEsun(snap, { full });');
   assert.ok(at > 0 && parse > at && !src.slice(at, parse).includes('cfg'), 'onRaw 只拿到 snap，且在解析之前');
 });
 test('本機輸出：每次同步一律存 feed 與 raw（不需 --raw）；說明有 output 資料夾；output/ 不進 git', () => {
@@ -101,7 +101,7 @@ test('本機輸出：每次同步一律存 feed 與 raw（不需 --raw）；說�
   assert.ok(out2.includes(custom), 'ZXB_OUT_DIR 可以覆寫');
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
   assert.match(cli, /const onRaw = data => \{ const f = writeOutput\(`raw-\$\{bank\}\.json`/, 'syncBank 一律建立 onRaw');
-  assert.match(cli, /createCtbc\(\{ interact, onRaw,/); assert.match(cli, /createEsun\(\{ log, show, onRaw \}\)/);
+  assert.match(cli, /createCtbc\(\{ interact, onRaw, log, full,/); assert.match(cli, /createEsun\(\{ log, show, onRaw, full \}\)/);
   assert.doesNotMatch(cli, /--raw|raw:\s*flags/, '沒有 --raw 旗標');assert.match(cli, /writeOutput\(`feed-\$\{bank\}\.json`, savedFeed\.bank\)/); assert.match(cli, /renameSync/);
   assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\/bank-agent\/output\/$/m);
   for (const f of ['bank-agent/output/feed-esun.json', 'bank-agent/output/raw-ctbc.json']) {
@@ -459,7 +459,7 @@ test('聯邦個人網銀原始碼合規：不解驗證碼、不送出登入表�
   const imports = [...src.matchAll(/from '([^']+)'/g)].map(m => m[1]);
   assert.deepEqual(imports.sort(), ['./browser.mjs', './util.mjs', 'node:crypto']);
   assert.doesNotMatch(src, /\bimport\(|\brequire\(/);
-  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseUbot(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseUbot(raw, now, { full });'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
   assert.match(src, /finally \{[\s\S]*logoutUbot\(page[\s\S]*await close\(\);/, '一定登出並關閉視窗');
 });
 
@@ -470,7 +470,7 @@ test('聯邦接上命令列與 App：說明列出 ubot、--auto 略過、狀態�
   assert.match(out, /聯邦銀行（ubot）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /ubot: \{ name: '聯邦銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網路密碼'\]\] \}/);
-  assert.match(cli, /bank === 'ubot' \? createUbot\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createUbot \} from '\.\/lib\/ubot\.mjs'/); assert.doesNotMatch(cli, /UBOT_LOGIN_FAILED/);
+  assert.match(cli, /bank === 'ubot' \? createUbot\(\{ log, onRaw, full \}\)/); assert.match(cli, /import \{ createUbot \} from '\.\/lib\/ubot\.mjs'/); assert.doesNotMatch(cli, /UBOT_LOGIN_FAILED/);
   const readme = fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8');
   assert.match(readme, /聯邦銀行[\s\S]*www\.ubot\.com\.tw/); assert.match(readme, /需要手動輸入驗證碼的銀行（聯邦、/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /（聯邦、台新、永豐、台北富邦[、與]國泰世華需在電腦上手動/);
@@ -623,7 +623,7 @@ test('台新原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseTa
   assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '沒有新的 npm 套件'); assert.match(src, /from '\.\/browser\.mjs'/); assert.match(src, /all-set-tw/);
   assert.match(src, /waitForManualLogin\(browser/); assert.match(src, /headless: false/);
   assert.match(src, /請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有密碼提醒請一併關閉，等待最多 3 分鐘）…/);
-  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseTaishin(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseTaishin(raw, now, { full });'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
   assert.ok(!src.slice(src.indexOf('raw = { deposits, creditCard }'), parse).includes('cfg'), 'onRaw 拿不到帳密');
   const br = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'browser.mjs'), 'utf8');
   assert.match(br, /export function findEdge\(\)/); assert.match(br, /export async function launchBankBrowser\(name/); assert.match(br, /export async function waitForManualLogin\(browser, checkFn/);
@@ -636,7 +636,7 @@ test('台新接上命令列：說明列出 taishin、manual 銀行在 --auto 略
   assert.match(out, /add esun \| ctbc \| ubot \| taishin/); assert.match(out, /台新（taishin）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac[|\]]/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /taishin: \{ name: '台新銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
-  assert.match(cli, /createTaishin\(\{ log, onRaw \}\)/); assert.match(cli, /if \(!opts\.auto \|\| !BANKS\[k\]\.manual\) return true;/);
+  assert.match(cli, /createTaishin\(\{ log, onRaw, full \}\)/); assert.match(cli, /if \(!opts\.auto \|\| !BANKS\[k\]\.manual\) return true;/);
   assert.match(cli, /需要手動輸入圖形驗證碼，已略過排程自動同步（請手動執行 node cli\.mjs sync \$\{k\}）/);
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台新銀行[\s\S]*需要手動輸入驗證碼的銀行[\s\S]*略過聯邦、台新/);
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.bundle.js'), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行/);
@@ -820,7 +820,7 @@ test('永豐原始碼：沒有任何自動解驗證碼程式、onRaw 在 parseSi
   assert.match(src, /launch\('sinopac', \{ headless: false, viewport: VIEWPORT, userAgent: ANDROID_USER_AGENT \}\)/); assert.match(src, /waitForManualLogin\(browser/);
   assert.match(src, /\{ userId: cfg\.userId\.trim\(\)\.toUpperCase\(\), account: cfg\.account, password: cfg\.password \}/, '帶入頁面的只有這三個欄位');
   assert.match(src, /請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…/);
-  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseSinopac(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseSinopac(raw, now, { full });'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
   const slice = src.slice(src.indexOf('raw = maskIdentity('), parse); assert.ok(!slice.includes('cfg') && !slice.includes('client.cookie'), 'onRaw 拿不到帳密與 Cookie');
 });
 
@@ -831,7 +831,7 @@ test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual �
   assert.match(out, /永豐銀行（sinopac）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /sinopac: \{ name: '永豐銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代碼'\], \['password', '網路密碼'\]\] \}/);
-  assert.match(cli, /createSinopac\(\{ log, onRaw \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
+  assert.match(cli, /createSinopac\(\{ log, onRaw, full \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
   assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac、fubon 或 cathay/.test(String(e.stdout) + String(e.stderr)));
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐[\s\S]*略過聯邦、台新、永豐[\s\S]*lib\/sinopac\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行/);
@@ -1095,7 +1095,7 @@ test('台北富邦原始碼：沒有任何自動解驗證碼／OCR／截圖程�
   assert.match(src, /waitForManualLogin\(browser, \(\) => readFubonLoggedIn\(page\), \{ timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '台北富邦銀行' \}\)/);
   assert.match(src, /\{ userId: cfg\.userId\.trim\(\)\.toUpperCase\(\), account: cfg\.account, password: cfg\.password \}/, '帶入頁面的只有這三個欄位');
   assert.match(src, /請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有雙重驗證或重複登入提示也請在視窗中完成，等待最多 3 分鐘）…/);
-  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseFubon(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseFubon(raw, now, { full });'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
   const slice = src.slice(src.indexOf('raw = maskIdentity('), src.indexOf('} catch (e) {', src.indexOf('raw = maskIdentity(')));
   assert.ok(!/cfg\.(?:password|account)|cookies\(/.test(slice), 'onRaw 拿不到密碼、使用者代號與 Cookie');
   assert.match(src, /finally \{[\s\S]*logoutFubon\(page[\s\S]*await close\(\);/, '一定登出並關閉視窗');
@@ -1108,7 +1108,7 @@ test('台北富邦接上命令列與 App：說明列出 fubon、--auto 略過、
   assert.match(out, /台北富邦銀行（fubon）\S*需要手動輸入圖形驗證碼/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐、台北富邦/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /fubon: \{ name: '台北富邦銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '使用者密碼'\]\] \}/);
-  assert.match(cli, /bank === 'fubon' \? createFubon\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createFubon \} from '\.\/lib\/fubon\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon/);
+  assert.match(cli, /bank === 'fubon' \? createFubon\(\{ log, onRaw, full \}\)/); assert.match(cli, /import \{ createFubon \} from '\.\/lib\/fubon\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon/);
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /台北富邦銀行[\s\S]*sync fubon[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐、台北富邦[\s\S]*略過聯邦、台新、永豐、台北富邦[\s\S]*lib\/fubon\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行[、（][^）]*聯邦、台新、永豐[、與]台北富邦/);
   const { bundle } = require('./_bundle.js'), b = bundle({});
@@ -1372,7 +1372,7 @@ test('國泰世華原始碼：沒有自動解驗證碼／OCR、不呼叫 NormalD
   assert.doesNotMatch(fill, /click|submit|keydown|keypress|Enter/i, '帶入帳密時不送出表單');
   const bills = src.slice(src.indexOf('async function pageReadCardBills'), src.indexOf('// ---- steps after login'));
   assert.match(bills, /return \{ recentBillInfo, billInfo, allBills, monthDetails \};/, 'JWT 與 customerId 不離開瀏覽器');
-  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseCathay(raw, now);'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
+  const at = src.indexOf('await onRaw?.(raw);'), parse = src.indexOf('return parseCathay(raw, now, { full });'); assert.ok(at > 0 && parse > at, 'onRaw 在解析之前');
   const slice = src.slice(src.indexOf('raw = maskIdentity('), src.indexOf('} catch (e) {', src.indexOf('raw = maskIdentity(')));
   assert.ok(!/cfg\.(?:password|account)|cookies\(/.test(slice), 'onRaw 拿不到密碼、使用者代號與 Cookie');
   assert.match(src, /finally \{[\s\S]*logoutCathay\(page[\s\S]*await close\(\);/, '一定登出並關閉視窗');
@@ -1386,7 +1386,7 @@ test('國泰世華接上命令列與 App：說明列出 cathay、--auto 略過�
   assert.match(out, /國泰世華銀行（cathay）需要手動輸入圖形驗證碼或確認登入/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐、台北富邦、國泰世華/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /cathay: \{ name: '國泰世華銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
-  assert.match(cli, /bank === 'cathay' \? createCathay\(\{ log, onRaw \}\)/); assert.match(cli, /import \{ createCathay \} from '\.\/lib\/cathay\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay/);
+  assert.match(cli, /bank === 'cathay' \? createCathay\(\{ log, onRaw, full \}\)/); assert.match(cli, /import \{ createCathay \} from '\.\/lib\/cathay\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay/);
   assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /、fubon 或 cathay（[^）]*國泰世華）/.test(String(e.stdout) + String(e.stderr)));
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /國泰世華銀行[\s\S]*sync cathay[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐、台北富邦、國泰世華）[\s\S]*外幣活存只讀餘額、不含明細[\s\S]*略過聯邦、台新、永豐、台北富邦與國泰世華[\s\S]*lib\/cathay\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行（聯邦、台新、永豐、台北富邦[、與]國泰世華需在電腦上手動完成登入驗證/);
