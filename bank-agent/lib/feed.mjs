@@ -29,6 +29,9 @@ export function cleanTx(source, t) {
   return out;
 }
 
+// What a row says, without its id: a bank may change the id of a transaction it already listed (settlement, sequence).
+const txSig = t => [t.acct, t.date, t.time || '', t.amount, t.currency, t.desc, t.party || ''].join('\0');
+
 // prev = the record now in the cloud (or null). result = { accounts, tx } on success; error/needUser on failure.
 export function buildFeed(prev, { source, name, result, error, needUser, full = false, now = new Date() }) {
   const p = prev?.bank || {}, at = now.toISOString(), keepFrom = taipeiDate(new Date(now.getTime() - KEEP_DAYS * 864e5));
@@ -40,8 +43,10 @@ export function buildFeed(prev, { source, name, result, error, needUser, full = 
     const fresh = (result.tx || []).map(t => cleanTx(source, t)).filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.date) && t.amount !== 0);
     const seen = new Set(fresh.map(t => t.id));
     // Older rows the bank no longer lists stay (the app may have matched them); pending card authorisations do not,
-    // because every fetch returns the complete pending list and a posted row replaces them.
-    const kept = tx.filter(t => !seen.has(t.id) && t.status !== 'pending' && (preserveHistory || t.date >= keepFrom));
+    // because every fetch returns the complete pending list and a posted row replaces them. Nor does an old row that says
+    // the same as a fresh one under another id. fresh itself is never merged this way: identical rows there are real.
+    const freshSigs = new Set(fresh.map(txSig));
+    const kept = tx.filter(t => !seen.has(t.id) && !freshSigs.has(txSig(t)) && t.status !== 'pending' && (preserveHistory || t.date >= keepFrom));
     const byId = new Map(); for (const t of [...fresh, ...kept]) if (!byId.has(t.id)) byId.set(t.id, t);
     tx = [...byId.values()].sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '')).slice(0, preserveHistory ? FULL_MAX_TX : MAX_TX);
     okAt = at;

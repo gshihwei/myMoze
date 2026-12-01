@@ -418,7 +418,7 @@ const fbBill = n => {
     + `<table>${fbTable([['前期應繳總額', '本期應繳總額'], ['0', '10']])}</table>`
     + `<table>${fbTable([['消費日期', '消費明細', '入帳日', '幣別', '外幣', '臺幣金額'], [`${month}/01`, `帳單${n}`, `${month}/02`, '', '', '10']])}</table>`;
 };
-function fakeFubon({ query, bills = 12, billFails, links = {}, land } = {}) {
+function fakeFubon({ query, bills = 12, billFails, links = {}, land, frameState } = {}) {
   const queries = [], periods = []; let current = '/B2C/cgequ/cgequ001/CGEQU001_Home.faces', txHtml = '', period = '1';
   const ORIGIN = 'https://ebank.taipeifubon.com.tw';
   const html = () => {
@@ -431,7 +431,7 @@ function fakeFubon({ query, bills = 12, billFails, links = {}, land } = {}) {
     switch (fn.name) {
       case 'pageReplaceSrc': { const to = new URL(args[1]); current = land?.(to) ?? to.pathname; period = '1'; return true; }
       case 'pageHtml': return html();
-      case 'pageFrameState': return { ready: true, stale: false, marker: true };
+      case 'pageFrameState': return frameState?.(fn, args, current) ?? { ready: true, stale: false, marker: true };
       case 'pageDenied': return '';
       case 'pageMenuHrefs': return links;
       case 'pageTransactionAccounts': return { html: '', windowValues: [FB_OPTION], liveOptionValues: [] };
@@ -966,4 +966,84 @@ test('台北富邦：功能頁逾時時記下 txnFrame 實際停在的路徑（�
   const linked = await run({ links, land: to => (to.pathname === '/B2C/dispatcher' ? `${away}?id=A123456789` : undefined) });
   assert.ok(linked.includes('（CCCQU004_Home.faces；目前停在 /B2C/common/Error.faces）'), linked);
   assert.doesNotMatch(linked, /SECRET|A123456789/);
+});
+
+// ---- V26.150：重複明細與富邦未出帳頁 ----
+test('buildFeed：丟掉內容相同但 id 已換掉的舊明細；fresh 內相同的多筆與其他舊紀錄保留', async () => {
+  const { buildFeed, cleanTx } = await lib('feed.mjs'), base = { source: 'taishin', name: '台新', now: NOW };
+  const row = (key, more) => ({ key, acct: 'a', date: '2026-11-27', time: '16:13', amount: -35137, currency: 'TWD', desc: '轉帳', party: '房租', ...more });
+  const atm = key => row(key, { time: '09:00', amount: -2000, desc: 'ATM提款', party: undefined });
+  // one field apart from the fresh row: each is another transaction and stays
+  const others = [{ acct: 'b' }, { date: '2026-11-26' }, { time: '16:14' }, { time: undefined }, { amount: -35138 }, { currency: 'USD' }, { desc: '扣款' }, { party: '水費' }, { party: undefined }]
+    .map((more, i) => row(`other${i}`, more));
+  const old = row('history', { date: '2025-01-05', desc: '舊紀錄' });
+  const first = buildFeed(null, { ...base, full: true, result: { accounts: [], tx: [row('stale'), atm('stale-atm'), old, ...others] } });
+  const next = buildFeed(first, { ...base, result: { accounts: [], tx: [row('settled'), ...[1, 2, 3, 4].map(n => atm(`atm${n}`))] } });
+  const idOf = t => cleanTx('taishin', t).id, ids = feed => new Set(feed.bank.tx.map(t => t.id)), before = ids(first), after = ids(next);
+  for (const gone of [row('stale'), atm('stale-atm')]) { assert.ok(before.has(idOf(gone))); assert.equal(after.has(idOf(gone)), false); }
+  for (const t of [old, ...others]) assert.ok(after.has(idOf(t)), t.key);
+  assert.equal(next.bank.tx.filter(t => t.desc === 'ATM提款').length, 4);
+  assert.equal(next.bank.tx.length, 1 + 4 + 1 + others.length);
+});
+
+test('聯邦：未結帳期別回傳上一期帳單時，同一帳單的明細只收一次（含舊的 raw 快照）', async () => {
+  const { createUbot, parseUbot } = await lib('ubot.mjs');
+  const charge = (txAmt, txDesc) => ({ cardNo: '1111', txAmt, effectDate: '20261020', txDesc });
+  const CardList = [charge('142', '超商'), charge('1323', '加油'), charge('50', '停車'), charge('50', '停車')];
+  const statement = ubOk({ CardHeader: { stmtDate: '20261101' }, CardList });
+  const answer = (p, b) => (p === '/IBKF020101' ? ubOk({ DateList: ['2026/12', '2026/11'] }) : p === '/IBKF020102' ? statement : undefined);
+  const amounts = r => r.tx.filter(t => t.key.startsWith('ubot-card:')).map(t => t.amount).sort((a, b) => a - b);
+  const once = [-1323, -142, -50, -50]; // two equal charges on one statement are both real
+  for (const full of [false, true]) {
+    const bank = fakeUbot({ answer }); let raw;
+    const r = await createUbot({ launch: bank.launch, loginPollMs: 1, full, onRaw: d => { raw = d; } }).sync(CFG, NOW);
+    assert.equal(raw.card.bills.length, 1, `full ${full}`); assert.deepEqual(amounts(r), once);
+    assert.equal(bank.of('/IBKF020102').length, full ? 3 : 2, '清單內的期別照查，推算期別遇到重複就停');
+  }
+  // the same statement date with other rows is still the same statement
+  const changed = fakeUbot({ answer: (p, b) => (p === '/IBKF020102' && b.date === '2026/11' ? ubOk({ CardHeader: { stmtDate: '20261101' }, CardList: [charge('142', '超商（更新）')] }) : answer(p, b)) });
+  assert.deepEqual(amounts(await createUbot({ launch: changed.launch, loginPollMs: 1 }).sync(CFG, NOW)), once);
+  // without a statement date only identical content counts as a repeat
+  const undated = fakeUbot({ answer: (p, b) => (p === '/IBKF020102' ? ubOk({ CardHeader: {}, CardList }) : answer(p, b)) });
+  assert.deepEqual(amounts(await createUbot({ launch: undated.launch, loginPollMs: 1 }).sync(CFG, NOW)), once);
+  // a raw snapshot saved before this fix: both bills are there, in whatever date format
+  for (const second of ['20261101', '2026/11/01', '1151101']) {
+    const saved = { card: { hasCreditCard: true, bills: ['20261101', second].map((stmtDate, i) => ({ date: ['2026/12', '2026/11'][i], payload: ubOk({ CardHeader: { stmtDate, finCharge: '7' }, CardList }) })) } };
+    assert.deepEqual(amounts(parseUbot(saved, NOW)), [-1323, -142, -50, -50, -7], second);
+  }
+});
+
+// The frame check as the browser would run it, with only these page globals around it.
+function fbFrameState(fn, args, { readyState = 'complete', form = false, text = '', deny } = {}) {
+  const saved = { window: globalThis.window, document: globalThis.document, getComputedStyle: globalThis.getComputedStyle };
+  Object.assign(globalThis, {
+    window: {}, getComputedStyle: el => ({ display: el.display, visibility: 'visible' }),
+    document: { readyState, body: { innerText: text }, scripts: [], querySelector: () => (form ? {} : null), querySelectorAll: () => [], getElementById: id => (id === 'deny' && deny ? { display: deny } : null) },
+  });
+  try { return fn(...args); } finally { Object.assign(globalThis, saved); }
+}
+
+test('台北富邦：未出帳消費頁沒有 form1 也能讀（查無資料、金額欄位或拒絕訊息）；其他頁仍需要 form1', async () => {
+  const { createFubon, PAGES } = await lib('fubon.mjs');
+  const run = async dom => {
+    const seen = [], logs = []; let check, raw;
+    const bank = fakeFubon({
+      frameState: (fn, args, current) => {
+        seen.push([current, args[1]]); check = fn;
+        return current === PAGES.cardUnbilled.path ? fbFrameState(fn, args, dom) : undefined;
+      },
+    });
+    await createFubon({ ...bank.options, pageTimeoutMs: 30, log: l => logs.push(l), onRaw: d => { raw = d; } }).sync(CFG, NOW);
+    return { seen, check, raw, failed: logs.find(l => l.includes('信用卡未出帳消費讀取失敗')) };
+  };
+  const empty = await run({ text: '查無未出帳消費' });
+  assert.equal(empty.failed, undefined); assert.match(empty.raw.card.unbilledHtml, /查無未出帳消費/);
+  for (const [path, marker] of empty.seen) assert.equal(marker === 'unbilled', path === PAGES.cardUnbilled.path, path);
+  for (const dom of [{ text: '臺幣加總金額 0' }, { text: '消費卡號後四碼' }, { form: true }]) assert.equal((await run(dom)).failed, undefined, JSON.stringify(dom));
+  for (const dom of [{ text: '查無未出帳消費', readyState: 'interactive' }, { text: '系統處理中' }, { deny: 'none' }]) assert.match((await run(dom)).failed, /沒有在期限內載入/, JSON.stringify(dom));
+  assert.equal(fbFrameState(empty.check, ['flag', 'unbilled'], { deny: 'block' }).ready, true, '拒絕訊息交給 #deny 檢查處理');
+  for (const marker of [null, 'transactionAccounts']) {
+    assert.equal(fbFrameState(empty.check, ['flag', marker], { text: '查無未出帳消費', deny: 'block' }).ready, false);
+    assert.equal(fbFrameState(empty.check, ['flag', marker], { form: true }).ready, true);
+  }
 });

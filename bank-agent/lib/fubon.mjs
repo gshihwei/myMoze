@@ -445,8 +445,11 @@ function pageFillLogin(values, inputs, code) {
 function pageLoggedIn() { return window.loggedIn === true || Boolean(document.querySelector("a[href*='/B2C/dispatcher?'][class*='taskId_'], a[href*='/B2C/dispatcher?'][class*='task_']")); }
 function pageReady() { return document.readyState !== 'loading'; }
 function pageMarkStale(flag) { window[flag] = true; }
+// marker 'unbilled': the unbilled-spending page may have no form1, so its own texts or a #deny notice also count.
 function pageFrameState(flag, marker) {
-  const ready = document.readyState === 'complete' && Boolean(document.querySelector("form#form1, form[name='form1']"));
+  const shown = el => { if (!el) return false; const s = getComputedStyle(el); return s.display !== 'none' && s.visibility !== 'hidden'; };
+  const ready = document.readyState === 'complete' && (Boolean(document.querySelector("form#form1, form[name='form1']"))
+    || (marker === 'unbilled' && (/臺幣加總金額|消費卡號後四碼|查無|無未出帳|未出帳/.test(document.body?.innerText ?? '') || shown(document.getElementById('deny')))));
   let markerOk = true;
   if (ready && marker === 'transactionAccounts') {
     const items = window.comboAccountItems;
@@ -577,9 +580,11 @@ function describeFrameTimeout(s, wanted) {
   if (actual.startsWith('/') && !actual.endsWith(wanted)) notes.push(`目前停在 ${maskFubonText(actual).slice(0, 100)}`);
   return notes.join('；');
 }
+const defaultMarker = paths => (paths.includes(PAGES.depositTransactions.path) ? 'transactionAccounts' : paths.includes(PAGES.cardUnbilled.path) ? 'unbilled' : null);
 // Polls (with fresh frame handles) for the deepest, attached, freshly loaded frame on one of these paths that is complete and
-// has form1. The transaction page also waits for its account menu (at most markerGraceMs unless requireMarker).
-async function waitForContentFrame(s, paths, { marker = paths.includes(PAGES.depositTransactions.path) ? 'transactionAccounts' : null, requireMarker = false } = {}) {
+// has form1 (the unbilled page: see pageFrameState). The transaction page also waits for its account menu (at most
+// markerGraceMs unless requireMarker).
+async function waitForContentFrame(s, paths, { marker = defaultMarker(paths), requireMarker = false } = {}) {
   const end = Date.now() + s.pageTimeoutMs; let readySince;
   for (;;) {
     assertStillLoggedIn(s.page);

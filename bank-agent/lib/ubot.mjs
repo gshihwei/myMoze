@@ -111,6 +111,9 @@ export function olderUbotBillDates(list, total = FULL_BILLS) {
   });
 }
 
+// One statement has one date: "20261101", "2026/11/01" and ROC "1151101" are the same one. Blank → ''.
+const statementKey = header => parseUbotDate(rec(header).stmtDate) ?? str(rec(header).stmtDate).trim();
+
 // ---- bank API responses ----
 // res is the bank's { RespCode: { RtnCode, RtnDesc, Time }, RespBody } (axios res.data).
 export function classifyUbotResponse(apiPath, res) {
@@ -197,16 +200,20 @@ async function fetchUbot(post, log, now, full) {
     card.billDates = dates?.data ?? null;
     const list = dates?.ok ? [...new Set(arr(body(dates.data).DateList).map(d => str(d).trim()).filter(Boolean))].slice(0, full ? FULL_BILLS : MAX_BILLS) : [];
     // --full with a short list: also try the months before it
-    const guessed = full && list.length ? olderUbotBillDates(list) : [], seen = new Set();
+    const guessed = full && list.length ? olderUbotBillDates(list) : [], statements = new Set(), contents = new Set();
     let emptyBills = 0;
     for (const [i, date] of [...list, ...guessed].entries()) {
       if (full) log?.(`聯邦銀行：查詢信用卡 ${date} 帳單`);
       const b = await optional(`信用卡 ${date} 帳單`, () => request(API.bill, { date }));
-      const rows = b?.ok ? arr(body(b.data).CardList) : [], content = rows.length ? JSON.stringify([rec(body(b.data).CardHeader).stmtDate, rows]) : '';
+      const header = b?.ok ? body(b.data).CardHeader : undefined, rows = b?.ok ? arr(body(b.data).CardList) : [];
+      const stmt = statementKey(header), content = rows.length ? JSON.stringify([rec(header).stmtDate, rows]) : '';
+      // A period that has not closed yet is answered with the previous statement again.
+      const repeated = statements.has(stmt) || contents.has(content);
       // a guessed date ends at the first refusal, or when the bank answers with a statement already read
-      if (i >= list.length && (!b?.ok || seen.has(content))) break;
-      if (content) seen.add(content);
-      if (b?.ok) card.bills.push({ date, payload: b.data });
+      if (i >= list.length && (!b?.ok || repeated)) break;
+      if (stmt) statements.add(stmt);
+      if (content) contents.add(content);
+      if (b?.ok && !repeated) card.bills.push({ date, payload: b.data });
       if (!b && i >= MAX_BILLS) break; // an older statement the bank refuses: nothing older either
       emptyBills = rows.length ? 0 : emptyBills + 1; if (full && emptyBills >= EMPTY_BILLS) break;
     }
@@ -275,8 +282,10 @@ const cardLast4 = v => { const d = digitsOnly(v); return d.length >= 4 ? d.slice
 function parseCard(c, used, accounts, tx, cutoff) {
   if (c.hasCreditCard === false) return;
   const summary = c.summary ? cardSummaryOf(c.summary) : undefined;
+  const statements = new Set(); // raw output saved earlier may hold one statement twice: the first one counts
   const bills = arr(c.bills).filter(isRecord).map(b => ({ header: rec(body(b.payload).CardHeader), list: arr(body(b.payload).CardList).filter(isRecord) }))
     .filter(b => Object.keys(b.header).length || b.list.length)
+    .filter(b => { const k = statementKey(b.header); if (!k) return true; if (statements.has(k)) return false; statements.add(k); return true; })
     .map(b => ({ ...b, closing: parseUbotDate(b.header.stmtDate) })).sort((x, y) => str(y.closing).localeCompare(str(x.closing)));
   const unbilled = c.unbilled ? body(c.unbilled) : undefined, unbilledList = arr(unbilled?.CardList).filter(isRecord);
   if (!summary && !bills.length && !unbilled) return;
