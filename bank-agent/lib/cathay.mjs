@@ -340,17 +340,30 @@ function pageComboboxShows(kind, match) {
   const text = (document.querySelector(`[data-cathay-combobox-control="${kind}"]`)?.innerText || '').replace(/\s+/g, '');
   return kind === 'account' ? (text.match(/\d{10,}/) || [])[0] === match : text === match.replace(/\s+/g, '');
 }
-// A notice (e.g. 系統維護公告) may cover the detail page's menus. Only an explicit close button is pressed, and never on a
-// dialog about login, devices, verification, authorization, takeover, passwords or transfers. Returns no dialog text.
+// A notice (e.g. 系統維護公告) may cover the detail page's menus. Only an acknowledge / close button is pressed, and never on
+// a dialog about login, devices, verification, authorization, takeover, passwords or transfers. Returns no dialog text; when
+// no button is recognised, only a few short button labels (without long numbers) for the log.
 function pageDismissDetailDialog() {
   const dialog = Array.from(document.querySelectorAll("[role='dialog'], [aria-modal='true'], .modal.show, .modal.in")).find(el => el.offsetParent !== null);
   if (!dialog) return null;
   if (/登入|裝置|驗證|授權|接管|密碼|轉帳/.test((dialog.innerText || '').replace(/\s+/g, ''))) return { clicked: false, blocked: true };
-  const allowed = ['我知道了', '知道了', '關閉', '我已了解', '了解', '下次再提醒', '×', 'close', 'Close'];
-  const button = Array.from(dialog.querySelectorAll("button, a[role='button'], [role='button']"))
-    .find(b => allowed.includes((b.innerText || b.getAttribute('aria-label') || '').replace(/\s+/g, '').slice(0, 10)));
-  if (!button) return { clicked: false, blocked: false };
+  // in order of preference: closing or postponing first, then agreeing, and "never remind me again" last
+  const allowed = ['我知道了', '知道了', '關閉', '我已了解', '了解', '下次再提醒', '略過', '×', '✕', '✖', 'X', 'x', 'close', 'Close', '取消', '確定', '確認', '好', '好的', 'OK', 'ok', 'Ok', '不再提醒'];
+  const textOf = b => (b.innerText || '').replace(/\s+/g, ''), labelOf = b => (b.innerText || b.getAttribute('aria-label') || '').replace(/\s+/g, '');
+  const buttons = Array.from(dialog.querySelectorAll("button, a, [role='button']"));
+  let button; for (const word of allowed) if ((button = buttons.find(b => labelOf(b) === word))) break;
+  // a close icon: no text, or a single symbol
+  button ??= Array.from(dialog.querySelectorAll('button.close, [aria-label*="close" i], [aria-label*="關閉"], .modal-header button, .close-btn'))
+    .find(b => /^(?:[^\p{L}\p{N}?？])?$/u.test(textOf(b)));
+  if (!button) return { clicked: false, blocked: false, buttons: buttons.map(b => labelOf(b).replace(/\d(?:[-*]?\d){3,}/g, '').slice(0, 12)).filter(Boolean).slice(0, 4) };
   button.click(); return { clicked: true, blocked: false };
+}
+// Would a mouse click on the menu land on something covering it (an overlay, a dialog's button) instead?
+function pageComboboxCovered(kind) {
+  const control = document.querySelector(`[data-cathay-combobox-control="${kind}"]`); if (!control) return false;
+  control.scrollIntoView({ block: 'center' });
+  const r = control.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return Boolean(top) && !control.contains(top);
 }
 function pageNoDialog() { return !Array.from(document.querySelectorAll("[role='dialog'], [aria-modal='true'], .modal.show, .modal.in")).some(el => el.offsetParent !== null); }
 function pageHasCardLast4() { return /卡片末四碼[：:]\s*\d{4}/.test(document.body?.innerText || ''); }
@@ -451,7 +464,8 @@ async function settleCathayDepositSelectors(s, action) {
 async function dismissCathayDetailDialog(s) {
   const r = await s.page.evaluate(pageDismissDetailDialog);
   if (!r) return;
-  s.log?.(`國泰世華銀行：明細頁有公告${r.clicked ? '，已按關閉' : r.blocked ? '（內容涉及登入或驗證，不會替你操作，請在視窗中處理）' : ''}`);
+  const found = arr(r.buttons).length ? `（找不到可關閉的按鈕，畫面上的按鈕：${r.buttons.join('、')}）` : '';
+  s.log?.(`國泰世華銀行：明細頁有公告${r.clicked ? '，已按關閉' : r.blocked ? '（內容涉及登入或驗證，不會替你操作，請在視窗中處理）' : found}`);
   if (r.clicked) await s.page.waitForFunction(pageNoDialog, { timeout: 5000 }).catch(() => { throw new BankError('國泰世華明細頁公告未能關閉，未更新資料。', 'CATHAY_DIALOG'); });
 }
 async function chooseCathayComboboxOption(s, kind, expected) {
@@ -460,7 +474,12 @@ async function chooseCathayComboboxOption(s, kind, expected) {
   await dismissCathayDetailDialog(s);
   await page.focus(`[data-cathay-combobox="${kind}"]`);
   await page.keyboard.press('ArrowDown'); // opens the menu (an account / period list, not a login control)
-  await page.waitForFunction(pageHasOptions, { timeout: 5000 });
+  try { await page.waitForFunction(pageHasOptions, { timeout: 4000 }); } catch {
+    // a late notice may have taken the focus: close it, then open the same menu with the mouse
+    await dismissCathayDetailDialog(s);
+    if ((await page.evaluate(pageComboboxCovered, kind)) !== true) await page.click(`[data-cathay-combobox-control="${kind}"]`);
+    await page.waitForFunction(pageHasOptions, { timeout: 5000 });
+  }
   if (!(await page.evaluate(pageSelectOption, kind, expected))) throw new BankError('國泰世華交易頁面找不到指定帳號或期間，未更新資料。', 'CATHAY_FORMAT');
   await page.waitForFunction(pageComboboxShows, { timeout: 5000 }, kind, expected);
 }
@@ -497,7 +516,8 @@ async function scrapeDeposits(s) {
       transactions.push({ acctNo: acct.acctNo, response });
     } catch (e) {
       if (e?.needUser || e?.fatal || s.browser?.connected === false || BROWSER_GONE.test(str(e?.message))) throw e;
-      s.log?.(`國泰世華銀行：臺幣帳戶末四碼 ${str(acct.acctNo).slice(-4)} 的交易明細讀取失敗，已略過（${e instanceof BankError ? e.message : str(e?.name || 'Error')}）`);
+      const why = e instanceof BankError ? e.message : `${str(e?.name || 'Error')}${e?.message ? `: ${maskCathayText(e.message).slice(0, 80)}` : ''}`;
+      s.log?.(`國泰世華銀行：臺幣帳戶末四碼 ${str(acct.acctNo).slice(-4)} 的交易明細讀取失敗，已略過（${why}）`);
     }
   }
   return { accounts: list, transactions };

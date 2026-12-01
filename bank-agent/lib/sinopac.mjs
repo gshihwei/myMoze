@@ -27,7 +27,10 @@ const LABELS = {
 };
 export const ANDROID_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UP1A.231105.003) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const VIEWPORT = { width: 430, height: 860, isMobile: true };
-const LOGIN_WAIT_MS = 180000, REQUEST_TIMEOUT = 20000;
+const LOGIN_WAIT_MS = 180000, REQUEST_TIMEOUT = 20000, PAGE_READY_MS = 8000;
+// A busy answer is retried this many times, waiting longer each time.
+const BUSY_RETRIES = 2, RETRY_DELAY_MS = 1500, POST_LOGIN_WAIT_MS = 800;
+const delay = ms => new Promise(r => setTimeout(r, ms));
 // --full: how far back deposits and statements are asked for; this many empty periods in a row mean there is nothing older.
 const FULL_MONTHS = 24, FULL_BILL_MONTHS = 12, EMPTY_PERIODS = 2;
 const USER_ID_SELECTOR = 'input[placeholder="ID"], input[placeholder*="身分證"]';
@@ -163,7 +166,7 @@ export function readSinopacResponse(apiPath, r) {
   if (header === 'TIMEOUT' || /尚未登入|登入逾時|session/i.test(message)) throw SESSION_EXPIRED();
   if (card && flatten(p).some(x => isNoCreditCardMessage(x.Message))) return undefined;
   if (card && message === '查無消費紀錄') return p;
-  if (header !== 'SUCCESS') throw apiError(`永豐銀行 ${name} API 回傳錯誤：${message.slice(0, 120)}。`, /系統忙碌|稍後再試/.test(message));
+  if (header !== 'SUCCESS') throw apiError(`永豐銀行 ${name} API 回傳錯誤：${message.slice(0, 120)}。`, /系統忙[碌線]|稍後再試/.test(message));
   return p;
 }
 // SinoCard JSON APIs: { ResultCode: '00', ResultMessage, Result }. undefined: LatestTx says the user holds no credit card.
@@ -192,16 +195,23 @@ function storeSetCookies(map, headers) {
 
 // ---- the logged-in session, used with Node's fetch (the Edge window is already closed) ----
 export class SinopacClient {
-  constructor(cookieHeader, userId, fetchImpl = fetch) { this.cookie = cookieHeader; this.cardCookies = cookieMap(cookieHeader); this.userId = userId; this.customerId = userId; this.fetch = fetchImpl; }
+  constructor(cookieHeader, userId, fetchImpl = fetch, { retryDelayMs = RETRY_DELAY_MS, log } = {}) { this.cookie = cookieHeader; this.cardCookies = cookieMap(cookieHeader); this.userId = userId; this.customerId = userId; this.fetch = fetchImpl; this.retryDelayMs = retryDelayMs; this.log = log; }
   async send(apiPath, init) {
     let res; try { res = await this.fetch.call(globalThis, `${MOBILE_HOST}${apiPath}`, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT) }); } catch (e) {
       return { ok: false, status: 0, timedOut: e?.name === 'TimeoutError' || e?.name === 'AbortError' };
     }
     return { res, ok: res.ok, status: res.status, contentType: res.headers?.get?.('content-type') ?? '', text: await res.text() };
   }
+  // Read-only queries: a busy or unreachable bank (e.transient) is asked again.
   async post(apiPath, body = '') {
-    const r = await this.send(apiPath, { method: 'POST', body, headers: { Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Cookie: this.cookie, Referer: `${MOBILE_HOST}/m/m_home.aspx`, 'User-Agent': ANDROID_USER_AGENT, 'X-Requested-With': 'XMLHttpRequest' } });
-    return readSinopacResponse(apiPath, r);
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.send(apiPath, { method: 'POST', body, headers: { Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Cookie: this.cookie, Referer: `${MOBILE_HOST}/m/m_home.aspx`, 'User-Agent': ANDROID_USER_AGENT, 'X-Requested-With': 'XMLHttpRequest' } });
+      try { return readSinopacResponse(apiPath, r); } catch (e) {
+        if (e?.transient !== true || attempt >= BUSY_RETRIES) throw e;
+        step(this.log, `${labelOf(apiPath)} 暫時忙線，稍後重試…`);
+        await delay(this.retryDelayMs * (attempt + 1));
+      }
+    }
   }
   async postSinoCard(apiPath, content, userId = this.customerId) {
     const r = await this.send(apiPath, { method: 'POST', headers: { Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/json', Cookie: [...this.cardCookies].map(([k, v]) => `${k}=${v}`).join('; '), Referer: `${MOBILE_HOST}/m/SinoCard/Account/UnbilledTxInquiry`, 'User-Agent': ANDROID_USER_AGENT },
@@ -493,17 +503,22 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-sinopac.json); never gets the login, ID or cookies.
 // launch and fetch are for tests; the default opens a visible Edge window with a throw-away profile and uses Node's fetch.
-export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: fetchImpl = globalThis.fetch, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, full = false } = {}) {
+export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: fetchImpl = globalThis.fetch, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, retryDelayMs = RETRY_DELAY_MS, postLoginWaitMs = POST_LOGIN_WAIT_MS, full = false } = {}) {
+  // waits (a while, never failing) for the page's own scripts to finish
+  const pageReady = page => page.waitForFunction?.(() => document.readyState === 'complete', { timeout: PAGE_READY_MS }).catch(() => undefined);
   async function login(cfg) {
     const { browser, page, close } = await launch('sinopac', { headless: false, viewport: VIEWPORT, userAgent: ANDROID_USER_AGENT });
     try {
       step(log, '開啟行動網銀'); await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.waitForSelector?.(USER_ID_SELECTOR, { timeout: 30000 }).catch(() => undefined);
+      await pageReady(page); // the login page's own ready handlers would undo or miss an earlier fill
       const filled = await fillLogin(page, cfg).catch(() => ({}));
       if (!filled.userId || !filled.account || !filled.password) step(log, '找不到完整的登入欄位，請在視窗中自行輸入身分證字號、使用者代碼與網路密碼');
       log?.('永豐銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…');
       await waitForManualLogin(browser, () => isLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '永豐銀行' });
-      await page.waitForFunction?.(() => document.readyState !== 'loading', { timeout: 8000 }).catch(() => undefined);
+      // the home page finishes setting up the session cookies after it appears
+      await pageReady(page);
+      if (postLoginWaitMs > 0) await delay(postLoginWaitMs);
       return await page.cookies();
     } catch (e) {
       if (e?.needUser || e instanceof BankError) throw e;
@@ -518,12 +533,22 @@ export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: f
       const cookie = sinopacCookieHeader(await login(cfg));
       if (!cookie) throw SESSION_EXPIRED();
       step(log, '登入成功，已關閉視窗，讀取存款與信用卡');
-      const client = new SinopacClient(cookie, cfg.userId.trim().toUpperCase(), fetchImpl);
+      const client = new SinopacClient(cookie, cfg.userId.trim().toUpperCase(), fetchImpl, { retryDelayMs, log });
+      // Deposits and cards are read separately: one that the bank refuses is skipped; both failing fails the sync.
+      const failed = [], parts = {};
+      const read = async (key, what, fn) => {
+        try { parts[key] = await fn(); } catch (e) {
+          if (e?.needUser || !(e instanceof BankError)) throw e;
+          failed.push(e); step(log, `${what}讀取失敗，已略過（${e.message}）`);
+        }
+      };
       let raw;
       try {
-        const deposits = await fetchDeposits(client, now, { full, log });
-        const creditCard = await fetchCreditCard(client, { full, log });
-        raw = maskIdentity({ deposits, creditCard }, [client.userId, client.customerId]); // bank responses only: no ID, password or cookies
+        await read('deposits', '存款', () => fetchDeposits(client, now, { full, log }));
+        await read('creditCard', '信用卡', () => fetchCreditCard(client, { full, log }));
+        // Also fail when the deposits failed and there is no card: an empty account list must not replace the last good one.
+        if (failed.length === 2 || (failed.length && parts.creditCard?.hasValidCard === false)) throw failed[0];
+        raw = maskIdentity(parts, [client.userId, client.customerId]); // bank responses only: no ID, password or cookies
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
         throw new BankError(`永豐銀行資料格式和預期的不一樣（${str(e?.name || 'Error')}）。可能是網銀改版，請稍後再試。`, 'SINOPAC_FORMAT');

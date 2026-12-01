@@ -256,7 +256,9 @@ test('永豐 --full：連續 2 批空資料或較舊批次報錯就停；解析�
   const refused = fakeSinopac({ deposit: i => (i === 2 ? [{ Header: 'FAIL', Message: '超過查詢期間', SubInfo: [] }] : undefined), bill: m => (m === '202607' ? [{ Header: 'FAIL', Message: '無法查詢', SubInfo: [] }] : undefined) });
   assert.equal((await run(refused)).tx.length, 2); assert.equal(refused.deposits.length, 3); assert.equal(refused.bills.at(-1), '202607');
   await assert.rejects(run(fakeSinopac({ deposit: i => (i === 3 ? [{ Header: 'TIMEOUT', SubInfo: [] }] : undefined) })), e => e.needUser && e.code === 'SINOPAC_SESSION');
-  await assert.rejects(run(fakeSinopac({ deposit: i => (i === 0 ? [{ Header: 'FAIL', Message: '系統錯誤', SubInfo: [] }] : undefined) })), /系統錯誤/);
+  // the newest period failing drops the deposits only: the card is still read
+  const noDeposits = await run(fakeSinopac({ deposit: i => (i === 0 ? [{ Header: 'FAIL', Message: '系統錯誤', SubInfo: [] }] : undefined) }));
+  assert.deepEqual(noDeposits.accounts.map(a => a.type), ['card']);
 });
 
 // ---- 台新 ----
@@ -349,22 +351,22 @@ function fakeEsun({ search } = {}) {
 }
 const esunNone = { resultCode: '0000', resultBody: { queryDeptTxDtlResult: { detailListData: [] } } };
 
-test('玉山 --full：存款分 8 批、信用卡分頁放寬為 24；不加 --full 是單批與 8 頁；parseEsun 保留舊明細', async () => {
+test('玉山 --full：存款分 12 批、信用卡分頁放寬為 24；不加 --full 是單批與 8 頁；parseEsun 保留舊明細', async () => {
   const { snapshot, parseEsun } = await lib('esun.mjs');
   const normal = fakeEsun(); await snapshot(normal.api);
   assert.deepEqual([normal.searches.length, normal.history.length], [1, 8]);
   const bank = fakeEsun(), snap = await snapshot(bank.api, { full: true });
-  assert.deepEqual([bank.searches.length, bank.history.length], [8, 24]);
+  assert.deepEqual([bank.searches.length, bank.history.length], [12, 24]);
   assert.deepEqual(Object.keys(bank.searches[1]).sort(), ['account', 'count', 'customerInputHashtag', 'endDate', 'startDate', 'startIndex']);
   assert.match(bank.searches[1].startDate, /^\d{4}\/\d{2}\/\d{2}$/);
-  assert.equal(parseEsun(snap, { full: true }).tx.length, 8);
-  assert.ok(parseEsun(snap).tx.length < 8);
+  assert.equal(parseEsun(snap, { full: true }).tx.length, 12);
+  assert.ok(parseEsun(snap).tx.length < 12);
 });
 
 test('玉山 --full：較舊批次失敗或連續 2 批空資料就停，不用預查清單頂替舊批次', async () => {
   const { snapshot, parseEsun } = await lib('esun.mjs');
   const run = async search => { const bank = fakeEsun({ search }), snap = await snapshot(bank.api, { full: true }); return { n: bank.searches.length, desc: parseEsun(snap, { full: true }).tx.map(t => t.desc) }; };
-  assert.deepEqual(await run(i => (i === 2 ? { resultCode: 'E001' } : undefined)), { n: 3, desc: ['批0', '批1'] });
+  assert.deepEqual(await run(i => (i >= 2 ? { resultCode: 'E001' } : undefined)), { n: 4, desc: ['批0', '批1'] }, '失敗的舊批次重試一次後停止');
   assert.deepEqual(await run(i => (i >= 1 ? esunNone : undefined)), { n: 3, desc: ['批0'] });
   assert.deepEqual(await run(i => (i === 0 ? { resultCode: 'E001' } : undefined)).then(r => r.desc.filter(d => d.startsWith('預查'))), ['預查'], '最新一批照舊改用預查清單，超出該批期間的列不重複');
 });
@@ -511,4 +513,277 @@ test('命令列把 --full 傳給 syncBank、每家連接器與 buildFeed', () =>
   assert.ok(cli.includes('createEsun({ log, show, onRaw, full })'));
   assert.match(cli, /buildFeed\(prev, \{ source: bank, name: b\.name, result, error, needUser, full \}\)/);
   assert.match(cli, /開始同步\$\{full \? '（分批回查最久紀錄，可能需要較長時間）' : ''\}/);
+});
+
+// ---- V26.144：實機同步發現的問題 ----
+test('命令列：殘留的 sync.lock（程式已結束）自動清掉；還在執行或看不出 PID 的鎖仍擋下；超過 30 分鐘照舊忽略', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zxb-lock-'));
+  try {
+    const cli = path.join(root, 'bank-agent', 'cli.mjs'), lock = path.join(tmp, 'sync.lock'), env = { ...process.env, ZXB_BANK_DIR: tmp };
+    // no bank is set up, so a sync that gets past the lock stops at once without any network
+    const sync = () => { const r = spawnSync(process.execPath, [cli, 'sync'], { env, encoding: 'utf8' }); return { status: r.status, out: r.stdout + r.stderr }; };
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    fs.writeFileSync(lock, String(dead));
+    const stale = sync();
+    assert.doesNotMatch(stale.out, /另一個同步正在執行/); assert.match(stale.out, new RegExp(`PID ${dead}[\\s\\S]*還沒設定任何銀行`));
+    assert.equal(fs.existsSync(lock), false);
+    for (const text of [String(process.pid), '', 'abc', '0', '-5']) {
+      fs.writeFileSync(lock, text);
+      const r = sync(); assert.equal(r.status, 1, text); assert.match(r.out, /另一個同步正在執行/, text);
+      assert.equal(fs.readFileSync(lock, 'utf8'), text, '別人的鎖不動');
+    }
+    fs.writeFileSync(lock, String(process.pid)); const old = new Date(Date.now() - 31 * 60e3); fs.utimesSync(lock, old, old);
+    assert.match(sync().out, /還沒設定任何銀行/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('命令列：持有鎖時處理 SIGINT／SIGTERM（刪鎖並以 130／143 結束），結束後移除處理器', () => {
+  const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
+  assert.match(cli, /const stop = code => \(\) => \{ fs\.rmSync\(LOCK\(\), \{ force: true \}\); process\.exit\(code\); \};/);
+  assert.match(cli, /\['SIGINT', stop\(130\)\], \['SIGTERM', stop\(143\)\]/);
+  assert.match(cli, /finally \{\s*for \(const \[name, handler\] of signals\) process\.off\(name, handler\);\s*fs\.rmSync\(LOCK\(\)/);
+});
+
+const ubErr = (RtnCode, RtnDesc) => ({ RespCode: { RtnCode, RtnDesc }, RespBody: {} });
+const ubOk = (RespBody = {}) => ({ RespCode: { RtnCode: '0000' }, RespBody });
+const EH92 = ubErr('EH92', '請確認您的輸入內容是否正確。');
+const ubSync = async answer => {
+  const { createUbot } = await lib('ubot.mjs'), bank = fakeUbot({ answer }), logs = [];
+  const result = await createUbot({ launch: bank.launch, loginPollMs: 1, full: true, log: l => logs.push(l) }).sync(CFG, NOW);
+  return { bank, logs, result, months: bank.of('/IBKF020101').map(c => c.month), dates: bank.of('/IBKF020102').map(c => c.date) };
+};
+
+test('聯邦 --full：帳單期別 EH92 時依 12 → 6 → 4 改試；全部失敗才略過；登出立即停止', async () => {
+  const six = await ubSync((p, b) => (p === '/IBKF020101' && b.month === '12' ? EH92 : undefined));
+  assert.deepEqual(six.months, ['12', '6']);
+  assert.ok(six.logs.includes('聯邦銀行：信用卡帳單期別不支援 month=12，改試較小期數'));
+  assert.ok(!six.logs.some(l => l.includes('略過信用卡帳單期別')));
+  const four = await ubSync((p, b) => (p === '/IBKF020101' && b.month !== '4' ? EH92 : undefined));
+  assert.deepEqual(four.months, ['12', '6', '4']); assert.ok(four.dates.length);
+  const none = await ubSync(p => (p === '/IBKF020101' ? EH92 : undefined));
+  assert.deepEqual([none.months, none.dates], [['12', '6', '4'], []]);
+  assert.ok(none.logs.some(l => l.includes('略過信用卡帳單期別') && l.includes('EH92')));
+  const { createUbot } = await lib('ubot.mjs'), out = fakeUbot({ answer: p => (p === '/IBKF020101' ? ubErr('PS013', '逾時') : undefined) });
+  await assert.rejects(createUbot({ launch: out.launch, loginPollMs: 1, full: true }).sync(CFG, NOW), e => e.needUser && e.code === 'UBOT_SESSION');
+  assert.equal(out.of('/IBKF020101').length, 1);
+});
+
+test('聯邦：往前推算帳單期別保留格式、民國／西元年與分隔符號，日期夾到月底；其他格式不推算', async () => {
+  const { olderUbotBillDates: older } = await lib('ubot.mjs');
+  for (const [list, expected] of [
+    [['202602', '202601'], ['202512', '202511']], [['11501'], ['11412', '11411']], [['2026/01'], ['2025/12', '2025/11']], [['115/01'], ['114/12', '114/11']],
+    [['2026-01'], ['2025-12', '2025-11']], [['115-01'], ['114-12', '114-11']], [['20260331'], ['20260228', '20260131']], [['1150331'], ['1150228', '1150131']],
+  ]) assert.deepEqual(older(list, list.length + 2), expected, list[0]);
+  assert.equal(older(['202611', '202610']).length, 10);
+  for (const bad of ['', 'abc', '2026/11/15', '2026-11-15', '2026年11月', '202613', '20260230', '261115', '2026.11']) assert.deepEqual(older([bad]), [], bad);
+  assert.deepEqual(older([]), []);
+});
+
+test('聯邦 --full：清單不足 12 期時往前推算到 12 期；推算期別第一次失敗就停、連續空帳單也停、重複內容不重收', async () => {
+  const listed = ['20261115', '20261015', '20260915', '20260815'];
+  const base = (p, b) => (p === '/IBKF020101' ? (b.month === '4' ? ubOk({ DateList: listed }) : EH92) : undefined);
+  const all = await ubSync(base);
+  assert.equal(all.dates.length, 12); assert.deepEqual([all.dates[4], all.dates.at(-1)], ['20260715', '20251215']);
+  assert.equal(all.result.tx.filter(t => t.desc === '消費').length, 12);
+  for (const reply of [EH92, ubErr('0002', '查無資料')]) {
+    const stop = await ubSync((p, b) => base(p, b) ?? (p === '/IBKF020102' && b.date === '20260615' ? reply : undefined));
+    assert.equal(stop.dates.at(-1), '20260615'); assert.equal(stop.result.tx.filter(t => t.desc === '消費').length, 5);
+  }
+  const empty = await ubSync((p, b) => base(p, b) ?? (p === '/IBKF020102' && !listed.includes(b.date) ? ubOk({ CardList: [] }) : undefined));
+  assert.equal(empty.dates.length, 10, '4 期有資料 + 6 期空帳單');
+  // a bank that answers an unknown date with the newest statement again must not duplicate its rows
+  const again = ubOk({ CardHeader: { stmtDate: listed[0] }, CardList: [{ cardNo: '1111', txAmt: '10', effectDate: listed[0], txDesc: '消費' }] });
+  const repeat = await ubSync((p, b) => base(p, b) ?? (p === '/IBKF020102' && (b.date === listed[0] || !listed.includes(b.date)) ? again : undefined));
+  assert.equal(repeat.dates.length, 5); assert.equal(repeat.result.tx.filter(t => t.desc === '消費').length, 4);
+  const { createUbot } = await lib('ubot.mjs'), normal = fakeUbot({ answer: p => (p === '/IBKF020101' ? ubOk({ DateList: listed.slice(0, 2) }) : undefined) });
+  await createUbot({ launch: normal.launch, loginPollMs: 1 }).sync(CFG, NOW);
+  assert.equal(normal.of('/IBKF020102').length, 2, '不加 --full 不推算');
+});
+
+test('聯邦：UB511（沒有外匯帳戶）視為沒有資料，不記錄略過訊息', async () => {
+  const { classifyUbotResponse: c, API } = await lib('ubot.mjs');
+  const res = ubErr('UB511', '您尚未開立外匯帳戶。');
+  for (const p of [API.fxTxAccounts, API.fxAccounts]) assert.deepEqual(c(p, res), { ok: true, empty: true, data: res });
+  assert.equal(c(API.fxAccounts, ubErr('X1', '尚未開立外匯帳戶')).empty, true);
+  assert.throws(() => c(API.twdTx, ubErr('UB511', '其他錯誤')), e => e.code === 'UBOT_API');
+  const none = await ubSync(p => (p === '/IBKA010002' || p === '/IBKB050101' ? res : undefined));
+  assert.equal(none.bank.of('/IBKB050102').length, 0);
+  assert.ok(!none.logs.some(l => l.includes('略過') || l.includes('UB511')));
+});
+
+// A tiny stand-in for the detail page's dialog.
+const button = ({ text = '', aria, icon = false } = {}) => ({ innerText: text, icon, clicks: 0, getAttribute: n => (n === 'aria-label' ? aria ?? null : null), click() { this.clicks++; } });
+const cathayDialog = (text, buttons) => ({ offsetParent: {}, innerText: text, querySelectorAll: sel => (sel.startsWith('button.close') ? buttons.filter(b => b.icon) : buttons) });
+// The page function as the browser would run it, with only `document` around it.
+function cathayDismiss(dialog) {
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'cathay.mjs'), 'utf8');
+  const fn = src.slice(src.indexOf('function pageDismissDetailDialog'), src.indexOf('// Would a mouse click'));
+  return new Function('document', `${fn}; return pageDismissDetailDialog();`)({ querySelectorAll: () => (dialog ? [dialog] : []) });
+}
+
+test('國泰世華公告視窗：按確定／OK／關閉圖示，先選關閉類按鈕；登入、驗證類一律不按；找不到時只回報遮罩過的按鈕文字', () => {
+  assert.equal(cathayDismiss(null), null);
+  for (const spec of [{ text: '確定' }, { text: ' O K ' }, { text: '確認' }, { text: '不再提醒' }, { aria: 'Close' }, { icon: true }, { icon: true, text: '╳' }, { icon: true, aria: 'Close dialog' }]) {
+    const b = button(spec);
+    assert.deepEqual(cathayDismiss(cathayDialog('系統維護公告', [b])), { clicked: true, blocked: false }, JSON.stringify(spec)); assert.equal(b.clicks, 1);
+  }
+  for (const [order, picked] of [[['確定', '取消'], '取消'], [['不再提醒', '確定', '關閉'], '關閉']]) {
+    const list = order.map(text => button({ text })); cathayDismiss(cathayDialog('公告', list));
+    assert.deepEqual(list.filter(b => b.clicks).map(b => b.innerText), [picked]);
+  }
+  for (const word of ['登入', '裝置', '驗證', '授權', '接管', '密碼', '轉帳']) {
+    const b = button({ text: '確定' });
+    assert.deepEqual(cathayDismiss(cathayDialog(`請${word}`, [b])), { clicked: false, blocked: true }); assert.equal(b.clicks, 0);
+  }
+  const others = [button({ text: '立即升級' }), button({ text: '帳號 000012345678901 明細查詢說明文件下載' }), button({ icon: true, text: '?' }), button({ aria: '說明' }), button({ text: '第五個' })];
+  const r = cathayDismiss(cathayDialog('公告', others));
+  assert.deepEqual([r.clicked, r.blocked, r.buttons.length], [false, false, 4]);
+  assert.ok(r.buttons.every(x => x.length <= 12 && !/\d{4}/.test(x))); assert.equal(others.reduce((n, b) => n + b.clicks, 0), 0);
+});
+
+test('國泰世華選單：ArrowDown 打不開時再關公告、點選單開啟；選單被擋住就不點；讀取失敗記下原因（長號碼遮罩）', async () => {
+  const cb = await lib('cathay.mjs'), ACCT = '12345678909001';
+  const run = async ({ covered = false } = {}) => {
+    const events = [], logs = [], listeners = {}; let open = false, url = cb.LOGIN_URL;
+    const emit = (ev, x) => (listeners[ev] || []).slice().forEach(f => f(x));
+    const page = {
+      goto: async u => { url = u; if (![cb.LOGIN_URL, cb.DEPOSIT_OVERVIEW_URL, cb.LOGOUT_URL].includes(u)) throw new Error('略過'); },
+      url: () => (url === cb.LOGIN_URL ? `${cb.ORIGIN}/MyBank/Quicklinks/Home` : url),
+      waitForSelector: async () => {}, focus: async () => {}, keyboard: { press: async k => { events.push(k); } },
+      click: async sel => { events.push(`click ${sel}`); open = true; },
+      waitForFunction: async (fn, opts) => { if (fn.name !== 'pageHasOptions') return; events.push(`wait ${opts.timeout}`); if (!open) throw Object.assign(new Error('Waiting failed: 000012345678901'), { name: 'TimeoutError' }); },
+      on: (ev, f) => { (listeners[ev] ||= []).push(f); }, off: (ev, f) => { listeners[ev] = (listeners[ev] || []).filter(x => x !== f); },
+      evaluate: async fn => {
+        if (fn.name === 'pageScrapeDomAccounts') return { accounts: [{ acctNo: ACCT, balance: 1 }], unparsedCount: 0 };
+        if (fn.name === 'pageClickAccountButton') {
+          const req = { method: () => 'POST', url: () => cb.API.depositTx, postData: () => JSON.stringify({ content: { queryFilters: [{ accountNumber: ACCT, startDate: daysAgo(29), endDate: daysAgo(0) }] } }) };
+          emit('request', req); emit('response', { request: () => req, status: () => 200, json: async () => ({ returnCode: '0000', content: { datas: [{ accountNumber: ACCT, queryStatus: 'NoData', details: [] }] } }) });
+          return true;
+        }
+        if (fn.name === 'pageDismissDetailDialog') { events.push('dismiss'); return null; }
+        if (fn.name === 'pageComboboxCovered') return covered;
+        return true;
+      },
+    };
+    const launch = async () => ({ browser: { connected: true }, page, close: async () => {} });
+    await cb.createCathay({ launch, loginPollMs: 1, pollMs: 1, settleQuietMs: 1, log: l => logs.push(l) }).sync(CFG).catch(() => undefined);
+    return { events, logs };
+  };
+  const ok = await run();
+  assert.deepEqual(ok.events.slice(0, 6), ['dismiss', 'ArrowDown', 'wait 4000', 'dismiss', 'click [data-cathay-combobox-control="period"]', 'wait 5000']);
+  const blocked = await run({ covered: true });
+  assert.ok(!blocked.events.some(e => e.startsWith('click')), '上面蓋著東西時不用滑鼠點');
+  assert.ok(blocked.logs.some(l => l.includes('末四碼 9001') && l.includes('TimeoutError: Waiting failed: ****8901')), blocked.logs.join('\n'));
+  assert.ok(blocked.logs.every(l => !l.includes('000012345678901')));
+});
+
+test('玉山 --full：每批約 2 個月共 12 批，由近而遠連續不重疊', async () => {
+  const { snapshot } = await lib('esun.mjs'), { addDays } = await lib('util.mjs'), bank = fakeEsun();
+  await snapshot(bank.api, { full: true });
+  assert.equal(bank.searches.length, 12);
+  const iso = d => d.replace(/\//g, '-');
+  for (const [i, s] of bank.searches.entries()) {
+    const span = (Date.parse(iso(s.endDate)) - Date.parse(iso(s.startDate))) / 864e5;
+    assert.ok(span >= 57 && span <= 62, `${s.startDate}～${s.endDate}`);
+    if (i) assert.equal(iso(s.endDate), addDays(iso(bank.searches[i - 1].startDate), -1));
+  }
+});
+
+test('玉山 --full：舊批次 0999 時重設流程重試一次；仍失敗記下銀行說明；最新一批失敗也記錄', async () => {
+  const { snapshot } = await lib('esun.mjs');
+  const bad = { resultCode: '0999', resultDescription: '查詢區間錯誤 12345678901234' };
+  const run = async search => {
+    const bank = fakeEsun({ search }), calls = [], logs = [], portal = bank.api.portal;
+    bank.api.portal = (p, b, r) => { calls.push([p.split('/').at(-1), Boolean(r)]); return portal(p, b, r); };
+    await snapshot(bank.api, { full: true, log: l => logs.push(l) });
+    return { bank, calls, logs };
+  };
+  const once = await run(i => (i === 1 ? bad : undefined));
+  assert.equal(once.bank.searches.length, 13); assert.deepEqual(once.bank.searches[2], once.bank.searches[1]);
+  const second = once.calls.map(c => c[0]).indexOf('queryTWTransactionDetail') + 1;
+  assert.deepEqual(once.calls.slice(second, second + 4), [['queryTWTransactionDetail', false], ['init', true], ['preQueryTWTransactionDetail', false], ['queryTWTransactionDetail', false]]);
+  assert.ok(!once.logs.some(l => l.includes('停止往更舊查詢')));
+  const twice = await run(i => (i >= 1 ? bad : undefined));
+  assert.equal(twice.bank.searches.length, 3);
+  assert.ok(twice.logs.some(l => l.includes('停止往更舊查詢（0999 查詢區間錯誤 …1234）')));
+  const newest = await run(i => (i === 0 ? bad : undefined));
+  assert.ok(newest.logs.some(l => l.includes('明細查詢回傳 0999 查詢區間錯誤 …1234，改用預查明細')));
+  assert.equal(newest.bank.searches.length, 12, '最新一批不重試');
+});
+
+test('玉山：txnFlowToken 在最外層或 header 都會記下，空值不覆蓋', async () => {
+  const { postPortal } = await lib('esun.mjs'), saved = { window: globalThis.window, fetch: globalThis.fetch };
+  const replies = [{ header: { txnFlowToken: 'H1' } }, { header: { txnFlowToken: '' } }, { txnFlowToken: 'T2' }], sent = [];
+  try {
+    globalThis.window = { mibApiService: { uuid: 'u' } };
+    globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body).header.txnFlowToken); return { status: 200, text: async () => JSON.stringify(replies.shift()) }; };
+    const page = { evaluate: (fn, ...args) => fn(...args) };
+    for (let i = 0; i < 3; i++) await postPortal(page, 'x', {});
+    assert.deepEqual(sent, ['', 'H1', 'H1']); assert.equal(globalThis.window.mibApiService.txnFlowToken, 'T2');
+  } finally { globalThis.window = saved.window; globalThis.fetch = saved.fetch; }
+});
+
+test('中信：錯誤訊息保留原句並附上端點、錯誤代碼與遮罩過的說明；記錄登入與讀取步驟', async () => {
+  const { createCtbc } = await lib('ctbc.mjs');
+  const failing = (resource, reply) => { const bank = fakeCtbc(); return async (url, init) => (String(init.body).includes(resource) ? { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(reply) } : bank.fetcher(url, init)); };
+  const fail = async (resource, reply) => { const logs = []; const e = await createCtbc({ fetcher: failing(resource, reply), log: l => logs.push(l) }).sync(ctbcCfg).then(() => assert.fail('應該失敗'), x => x); return { e, logs }; };
+  const login = await fail('/twrbm-general/ot001/010', { sys: 'SVC', code: '9999', desc: '系統維護中' });
+  assert.equal(login.e.message, '中國信託資料同步暫時無法完成（twrbm-general/ot001/010：SVC/9999 系統維護中）。'); assert.equal(login.e.name, 'BankError');
+  assert.deepEqual(login.logs, ['中國信託：登入中']);
+  const dep = await fail('/twrbm-deposit/qu001/010', { statusCode: 'E500', message: `客戶 A123456789 帳號 123456789012 ${'長'.repeat(100)}` });
+  assert.match(dep.e.message, /^中國信託資料同步暫時無法完成（twrbm-deposit\/qu001\/010：E500 客戶 \[身分證已遮罩\] 帳號 \[號碼已遮罩\] 長+）。$/);
+  assert.ok(dep.e.message.length < 130); assert.deepEqual(dep.logs, ['中國信託：登入中', '中國信託：讀取存款與信用卡']);
+  assert.equal((await fail('/twrbm-deposit/qu001/010', { success: false })).e.message, '中國信託資料同步暫時無法完成。');
+});
+
+const spBusy = [{ Header: 'FAIL', Message: '系統忙線中，請稍後再試[E]', SubInfo: [] }];
+function spRun(busy) {
+  const bank = fakeSinopac(), paths = [], logs = []; let raw;
+  const count = n => paths.filter(p => p === n).length;
+  const fetch = async (url, init) => {
+    const name = new URL(url).pathname.split('/').at(-1); paths.push(name);
+    return busy(name, count(name)) ? { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(spBusy) } : bank.fetch(url, init);
+  };
+  const run = async () => (await lib('sinopac.mjs')).createSinopac({ launch: bank.launch, fetch, loginPollMs: 1, retryDelayMs: 0, postLoginWaitMs: 0, log: l => logs.push(l), onRaw: d => { raw = d; } }).sync(CFG, NOW);
+  return { run, logs, raw: () => raw, count };
+}
+
+test('永豐：系統忙線重試最多 2 次後成功', async () => {
+  const { readSinopacResponse, API } = await lib('sinopac.mjs');
+  assert.throws(() => readSinopacResponse(API.depositAccounts, { ok: true, status: 200, contentType: 'application/json', text: JSON.stringify(spBusy) }), e => e.transient === true && e.code === 'SINOPAC_BUSY');
+  const t = spRun((n, i) => n === 'ws_bankbal.ashx' && i <= 2), r = await t.run();
+  assert.equal(t.count('ws_bankbal.ashx'), 3); assert.deepEqual(r.accounts.map(a => a.type), ['bank', 'card']);
+  assert.equal(t.logs.filter(l => l === '永豐銀行：存款總覽 暫時忙線，稍後重試…').length, 2);
+});
+
+test('永豐：存款或信用卡其中一項失敗仍保留另一項；兩項都失敗才整次失敗（拋出第一個錯誤）', async () => {
+  const dep = spRun(n => n === 'ws_bankbal.ashx'), a = await dep.run();
+  assert.equal(dep.count('ws_bankbal.ashx'), 3); assert.deepEqual(a.accounts.map(x => x.type), ['card']);
+  assert.deepEqual(Object.keys(dep.raw()), ['creditCard']);
+  assert.ok(dep.logs.some(l => l.startsWith('永豐銀行：存款讀取失敗，已略過（') && l.includes('系統忙線中')));
+  const card = spRun(n => n === 'ws_cardsum.ashx'), b = await card.run();
+  assert.deepEqual(b.accounts.map(x => x.type), ['bank']); assert.deepEqual(Object.keys(card.raw()), ['deposits']);
+  const both = spRun(n => n === 'ws_bankbal.ashx' || n === 'ws_cardsum.ashx');
+  await assert.rejects(both.run(), /存款總覽.*系統忙線中/); assert.equal(both.raw(), undefined);
+});
+
+test('永豐：存款失敗又沒有信用卡時不存空的帳戶清單，回報存款錯誤', async () => {
+  const { createSinopac } = await lib('sinopac.mjs'), bank = fakeSinopac();
+  const reply = o => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(o) });
+  const fetch = async (url, init) => (url.includes('ws_bankbal') ? reply(spBusy) : url.includes('ws_cardsum') ? reply([{ Header: 'FAIL', Message: '您目前無有效信用卡', SubInfo: [] }]) : bank.fetch(url, init));
+  await assert.rejects(createSinopac({ launch: bank.launch, fetch, loginPollMs: 1, retryDelayMs: 0, postLoginWaitMs: 0 }).sync(CFG, NOW), /系統忙線中/);
+});
+
+test('永豐登入：帶入帳密前與取 Cookie 前都等頁面載入完成（逾時也繼續）', async () => {
+  const { createSinopac } = await lib('sinopac.mjs'), bank = fakeSinopac(), events = [];
+  const launch = async () => {
+    const got = await bank.launch(), { page } = got, { evaluate, cookies } = page;
+    page.waitForFunction = async fn => { events.push(String(fn).includes("'complete'") ? 'ready' : 'other'); throw new Error('timeout'); };
+    page.evaluate = (fn, arg) => { if (arg) events.push('fill'); return evaluate(fn, arg); };
+    page.cookies = () => { events.push('cookies'); return cookies(); };
+    return got;
+  };
+  const start = Date.now();
+  await createSinopac({ launch, fetch: bank.fetch, loginPollMs: 1, postLoginWaitMs: 30 }).sync(CFG, NOW);
+  assert.deepEqual(events, ['ready', 'fill', 'ready', 'cookies']); assert.ok(Date.now() - start >= 25);
 });

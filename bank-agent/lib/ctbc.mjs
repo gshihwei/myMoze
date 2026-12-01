@@ -53,6 +53,13 @@ function isVerificationResponse(r) {
 }
 function isNoCreditCardMessage(v) { if (typeof v !== 'string') return false; const m = v.replace(/\s+/g, '').replace(/^\d{4}[:：]/, ''); return /^(?:您)?(?:目前)?(?:(?:尚未|未|沒有|無)(?:持有|申辦|申請)?(?:本行)?信用卡|沒有(?:本行)?有效卡|非(?:本行)?(?:信用卡)?(?:持卡人|卡友)|非(?:本行)?信用卡客戶)(?=[，,。.!！；;]|$)/.test(m); }
 const isNoCreditCardCode = r => str(r.sys || r.systemId) === 'SVC' && str(r.code) === '9902';
+// Which call failed and the bank's own error code and text, without ID numbers or long numbers (safe for the log).
+const safeText = v => str(v).replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, '[號碼已遮罩]').replace(/\s+/g, ' ').trim().slice(0, 60);
+function errorDetail(r, resource) {
+  const codes = [r.sys || r.systemId, r.code, r.statusCode].map(safeText).filter(Boolean).join('/'), text = safeText(r.desc || r.message);
+  const detail = [codes, text].filter(Boolean).join(' ');
+  return detail ? `（${str(resource).replace(/^\/+/, '') || 'api'}：${detail}）` : '';
+}
 
 class Session {
   constructor(fetcher, deviceCode, seed, opts) { this.fetcher = fetcher; this.deviceCode = deviceCode; this.deviceIxd = deviceCode.replace(/-/g, ''); this.seed = seed || ''; this.opts = opts; this.clientNo = Date.now().toString(); this.accessToken = ''; this.xAuthToken = ''; this.transactionToken = 'mfpInit'; this.loggedIn = false; this.haveCC = ''; }
@@ -138,7 +145,7 @@ class Session {
     if (isTwo) throw EXPIRED();
     if (isVerificationResponse(r)) throw new NeedUserError('中國信託登入需要重新驗證，請先到官方 App 完成驗證。', 'CTBC_VERIFY_IN_APP');
     if (isLogin && /密碼|代號|身分證|錯誤/.test(str(r.desc || r.message))) throw new NeedUserError(`中國信託登入失敗：${str(r.desc || r.message).slice(0, 200)}（請確認帳號密碼，執行 node cli.mjs setup 更新）`, 'CTBC_LOGIN_FAILED');
-    throw new BankError('中國信託資料同步暫時無法完成。');
+    throw new BankError(`中國信託資料同步暫時無法完成${errorDetail(r, resource)}。`);
   }
 }
 
@@ -242,7 +249,8 @@ export function createCtbc({ fetcher = globalThis.fetch.bind(globalThis), intera
       const s = new Session(fetcher, deviceCode, cfg.deviceSeed, { interact, onDeviceSeed: seed => onDevice?.({ deviceCode, deviceSeed: seed }) });
       const req = (r, d) => s.resource(r, d);
       try {
-        await s.bootstrap(); await s.login(cfg);
+        log?.('中國信託：登入中'); await s.bootstrap(); await s.login(cfg);
+        log?.('中國信託：讀取存款與信用卡');
         const depositOverview = await s.resource(R.depositOverview, {}), depositTransactions = await fetchDepositTransactions(s, depositOverview, { full, log });
         const bills = s.haveCC === '0' ? undefined : await s.resource(R.cardBills, {});
         const noCard = !bills || (!isVerificationResponse(bills) && (isNoCreditCardMessage(bills.message) || isNoCreditCardCode(bills) || (Array.isArray(data(bills).cardDataList) && !data(bills).cardDataList.length && isRecord(data(bills).billData) && !Object.keys(data(bills).billData).length)));

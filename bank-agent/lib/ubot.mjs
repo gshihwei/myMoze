@@ -93,6 +93,24 @@ export function ubotDateRange(now = new Date()) {
   return { startDay, endDay, beginDate: startDay.replace(/-/g, ''), endDate: endDay.replace(/-/g, '') };
 }
 
+// Statement dates older than the listed ones, month by month, written like the newest one (list[0]): YYYYMM, YYY/MM,
+// YYYY-MM, YYYYMMDD or YYYMMDD (ROC years stay ROC; a day is clamped to the month's end). Any other shape → none.
+export function olderUbotBillDates(list, total = FULL_BILLS) {
+  const read = v => {
+    const m = /^(\d{3,4})([/-]?)(\d{2})(\d{2})?$/.exec(str(v)); if (!m || (m[2] && m[4])) return undefined;
+    const [, y, sep, mo, d] = m, year = Number(y) + (y.length === 3 ? 1911 : 0), month = Number(mo), day = d === undefined ? undefined : Number(d);
+    if (year < 2000 || year > 2200 || month < 1 || month > 12 || (day !== undefined && (day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()))) return undefined;
+    return { shape: `${y.length}${sep}${day === undefined ? '' : 'd'}`, width: y.length, sep, day, index: year * 12 + month - 1 };
+  };
+  const first = read(list[0]); if (!first) return [];
+  const oldest = Math.min(...list.map(read).filter(x => x?.shape === first.shape).map(x => x.index));
+  return Array.from({ length: Math.max(0, total - list.length) }, (_, k) => {
+    const index = oldest - k - 1, year = Math.floor(index / 12), month = index % 12 + 1;
+    const day = first.day === undefined ? '' : String(Math.min(first.day, new Date(Date.UTC(year, month, 0)).getUTCDate())).padStart(2, '0');
+    return `${String(first.width === 3 ? year - 1911 : year).padStart(first.width, '0')}${first.sep}${String(month).padStart(2, '0')}${day}`;
+  });
+}
+
 // ---- bank API responses ----
 // res is the bank's { RespCode: { RtnCode, RtnDesc, Time }, RespBody } (axios res.data).
 export function classifyUbotResponse(apiPath, res) {
@@ -101,6 +119,8 @@ export function classifyUbotResponse(apiPath, res) {
   if (SESSION_CODES.has(code)) throw SESSION_EXPIRED();
   if (code === '0000') return { ok: true, data: res };
   if (apiPath === API.cardSummary && (code === '0021' || NO_CARD_TEXT.test(desc))) return { noCreditCard: true, data: res };
+  // (UB511) 您尚未開立外匯帳戶: a customer without a foreign-currency account, not a failure
+  if ((code === 'UB511' && (apiPath === API.fxTxAccounts || apiPath === API.fxAccounts)) || /尚未開立外匯/.test(desc)) return { ok: true, empty: true, data: res };
   if (EMPTY_CODES.has(code) || EMPTY_TEXT.test(desc)) return { empty: true, data: res };
   throw new BankError(`聯邦銀行 API ${label(apiPath)} 回傳錯誤：${code ? `(${code})` : ''}${desc.slice(0, 120) || '未說明的錯誤'}。`, 'UBOT_API');
 }
@@ -164,16 +184,31 @@ async function fetchUbot(post, log, now, full) {
   if (summary?.noCreditCard) raw.card = { hasCreditCard: false };
   else {
     const card = raw.card = { hasCreditCard: true, summary: summary?.data ?? null, billDates: null, bills: [], unbilled: null };
-    const dates = await optional('信用卡帳單期別', () => request(API.billDates, { month: full ? String(FULL_BILLS) : '4' }));
+    // --full asks for as many periods as possible; a bank that refuses the number (EH92) is asked for fewer.
+    const months = full ? [String(FULL_BILLS), '6', '4'] : ['4'];
+    const dates = await optional('信用卡帳單期別', async () => {
+      for (const [i, month] of months.entries()) {
+        try { return await request(API.billDates, { month }); } catch (e) {
+          if (fatal(e) || i === months.length - 1) throw e;
+          step(log, `信用卡帳單期別不支援 month=${month}，改試較小期數`);
+        }
+      }
+    });
     card.billDates = dates?.data ?? null;
     const list = dates?.ok ? [...new Set(arr(body(dates.data).DateList).map(d => str(d).trim()).filter(Boolean))].slice(0, full ? FULL_BILLS : MAX_BILLS) : [];
+    // --full with a short list: also try the months before it
+    const guessed = full && list.length ? olderUbotBillDates(list) : [], seen = new Set();
     let emptyBills = 0;
-    for (const [i, date] of list.entries()) {
+    for (const [i, date] of [...list, ...guessed].entries()) {
       if (full) log?.(`聯邦銀行：查詢信用卡 ${date} 帳單`);
       const b = await optional(`信用卡 ${date} 帳單`, () => request(API.bill, { date }));
+      const rows = b?.ok ? arr(body(b.data).CardList) : [], content = rows.length ? JSON.stringify([rec(body(b.data).CardHeader).stmtDate, rows]) : '';
+      // a guessed date ends at the first refusal, or when the bank answers with a statement already read
+      if (i >= list.length && (!b?.ok || seen.has(content))) break;
+      if (content) seen.add(content);
       if (b?.ok) card.bills.push({ date, payload: b.data });
       if (!b && i >= MAX_BILLS) break; // an older statement the bank refuses: nothing older either
-      emptyBills = b?.ok && arr(body(b.data).CardList).length ? 0 : emptyBills + 1; if (full && emptyBills >= EMPTY_BILLS) break;
+      emptyBills = rows.length ? 0 : emptyBills + 1; if (full && emptyBills >= EMPTY_BILLS) break;
     }
     const u = await optional('信用卡未出帳消費', () => request(API.unbilled)); card.unbilled = u?.data ?? null;
   }

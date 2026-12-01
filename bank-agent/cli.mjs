@@ -145,10 +145,26 @@ async function syncBank(supa, secrets, bank, { auto, show, full = false }) {
   if (result) log(`${b.name}：完成，${result.accounts.length} 個帳戶、${result.tx.length} 筆明細`); else log(`${b.name}：${needUser ? '需要你處理' : '失敗'}：${error}`);
   return result ? 0 : needUser ? 2 : 1;
 }
+// Is the process that wrote the lock still running? Only "no such process" counts as dead (EPERM: running as someone else).
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e?.code !== 'ESRCH'; }
+}
 async function cmdSync(secrets, only, opts) {
   fs.mkdirSync(DIR, { recursive: true });
-  try { const st = fs.statSync(LOCK()); if (Date.now() - st.mtimeMs < 30 * 60e3) { say('另一個同步正在執行'); return 1; } } catch { /* no lock */ }
+  let lock; try { lock = fs.statSync(LOCK()); } catch { /* no lock */ }
+  if (lock && Date.now() - lock.mtimeMs < 30 * 60e3) {
+    let text = ''; try { text = fs.readFileSync(LOCK(), 'utf8').trim(); } catch { /* unreadable: treated as in use */ }
+    const pid = /^\d+$/.test(text) ? Number(text) : 0;
+    if (!(pid > 0) || isPidAlive(pid)) { say('另一個同步正在執行'); return 1; }
+    // that sync died or was interrupted before it could remove its lock
+    log(`上次的同步程式（PID ${pid}）已經不在執行，清除殘留的鎖檔`); fs.rmSync(LOCK(), { force: true });
+  }
   fs.writeFileSync(LOCK(), String(process.pid));
+  // Ctrl+C or a stop request skips "finally": remove the lock here too.
+  const stop = code => () => { fs.rmSync(LOCK(), { force: true }); process.exit(code); };
+  const signals = [['SIGINT', stop(130)], ['SIGTERM', stop(143)]];
+  for (const [name, handler] of signals) process.on(name, handler);
   try {
     const banks = (only ? [only] : Object.keys(secrets.banks)).filter(k => BANKS[k]);
     if (only && !secrets.banks[only]) throw new Error(`還沒設定${BANKS[only]?.name || only}：請先執行 node cli.mjs add ${only}`);
@@ -162,7 +178,10 @@ async function cmdSync(secrets, only, opts) {
     const supa = await cloud(secrets); let code = 0;
     for (const k of run) code = Math.max(code, await syncBank(supa, secrets, k, opts));
     return code;
-  } finally { fs.rmSync(LOCK(), { force: true }); }
+  } finally {
+    for (const [name, handler] of signals) process.off(name, handler);
+    fs.rmSync(LOCK(), { force: true });
+  }
 }
 
 function powershell(script, env) {

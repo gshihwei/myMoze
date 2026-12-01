@@ -5,13 +5,15 @@
 // Run, a fresh login each run (no stored cookies), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import fs from 'node:fs';
 import path from 'node:path';
-import { BankError, dateChunks, hasText, isoDate, last4, NeedUserError, num, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { BankError, dateChunks, hasText, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 const PORTAL_URL = 'https://ebank.esunbank.com.tw/esb/';
 const IESC_ORIGIN = 'https://iesc.esunbank.com';
 const MONTHS = 3;
 // --full: how far back deposits are asked for, and how many pages of the last year's card history are read.
 const FULL_MONTHS = 24, HISTORY_PAGES = 8, FULL_HISTORY_PAGES = 24;
+// --full asks two months at a time: the bank refused a three-month period of 92 days (0999).
+const FULL_STEP_MONTHS = 2;
 const BILL_NOT_CLOSED = 'CARD-2026';
 const P = {
   cardInit: 'mib-ccm-portal/ccmB1/ccmB1001/home/init', cardOverview: 'mib-ccm-portal/ccmB1/ccmB1001/home/getCardOverview', depInit: 'mib-ctw-portal/ctw01/ctw01002/home/init',
@@ -78,13 +80,13 @@ async function readRealtime(page) {
   if (!(await page.evaluate(() => { const e = Array.from(document.querySelectorAll('li')).find(i => i.textContent?.trim() === '即時消費紀錄'); e?.click(); return Boolean(e); }))) throw new BankError('玉山即時消費選項不見了。');
   return (await resp).json();
 }
-function postPortal(page, p, body, reset) {
+export function postPortal(page, p, body, reset) {
   return page.evaluate(async (rp, b, r) => {
     const s = window.mibApiService; if (!s?.uuid) throw new Error('E.SUN portal session is missing.'); if (r) s.txnFlowToken = '';
     const txnTime = new Date(Date.now() + 28800000).toISOString().replace('T', ' ').slice(0, 19);
     const res = await fetch(`/esb/${rp}`, { method: 'POST', headers: { 'Content-Type': 'application/json', uniqueKey: s.uuid }, body: JSON.stringify({ header: { txnTime, txnFlowToken: r ? '' : (s.txnFlowToken ?? '') }, requestBody: b }) });
     const text = await res.text(); let d; try { d = JSON.parse(text); } catch { return { resultCode: `HTTP_${res.status}` }; }
-    if (d.txnFlowToken) s.txnFlowToken = d.txnFlowToken; return d;
+    const token = d.txnFlowToken || d.header?.txnFlowToken; if (token) s.txnFlowToken = token; return d;
   }, p, body, Boolean(reset));
 }
 function postIesc(page, p, body) {
@@ -98,6 +100,7 @@ const portalData = v => (v?.resultCode === '0000' ? v.resultBody : undefined);
 const iesc = v => v?.body;
 function iescOk(v, label) { if (v?.body?.rtnCode === 'S') return; const r = v?.body?.rtnCode ?? [v?.status, v?.msg?.join(',')].filter(Boolean).join(' '); throw new BankError(`玉山信用卡 ${label} 查詢失敗（${r || '未知'}）`); }
 function portalOk(v, label) { if (v?.resultCode !== '0000') throw new BankError(`玉山 ${label} 查詢失敗（${v?.resultCode ?? '未知'}）`); }
+const describePortalError = raw => `${raw?.resultCode ?? '未知'}${raw?.resultDescription ? ' ' + maskDigits(raw.resultDescription).slice(0, 80) : ''}`;
 const slashDate = d => { const s = taipeiNow(d); return `${s.getUTCFullYear()}/${String(s.getUTCMonth() + 1).padStart(2, '0')}/${String(s.getUTCDate()).padStart(2, '0')}`; };
 
 // api: the bank page's own calls ({ portal, iesc, realtime }). Exported for tests.
@@ -125,7 +128,7 @@ export async function snapshot(api, { full = false, log } = {}) {
   }
   const start = new Date(); start.setMonth(start.getMonth() - MONTHS);
   const slashed = d => d.replace(/-/g, '/');
-  const ranges = full ? dateChunks({ months: FULL_MONTHS, stepMonths: MONTHS }).map(c => ({ startDate: slashed(c.startDay), endDate: slashed(c.endDay) }))
+  const ranges = full ? dateChunks({ months: FULL_MONTHS, stepMonths: FULL_STEP_MONTHS }).map(c => ({ startDate: slashed(c.startDay), endDate: slashed(c.endDay) }))
     : [{ startDate: slashDate(start), endDate: slashDate(new Date()) }];
   out.tw = await deposits(api, P.twPre, P.twSearch, 'tw', ranges, { full, log }); out.fr = await deposits(api, P.frPre, P.frSearch, 'fr', ranges, { full, log });
   return out;
@@ -146,10 +149,13 @@ async function deposits(api, pre, search, kind, ranges, { full, log }) {
       if (full) step(log, `查詢${who}：${range.startDate}～${range.endDate}`);
       const groups = []; let start = 1, fallback = false;
       for (let i = 0; i < 6; i++) {
-        const raw = await api.portal(search, { account: body.demandDeptAcc || no, ...range, startIndex: start, count: 100, customerInputHashtag: [] });
+        const query = () => api.portal(search, { account: body.demandDeptAcc || no, ...range, startIndex: start, count: 100, customerInputHashtag: [] });
+        let raw = await query();
+        // an older period that is refused gets one more try in a fresh portal flow
+        if (older && i === 0 && raw?.resultCode !== '0000') { await api.portal(P.depInit, {}, true); await api.portal(pre, { account: body.demandDeptAcc || no }); raw = await query(); }
         if (raw?.resultCode !== '0000') {
-          if (older) { step(log, `${who}：停止往更舊查詢（${raw?.resultCode ?? '未知'}）`); return undefined; }
-          fallback = true; break;
+          if (older) { step(log, `${who}：停止往更舊查詢（${describePortalError(raw)}）`); return undefined; }
+          step(log, `${who}：明細查詢回傳 ${describePortalError(raw)}，改用預查明細`); fallback = true; break;
         }
         const g = raw.resultBody?.queryDeptTxDtlResult?.detailListData ?? [], n = g.reduce((s, x) => s + (x.detailInfo?.length ?? 0), 0);
         // only the newest period falls back to the pre-query list: for an older one it would repeat the newest rows

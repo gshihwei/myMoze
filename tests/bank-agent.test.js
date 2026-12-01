@@ -1360,7 +1360,8 @@ test('國泰世華原始碼：沒有自動解驗證碼／OCR、不呼叫 NormalD
   assert.doesNotMatch(src, /captcha|tesseract|\bocr\b|gemma|screenshot|jpeg|recognize/i, '不擷取、不辨識驗證碼');
   assert.doesNotMatch(src, /NormalDataCheck|js-login|submitCathayLoginForm|loginCathay\b/, '不呼叫銀行的登入函式、不按登入鈕');
   assert.doesNotMatch(src, /sendCathayOtp|submitCathayOtp|completeCathayTrustedDeviceSetup|restoreCathayTrustedState|captureCathayTrustedState|dismissCathaySystemMessage|dismissInterstitial|js-otp|DeviceId|TRUSTED_DEVICE|setCookie|\.cookies\(|\.type\(|\bzod\b|scrapeLoans|LoanInq/, '不送 OTP、不設信任裝置、不讀 Cookie、不含貸款');
-  assert.doesNotMatch(src, /\.click\(\s*['"`]/, '不用 page.click 點任何選擇器');
+  assert.deepEqual(src.match(/\.click\(\s*['"`][^;]*;/g), ['.click(`[data-cathay-combobox-control="${kind}"]`);'], '唯一的 page.click：ArrowDown 打不開帳號／期間選單時的備援');
+  const ck = src.indexOf('page.click('); assert.ok(ck > src.indexOf('async function chooseCathayComboboxOption') && ck < src.indexOf('async function scrapeDeposits'));
   assert.equal(src.match(/keyboard\.press/g)?.length, 1); const kb = src.indexOf('keyboard.press');
   assert.ok(kb > src.indexOf('async function chooseCathayComboboxOption') && kb < src.indexOf('async function scrapeDeposits'), '鍵盤只用來展開帳號／期間選單');
   assert.doesNotMatch(src, /from ['"](?!node:|\.\/)/, '沒有新的 npm 套件'); assert.match(src, /from '\.\/browser\.mjs'/); assert.match(src, /from '\.\/util\.mjs'/); assert.match(src, /from 'node:crypto'/); assert.match(src, /all-set-tw/);
