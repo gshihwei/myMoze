@@ -1,0 +1,3 @@
+V26.145（玉山銀行存款查詢日期格式修正與最久 36 個月補查）
+- 修正玉山銀行（`esun`）臺／外幣存款明細查詢 `startDate`／`endDate` 格式由 `YYYY/MM/DD` 改為銀行實際要求的 `YYYYMMDD`（修正原本每次皆回傳 `0999 未知錯誤` 並退回預查明細的問題）。
+- 玉山銀行 `--full` 存款回溯上限依官方 3 年規格放寬至 36 個月（每 3 個月 1 批，共 12 批），並補齊單批超過 100 筆時的續查分頁端點（`continueQueryTWTransactionDetail`／`continueQueryFRTransactionDetail`）。

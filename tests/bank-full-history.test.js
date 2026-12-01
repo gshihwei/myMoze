@@ -329,8 +329,8 @@ test('台新 --full：連續 2 批空資料、2 期沒有帳單或較舊批次�
 });
 
 // ---- 玉山 ----
-function fakeEsun({ search } = {}) {
-  const searches = [], history = [];
+function fakeEsun({ search, more } = {}) {
+  const searches = [], continues = [], history = [];
   const api = {
     realtime: async () => ({ body: { rtnCode: 'S' } }),
     iesc: async (p, b) => {
@@ -344,10 +344,11 @@ function fakeEsun({ search } = {}) {
         const i = searches.push(b) - 1, custom = search?.(i); if (custom) return custom;
         return { resultCode: '0000', resultBody: { queryDeptTxDtlResult: { detailListData: [{ detailInfo: [{ txDate: b.startDate, amount: '10', debitCredit: 'DR', detailTitle: `批${i}` }] }] } } };
       }
+      if (p.endsWith('continueQueryTWTransactionDetail')) { const i = continues.push({ path: p, ...b }) - 1; return more?.(i) ?? esunNone; }
       return { resultCode: '0000' };
     },
   };
-  return { api, searches, history };
+  return { api, searches, continues, history };
 }
 const esunNone = { resultCode: '0000', resultBody: { queryDeptTxDtlResult: { detailListData: [] } } };
 
@@ -358,7 +359,8 @@ test('玉山 --full：存款分 12 批、信用卡分頁放寬為 24；不加 --
   const bank = fakeEsun(), snap = await snapshot(bank.api, { full: true });
   assert.deepEqual([bank.searches.length, bank.history.length], [12, 24]);
   assert.deepEqual(Object.keys(bank.searches[1]).sort(), ['account', 'count', 'customerInputHashtag', 'endDate', 'startDate', 'startIndex']);
-  assert.match(bank.searches[1].startDate, /^\d{4}\/\d{2}\/\d{2}$/);
+  for (const s of [...normal.searches, ...bank.searches]) for (const d of [s.startDate, s.endDate]) assert.match(d, /^\d{8}$/);
+  assert.equal(normal.continues.length + bank.continues.length, 0, '不滿 100 筆不查下一頁');
   assert.equal(parseEsun(snap, { full: true }).tx.length, 12);
   assert.ok(parseEsun(snap).tx.length < 12);
 });
@@ -677,15 +679,44 @@ test('國泰世華選單：ArrowDown 打不開時再關公告、點選單開啟�
   assert.ok(blocked.logs.every(l => !l.includes('000012345678901')));
 });
 
-test('玉山 --full：每批約 2 個月共 12 批，由近而遠連續不重疊', async () => {
-  const { snapshot } = await lib('esun.mjs'), { addDays } = await lib('util.mjs'), bank = fakeEsun();
-  await snapshot(bank.api, { full: true });
+test('玉山 --full：36 個月每 3 個月 1 批共 12 批，由近而遠連續不重疊；送出 YYYYMMDD、記錄顯示 YYYY/MM/DD', async () => {
+  const { snapshot } = await lib('esun.mjs'), { addDays, isoDate, shiftMonths, taipeiDate } = await lib('util.mjs'), bank = fakeEsun(), logs = [];
+  await snapshot(bank.api, { full: true, log: l => logs.push(l) });
   assert.equal(bank.searches.length, 12);
-  const iso = d => d.replace(/\//g, '-');
+  assert.equal(isoDate(bank.searches[0].endDate), taipeiDate());
+  assert.equal(isoDate(bank.searches.at(-1).startDate), shiftMonths(taipeiDate(), -36));
   for (const [i, s] of bank.searches.entries()) {
-    const span = (Date.parse(iso(s.endDate)) - Date.parse(iso(s.startDate))) / 864e5;
-    assert.ok(span >= 57 && span <= 62, `${s.startDate}～${s.endDate}`);
-    if (i) assert.equal(iso(s.endDate), addDays(iso(bank.searches[i - 1].startDate), -1));
+    const start = isoDate(s.startDate), end = isoDate(s.endDate), span = (Date.parse(end) - Date.parse(start)) / 864e5;
+    // clamping to a month's end can move a period by a few days
+    assert.ok(span >= 85 && span <= 94, `${s.startDate}～${s.endDate}`);
+    if (i) assert.equal(end, addDays(isoDate(bank.searches[i - 1].startDate), -1));
+    assert.ok(logs.some(l => l.endsWith(`：${slash(start)}～${slash(end)}`)), `${start}～${end}`);
+  }
+});
+
+test('玉山：不加 --full 送出近 3 個月的 YYYYMMDD', async () => {
+  const { snapshot } = await lib('esun.mjs'), { taipeiDate } = await lib('util.mjs'), bank = fakeEsun();
+  const from = new Date(); from.setMonth(from.getMonth() - 3);
+  await snapshot(bank.api);
+  assert.deepEqual(bank.searches.map(s => [s.startDate, s.endDate]), [[compact(taipeiDate(from)), compact(taipeiDate())]]);
+});
+
+test('玉山：第 2 頁起改呼叫 continueQueryTWTransactionDetail，讀 resultBody.detailListData', async () => {
+  const { snapshot, parseEsun } = await lib('esun.mjs');
+  const groups = (n, title) => [{ detailInfo: Array.from({ length: n }, (_, i) => ({ txDate: compact(daysAgo(1)), amount: '10', debitCredit: 'DR', detailTitle: `${title}${i}` })) }];
+  const ok = resultBody => ({ resultCode: '0000', resultBody });
+  for (const full of [false, true]) {
+    const bank = fakeEsun({
+      search: i => (i === 0 ? ok({ queryDeptTxDtlResult: { detailListData: groups(100, '首頁') } }) : esunNone),
+      // page 2 has the groups directly in resultBody, page 3 in the nested place
+      more: i => (i === 0 ? ok({ detailListData: groups(100, '次頁') }) : ok({ queryDeptTxDtlResult: { detailListData: groups(3, '末頁') } })),
+    });
+    const snap = await snapshot(bank.api, { full }), first = bank.searches[0];
+    assert.deepEqual(bank.continues.map(c => [c.startIndex, c.startDate, c.endDate, c.account, c.count]), [101, 201].map(n => [n, first.startDate, first.endDate, first.account, 100]));
+    assert.ok(bank.continues.every(c => c.path.endsWith('/home/continueQueryTWTransactionDetail')));
+    assert.ok(bank.searches.every(s => s.startIndex === 1), '首頁只用 query 端點');
+    const desc = parseEsun(snap, { full }).tx.map(t => t.desc);
+    assert.deepEqual(['首頁', '次頁', '末頁'].map(x => desc.filter(d => d.startsWith(x)).length), [100, 100, 3]);
   }
 });
 

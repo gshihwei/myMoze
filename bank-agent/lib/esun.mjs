@@ -5,20 +5,21 @@
 // Run, a fresh login each run (no stored cookies), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import fs from 'node:fs';
 import path from 'node:path';
-import { BankError, dateChunks, hasText, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { BankError, dateChunks, hasText, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 const PORTAL_URL = 'https://ebank.esunbank.com.tw/esb/';
 const IESC_ORIGIN = 'https://iesc.esunbank.com';
 const MONTHS = 3;
 // --full: how far back deposits are asked for, and how many pages of the last year's card history are read.
-const FULL_MONTHS = 24, HISTORY_PAGES = 8, FULL_HISTORY_PAGES = 24;
-// --full asks two months at a time: the bank refused a three-month period of 92 days (0999).
-const FULL_STEP_MONTHS = 2;
+const FULL_MONTHS = 36, HISTORY_PAGES = 8, FULL_HISTORY_PAGES = 24;
+// The web bank goes back 3 years and takes up to 6 months per query: --full asks three months at a time.
+const FULL_STEP_MONTHS = 3;
 const BILL_NOT_CLOSED = 'CARD-2026';
 const P = {
   cardInit: 'mib-ccm-portal/ccmB1/ccmB1001/home/init', cardOverview: 'mib-ccm-portal/ccmB1/ccmB1001/home/getCardOverview', depInit: 'mib-ctw-portal/ctw01/ctw01002/home/init',
   twPre: 'mib-ctw-portal/ctw01/ctw01002/home/preQueryTWTransactionDetail', frPre: 'mib-ctw-portal/ctw01/ctw01002/home/preQueryFRTransactionDetail',
   twSearch: 'mib-ctw-portal/ctw01/ctw01002/search/queryTWTransactionDetail', frSearch: 'mib-ctw-portal/ctw01/ctw01002/search/queryFRTransactionDetail',
+  twContinue: 'mib-ctw-portal/ctw01/ctw01002/home/continueQueryTWTransactionDetail', frContinue: 'mib-ctw-portal/ctw01/ctw01002/home/continueQueryFRTransactionDetail',
 };
 
 export function findEdge() {
@@ -101,7 +102,9 @@ const iesc = v => v?.body;
 function iescOk(v, label) { if (v?.body?.rtnCode === 'S') return; const r = v?.body?.rtnCode ?? [v?.status, v?.msg?.join(',')].filter(Boolean).join(' '); throw new BankError(`玉山信用卡 ${label} 查詢失敗（${r || '未知'}）`); }
 function portalOk(v, label) { if (v?.resultCode !== '0000') throw new BankError(`玉山 ${label} 查詢失敗（${v?.resultCode ?? '未知'}）`); }
 const describePortalError = raw => `${raw?.resultCode ?? '未知'}${raw?.resultDescription ? ' ' + maskDigits(raw.resultDescription).slice(0, 80) : ''}`;
-const slashDate = d => { const s = taipeiNow(d); return `${s.getUTCFullYear()}/${String(s.getUTCMonth() + 1).padStart(2, '0')}/${String(s.getUTCDate()).padStart(2, '0')}`; };
+// The deposit queries take YYYYMMDD (the web bank's own format); the progress log shows YYYY/MM/DD.
+const compactDate = day => day.replace(/-/g, '');
+const readableDate = d => isoDate(d).replace(/-/g, '/');
 
 // api: the bank page's own calls ({ portal, iesc, realtime }). Exported for tests.
 export async function snapshot(api, { full = false, log } = {}) {
@@ -127,14 +130,13 @@ export async function snapshot(api, { full = false, log } = {}) {
     try { await api.portal(P.cardInit, {}, true); out.overview = await api.portal(P.cardOverview, {}); } catch { out.overview = null; }
   }
   const start = new Date(); start.setMonth(start.getMonth() - MONTHS);
-  const slashed = d => d.replace(/-/g, '/');
-  const ranges = full ? dateChunks({ months: FULL_MONTHS, stepMonths: FULL_STEP_MONTHS }).map(c => ({ startDate: slashed(c.startDay), endDate: slashed(c.endDay) }))
-    : [{ startDate: slashDate(start), endDate: slashDate(new Date()) }];
-  out.tw = await deposits(api, P.twPre, P.twSearch, 'tw', ranges, { full, log }); out.fr = await deposits(api, P.frPre, P.frSearch, 'fr', ranges, { full, log });
+  const periods = full ? dateChunks({ months: FULL_MONTHS, stepMonths: FULL_STEP_MONTHS }) : [{ startDay: taipeiDate(start), endDay: taipeiDate() }];
+  const ranges = periods.map(c => ({ startDate: compactDate(c.startDay), endDate: compactDate(c.endDay) }));
+  out.tw = await deposits(api, P.twPre, P.twSearch, P.twContinue, 'tw', ranges, { full, log }); out.fr = await deposits(api, P.frPre, P.frSearch, P.frContinue, 'fr', ranges, { full, log });
   return out;
 }
 // ranges: newest first (one range without --full).
-async function deposits(api, pre, search, kind, ranges, { full, log }) {
+async function deposits(api, pre, search, cont, kind, ranges, { full, log }) {
   portalOk(await api.portal(P.depInit, {}, true), 'deposit-init');
   const first = await api.portal(pre, { account: null });
   if (first?.resultCode === 'S001' && (kind === 'fr' ? /查無外幣帳號|尚未開立外幣帳戶/ : /查無臺幣帳號|尚未開立臺幣帳戶/).test(first.resultDescription ?? '')) return [];
@@ -146,10 +148,11 @@ async function deposits(api, pre, search, kind, ranges, { full, log }) {
     if (no && no !== f.demandDeptAcc) { portalOk(await api.portal(P.depInit, {}, true), 'deposit-init'); const raw = await api.portal(pre, { account: no }); portalOk(raw, 'deposit-prequery'); body = portalData(raw) ?? {}; }
     const details = [], who = `${kind === 'tw' ? '臺幣' : '外幣'}存款末四碼 ${last4(body.demandDeptAcc || no) || ''}`;
     await walkBack(ranges, async (range, older) => {
-      if (full) step(log, `查詢${who}：${range.startDate}～${range.endDate}`);
+      if (full) step(log, `查詢${who}：${readableDate(range.startDate)}～${readableDate(range.endDate)}`);
       const groups = []; let start = 1, fallback = false;
       for (let i = 0; i < 6; i++) {
-        const query = () => api.portal(search, { account: body.demandDeptAcc || no, ...range, startIndex: start, count: 100, customerInputHashtag: [] });
+        // the web bank asks for the first page and the following ones with different calls
+        const query = () => api.portal(i ? cont : search, { account: body.demandDeptAcc || no, ...range, startIndex: start, count: 100, customerInputHashtag: [] });
         let raw = await query();
         // an older period that is refused gets one more try in a fresh portal flow
         if (older && i === 0 && raw?.resultCode !== '0000') { await api.portal(P.depInit, {}, true); await api.portal(pre, { account: body.demandDeptAcc || no }); raw = await query(); }
@@ -157,13 +160,13 @@ async function deposits(api, pre, search, kind, ranges, { full, log }) {
           if (older) { step(log, `${who}：停止往更舊查詢（${describePortalError(raw)}）`); return undefined; }
           step(log, `${who}：明細查詢回傳 ${describePortalError(raw)}，改用預查明細`); fallback = true; break;
         }
-        const g = raw.resultBody?.queryDeptTxDtlResult?.detailListData ?? [], n = g.reduce((s, x) => s + (x.detailInfo?.length ?? 0), 0);
+        const g = raw.resultBody?.queryDeptTxDtlResult?.detailListData ?? raw.resultBody?.detailListData ?? [], n = g.reduce((s, x) => s + (x.detailInfo?.length ?? 0), 0);
         // only the newest period falls back to the pre-query list: for an older one it would repeat the newest rows
         if (!older && i === 0 && n === 0) { fallback = true; break; } groups.push(...g); if (n < 100) break; start += 100;
       }
       let found = (fallback ? body.queryDeptTxDtlResult?.detailListData ?? [] : groups).flatMap(g => g.detailInfo ?? []);
       // the pre-query list ignores the period: with --full the older periods bring their own rows
-      if (fallback && full) { const from = range.startDate.replace(/\//g, '-'); found = found.filter(d => !(isoDate(d.txDate) < from)); }
+      if (fallback && full) { const from = isoDate(range.startDate); found = found.filter(d => !(isoDate(d.txDate) < from)); }
       details.push(...found); return found.length;
     });
     const accountNo = body.demandDeptAcc?.trim() ?? '', alias = body.accountAlias?.trim() ?? '';
