@@ -101,7 +101,7 @@ test('多卡信用卡：各末四碼有自己的建議與對應選單，只對�
   assert.match(h, /<div class="bank-subcards"><div class="bank-subcard">/); assert.equal(h.split('class="bank-subcard"').length - 1, 3);
   for (const c of ['9844', '6194', '0945']) assert.match(h, new RegExp(`<select data-bank-map="esun:card:${c}" data-bank-src="esun"[\\s\\S]*?＋ 建立新帳戶`), c);
   assert.match(h, /末四碼 9844<\/b><small>2 筆明細[^\n]*?data-bank-sug="esun:card:9844" data-bank-src="esun" data-bank-to="cardA">對應到「玉山 Unicard 9844」/);
-  assert.match(h, /末四碼 0945<\/b><small>0 筆明細<\/small>/); assert.match(h, /未標示卡號／共用帳單項目，或整戶對應/);
+  assert.match(h, /末四碼 0945<\/b><small>0 筆明細<\/small>/); assert.doesNotMatch(h, /data-bank-map="esun:card"/);
   assert.doesNotMatch(h, /合計帳小簿|data-bank-from/);
   const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8'); for (const s of ['.bank-subcards{', '.bank-subcard+.bank-subcard{']) assert.ok(css.includes(s), s);
   b.run("localStorage={getItem:()=>JSON.stringify(['esun']),setItem(){}}");
