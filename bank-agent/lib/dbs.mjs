@@ -170,12 +170,12 @@ async function fillLoginForm(page, cfg) {
     const scope = box || document;
     const uid = [...scope.querySelectorAll('input')].find(i => i !== pw && vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type));
     if (!uid) return { ok: false, reason: 'no-uid' };
-    const btns = [...scope.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(vis);
+    const btns = [...document.querySelectorAll('button, input[type="submit"], [role="button"], a')].filter(vis);
     const txt = b => (b.textContent || b.value || '').replace(/\s+/g, ' ').trim();
     const hit = btns.find(b => /^(?:登入|log\s*in|login)$/i.test(txt(b)))
       || btns.find(b => b.type === 'submit' && !/註冊|register|忘記|forgot/i.test(txt(b)))
       || btns.find(b => /登入|login/i.test(txt(b)) && !/註冊|register|忘記|forgot/i.test(txt(b)));
-    if (!hit) return { ok: false, reason: 'no-btn', btns: btns.map(txt) };
+    if (!hit) return { ok: false, reason: 'no-btn', btns: btns.map(txt).filter(Boolean).slice(0, 12) };
     uid.setAttribute('data-zxb-dbs', 'uid');
     pw.setAttribute('data-zxb-dbs', 'pw');
     hit.setAttribute('data-zxb-dbs', 'btn');
