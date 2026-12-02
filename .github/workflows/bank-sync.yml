@@ -1,0 +1,63 @@
+name: 銀行每週自動同步
+
+on:
+  schedule:
+    # 每週日台灣時間 09:00（UTC 01:00）
+    - cron: '0 1 * * 0'
+  workflow_dispatch:
+    inputs:
+      bank:
+        description: '指定銀行（留空或 all 代表全部已設定的自動銀行）'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - esun
+          - ctbc
+          - dbs
+      full:
+        description: '回查最久歷史紀錄（--full）'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  sync:
+    runs-on: windows-latest
+    if: ${{ secrets.ZXB_EMAIL != '' && secrets.ZXB_PASSWORD != '' }}
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+
+      - name: 安裝 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安裝相依套件
+        working-directory: bank-agent
+        run: npm ci --no-audit --no-fund
+
+      - name: 執行銀行同步
+        working-directory: bank-agent
+        env:
+          ZXB_NO_STORE: '1'
+          ZXB_EMAIL: ${{ secrets.ZXB_EMAIL }}
+          ZXB_PASSWORD: ${{ secrets.ZXB_PASSWORD }}
+          ZXB_ESUN_USERID: ${{ secrets.ZXB_ESUN_USERID }}
+          ZXB_ESUN_ACCOUNT: ${{ secrets.ZXB_ESUN_ACCOUNT }}
+          ZXB_ESUN_PASSWORD: ${{ secrets.ZXB_ESUN_PASSWORD }}
+          ZXB_CTBC_USERID: ${{ secrets.ZXB_CTBC_USERID }}
+          ZXB_CTBC_ACCOUNT: ${{ secrets.ZXB_CTBC_ACCOUNT }}
+          ZXB_CTBC_PASSWORD: ${{ secrets.ZXB_CTBC_PASSWORD }}
+          ZXB_DBS_ACCOUNT: ${{ secrets.ZXB_DBS_ACCOUNT }}
+          ZXB_DBS_PASSWORD: ${{ secrets.ZXB_DBS_PASSWORD }}
+        run: |
+          $bank = "${{ inputs.bank }}"
+          $full = "${{ inputs.full }}"
+          $args = @('cli.mjs', 'sync')
+          if ($bank -and $bank -ne 'all') { $args += $bank }
+          $args += '--auto'
+          if ($full -eq 'true') { $args += '--full' }
+          node @args

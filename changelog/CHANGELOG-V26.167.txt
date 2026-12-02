@@ -1,0 +1,5 @@
+帳小簿 V26.167 更新說明（2026.12.02）
+
+1. 新增 GitHub Actions 每週自動同步工作流程（`.github/workflows/bank-sync.yml`）：
+   - 支援從環境變數／GitHub Secrets（`ZXB_EMAIL`、`ZXB_PASSWORD`、`ZXB_ESUN_*`、`ZXB_CTBC_*`、`ZXB_DBS_*`）讀取帳密並以 `ZXB_NO_STORE=1` 無狀態執行，每週日台灣時間 09:00 自動同步玉山、中信、星展，亦可手動從 Actions 頁面觸發。
+   - `browser.mjs` 同時補齊 Linux Chromium／Chrome 路徑偵測。

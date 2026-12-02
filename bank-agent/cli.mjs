@@ -91,11 +91,23 @@ function writeOutput(name, data) {
 
 async function cloud(secrets) {
   const supa = new Supa(readSyncConfig(ROOT));
-  if (!secrets.supabase?.refreshToken) throw Object.assign(new Error('還沒登入帳小簿雲端：請先執行 node cli.mjs login'), { needUser: true });
-  try { await supa.refresh(secrets.supabase.refreshToken); } catch (e) { if (e.status === 400 || e.status === 401) throw Object.assign(new Error('帳小簿雲端登入已失效：請重新執行 node cli.mjs login'), { needUser: true }); throw e; }
-  // refresh tokens are single-use: keep the new one at once
-  secrets.supabase = { ...secrets.supabase, refreshToken: supa.refreshToken, userId: supa.user.id }; await saveSecrets(secrets);
-  return supa;
+  if (secrets.supabase?.refreshToken) {
+    try {
+      await supa.refresh(secrets.supabase.refreshToken);
+      secrets.supabase = { ...secrets.supabase, refreshToken: supa.refreshToken, userId: supa.user.id }; await saveSecrets(secrets);
+      return supa;
+    } catch (e) {
+      if ((e.status !== 400 && e.status !== 401) || !(process.env.ZXB_EMAIL && process.env.ZXB_PASSWORD)) {
+        if (e.status === 400 || e.status === 401) throw Object.assign(new Error('帳小簿雲端登入已失效：請重新執行 node cli.mjs login'), { needUser: true });
+        throw e;
+      }
+    }
+  }
+  if (process.env.ZXB_EMAIL && process.env.ZXB_PASSWORD) {
+    await supa.signIn(process.env.ZXB_EMAIL, process.env.ZXB_PASSWORD);
+    return supa;
+  }
+  throw Object.assign(new Error('還沒登入帳小簿雲端：請先執行 node cli.mjs login'), { needUser: true });
 }
 
 async function cmdLogin(secrets) {

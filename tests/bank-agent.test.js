@@ -1432,3 +1432,26 @@ test('星展銀行：parseDbs 解析存款／外幣／信用卡／明細與去�
   assert.match(cli, /dbs: \{ name: '星展銀行', fields: \[\['account', '使用者名稱'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /DBS_LOGIN/);
 });
+test('GitHub Actions / 環境變數模式：支援 ZXB_* 讀取銀行帳密且 ZXB_NO_STORE 不寫檔', async () => {
+  const s = await lib('secure-store.mjs');
+  const prev = { ...process.env };
+  try {
+    process.env.ZXB_NO_STORE = '1';
+    process.env.ZXB_DBS_ACCOUNT = 'dbsUser';
+    process.env.ZXB_DBS_PASSWORD = 'dbsPass';
+    process.env.ZXB_ESUN_USERID = 'a123456789';
+    process.env.ZXB_ESUN_ACCOUNT = 'esunUser';
+    process.env.ZXB_ESUN_PASSWORD = 'esunPass';
+    const loaded = await s.loadSecrets();
+    assert.deepEqual(loaded.banks.dbs, { account: 'dbsUser', password: 'dbsPass' });
+    assert.deepEqual(loaded.banks.esun, { userId: 'A123456789', account: 'esunUser', password: 'esunPass' });
+    await s.saveSecrets(loaded); // no-op when ZXB_NO_STORE=1
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in prev)) delete process.env[k];
+    Object.assign(process.env, prev);
+  }
+  const wf = fs.readFileSync(path.join(root, '.github', 'workflows', 'bank-sync.yml'), 'utf8');
+  assert.match(wf, /runs-on:\s*windows-latest/);
+  assert.match(wf, /cron:\s*'0 1 \* \* 0'/);
+  assert.match(wf, /ZXB_EMAIL/);
+});

@@ -23,13 +23,40 @@ const UNPROTECT = "Add-Type -AssemblyName System.Security;$i=[Console]::In.ReadT
 export async function protect(text) { if (process.platform !== 'win32') throw new Error('銀行同步程式目前只支援 Windows'); return powershell(PROTECT, Buffer.from(text, 'utf8').toString('base64')); }
 export async function unprotect(blob) { if (process.platform !== 'win32') throw new Error('銀行同步程式目前只支援 Windows'); return Buffer.from(await powershell(UNPROTECT, blob), 'base64').toString('utf8'); }
 
+const ENV_BANKS = {
+  esun: [['userId', 'ZXB_ESUN_USERID'], ['account', 'ZXB_ESUN_ACCOUNT'], ['password', 'ZXB_ESUN_PASSWORD']],
+  ctbc: [['userId', 'ZXB_CTBC_USERID'], ['account', 'ZXB_CTBC_ACCOUNT'], ['password', 'ZXB_CTBC_PASSWORD']],
+  dbs: [['account', 'ZXB_DBS_ACCOUNT'], ['password', 'ZXB_DBS_PASSWORD']],
+};
+
+export function envBanks() {
+  const out = {};
+  if (process.env.ZXB_SECRETS_JSON) {
+    try { Object.assign(out, JSON.parse(process.env.ZXB_SECRETS_JSON)?.banks || {}); } catch { /* ignore invalid JSON */ }
+  }
+  for (const [bank, fields] of Object.entries(ENV_BANKS)) {
+    const cfg = {};
+    for (const [k, envKey] of fields) {
+      const v = process.env[envKey];
+      if (v) cfg[k] = k === 'userId' ? v.trim().toUpperCase() : v;
+    }
+    if (fields.every(([k]) => Boolean(cfg[k]))) out[bank] = { ...(out[bank] || {}), ...cfg };
+  }
+  return out;
+}
+
 // { supabase: { refreshToken, userId, email }, banks: { esun: {...}, ctbc: {...} } }
 export async function loadSecrets() {
-  let blob; try { blob = fs.readFileSync(FILE(), 'utf8').trim(); } catch { return { banks: {} }; }
-  if (!blob) return { banks: {} };
-  const s = JSON.parse(await unprotect(blob)); s.banks = s.banks || {}; return s;
+  let s = { banks: {} };
+  try {
+    const blob = fs.readFileSync(FILE(), 'utf8').trim();
+    if (blob) s = JSON.parse(await unprotect(blob));
+  } catch { /* no local secrets.dat (e.g. CI / first run) */ }
+  s.banks = { ...(s.banks || {}), ...envBanks() };
+  return s;
 }
 export async function saveSecrets(s) {
+  if (process.env.ZXB_NO_STORE === '1' || process.platform !== 'win32') return;
   fs.mkdirSync(DIR, { recursive: true });
   const blob = await protect(JSON.stringify(s)), tmp = FILE() + '.tmp';
   fs.writeFileSync(tmp, blob, { mode: 0o600 }); fs.renameSync(tmp, FILE());
