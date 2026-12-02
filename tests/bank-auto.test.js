@@ -44,6 +44,10 @@ test('銀行端信用卡扣款對到卡片（名稱的銀行、末四碼、扣�
   const two = [...accts(), { id: 'card2', name: '玉山 Pi 5678', type: 'card', balance: 0 }];
   const b2 = bundle(base([dep('p1', '2026-11-25', -1200, '玉山卡扣款 5678'), dep('p2', '2026-11-25', -1200, '玉山卡扣款')], { accounts: two.map(a => (a.id === 'card' ? { ...a, payFrom: '' } : a)) }));
   assert.equal(plan(b2, 'p1').toAccount, 'card2'); const n = plan(b2, 'p2'); assert.equal(n.ready, false); assert.equal(n.label, '繳卡費（請選信用卡）');
+  // consolidated subcards of the same bank share one bill: no need to ask which card
+  const sub = two.map(a => (a.id === 'card' ? { ...a, payFrom: '', bankLink: 'esun:card:9844' } : a.id === 'card2' ? { ...a, bankLink: 'esun:card:5678' } : a));
+  const b3 = bundle(base([dep('p2', '2026-11-25', -1200, '玉山卡扣款')], { accounts: sub }));
+  assert.deepEqual(pick(plan(b3, 'p2')), ['transfer', 'esun', 'card', '', true]);
 });
 
 test('保費、生活繳費、手續費與常見收入；沒有對應分類時不 ready，也不塞進「其他」', () => {

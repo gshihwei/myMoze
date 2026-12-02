@@ -1,4 +1,5 @@
 [
+{"v":"26.168","date":"2026-12-01","items":["銀行同步繳卡費自動對應同一家銀行的合併帳單：當同一家銀行的多張信用卡依末四碼分開對應（例如台北富邦 0935／3419、台新 3106／4404），銀行端的「繳卡費」明細不再要求「請選信用卡」，會直接選用整戶或最近繳過卡費的卡片帳戶並支援一鍵入帳。"]},
 {"v":"26.167","date":"2026-12-01","items":["新增 GitHub Actions 每週自動同步工作流程（`.github/workflows/bank-sync.yml`）：","支援從環境變數／GitHub Secrets（`ZXB_EMAIL`、`ZXB_PASSWORD`、`ZXB_ESUN_*`、`ZXB_CTBC_*`、`ZXB_DBS_*`）讀取帳密並以 `ZXB_NO_STORE=1` 無狀態執行，每週日台灣時間 09:00 自動同步玉山、中信、星展，亦可手動從 Actions 頁面觸發。","`browser.mjs` 同時補齊 Linux Chromium／Chrome 路徑偵測。"]},
 {"v":"26.166","date":"2026-12-01","items":["修復星展銀行（dbs）查詢存款明細時 `dateChunks` 參數與 `{ startDay, endDay }` 解構錯誤（`not iterable`）。"]},
 {"v":"26.165","date":"2026-12-01","items":["修復星展銀行（dbs）實測解析出 0 個帳戶與 0 筆明細的問題：","依星展實測回傳結構解析 `assets.casa.accounts`（臺外幣數位存款、略過無幣別的總帳戶）與 `liabilities.creditCard.{cards, paymentDetails}`（過濾已過期卡片、正確計算已繳狀態與應繳餘額）。","修正 `transactions-history/inquiry` 查詢格式（`fromDate`/`toDate` 物件、`currencyWallet`、`cursorID`）以讀取存款明細。","修正 `maskDbsIdentity` 不再誤將 `YYYY-MM-DD` 日期（例如繳款截止日）遮罩掉。"]},

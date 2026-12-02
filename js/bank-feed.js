@@ -224,7 +224,21 @@ function bankFindCard(txt, feedSrc, from, cur) {
   let l = hit ? cards.filter(a => bankIsBank(hit, a)) : cards.filter(a => payer(a) || bankIsBank(feedSrc, a));
   if (l.length > 1) { const d4 = String(txt || '').match(/\d{4}/g) || [], n = l.filter(a => d4.some(d => String(a.name || '').includes(d) || String(a.bankLink || '').includes(d))); if (n.length) l = n; }
   if (l.length > 1) { const n = l.filter(payer); if (n.length) l = n; }
-  return l.length === 1 ? l[0] : null;
+  if (l.length === 1) return l[0];
+  // Consolidated bank bill: multiple subcards sharing one bank feed are billed together, so any of them settles the bill.
+  if (l.length > 1) {
+    const base = a => String(a.bankLink || '').replace(/:\d{4}$/, ''), b0 = base(l[0]);
+    if (b0 && l.every(a => base(a) === b0)) {
+      const parent = l.find(a => String(a.bankLink || '') === b0); if (parent) return parent;
+      const ids = new Set(l.map(a => String(a.id))); let best = null, at = '';
+      for (const t of state.transactions || []) {
+        if (t?.kind !== 'transfer' || String(t.account) !== fid || !ids.has(String(t.toAccount))) continue;
+        const when = `${t.date || ''} ${t.time || ''}`; if (when >= at) { best = String(t.toAccount); at = when; }
+      }
+      return (best && l.find(a => String(a.id) === best)) || l[0];
+    }
+  }
+  return null;
 }
 // The account a card payment (seen on the card side) came from; null unless clear.
 function bankFindPayFrom(card, txt, feedSrc, cur) {
