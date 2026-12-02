@@ -32,3 +32,11 @@ test('從發票新增交易：代入發票日期、時間、號碼、隨機碼�
   assert.deepEqual([saved[0].date, saved[0].time, saved[0].invoiceNo], ['2026-11-29', '09:05', 'CD99887766']);
   assert.match(saved[0].note, /咖啡/);
 });
+test('發票列表點交易後關閉詳情，會回到發票頁面', () => {
+  const b = mk();
+  b.run('var __invShown=false,__re=0;sheetEl=()=>({hidden:true});renderInvoices=()=>{__re++};openInvoices=()=>{window.__invReturn=false;__invShown=true;renderInvoices()};');
+  b.run('window.__invReturn=true;closeDetail();');
+  assert.equal(b.J('__invShown'), true);
+  assert.equal(b.J('window.__invReturn'), false);
+  assert.equal(b.J('__re'), 1);
+});
