@@ -481,6 +481,7 @@ function bankSumCmpHTML(b, list, fut) {
 function bankAcctHTML(f, b, fut) {
   const a = bankLinked(b.id), opts = bankMapOpts(b), n = (f.tx || []).filter(x => x.acct === b.id).length;
   const codes = bankCardCodes(f, b), subs = codes.map(c => bankLinked(`${b.id}:${c}`)).filter(Boolean);
+  const uncarded = codes.length ? (f.tx || []).filter(x => x.acct === b.id && !/^\d{4}$/.test(String(x.card || ''))).length : 0;
   const bill = b.bill && b.bill.amount != null ? `　本期帳單 ${money(b.bill.amount)}${b.bill.due ? `，${esc(fmtDate(b.bill.due))} 前繳` : ''}${b.bill.paid ? '（已繳）' : ''}` : '';
   let cmp = '';
   if (subs.length) cmp = bankSumCmpHTML(b, [...new Set([a, ...subs].filter(Boolean))], fut);
@@ -489,9 +490,10 @@ function bankAcctHTML(f, b, fut) {
     if (d === null) cmp = `<small class="hint">幣別不同，無法比對餘額</small>`;
     else cmp = `<small>帳小簿 ${acctMoney(acctNow(a, fut), a)}　${Math.abs(d) < 1 ? '<span class="income-text">✓ 餘額一致</span>' : `<span class="expense-text">相差 ${acctMoney(Math.abs(d), a)}</span> <button type="button" class="ghost bank-adj" data-bank-adj="${esc(b.id)}" data-bank-src="${esc(f.source)}">調成銀行餘額</button>`}</small>`;
   } else if (!a) cmp = `<small class="hint">${n ? `${n} 筆明細，` : ''}${codes.length ? '請在下方依末四碼選擇對應的帳小簿帳戶' : `選擇對應的帳小簿帳戶後才能比對餘額、記帳${bankSugHTML(f, b)}`}</small>`;
-  const note = codes.length && a ? '<small class="hint">上面這一欄用於未標示卡號／共用帳單項目，或整戶對應</small>' : '';
+  const showParent = !codes.length || a || uncarded > 0;
+  const note = codes.length && showParent ? `<small class="hint">${uncarded ? `上面這一欄用於 ${uncarded} 筆未標示卡號／共用帳單項目，或整戶對應` : '上面這一欄用於未標示卡號／共用帳單項目，或整戶對應'}</small>` : '';
   return `<div class="bank-acct"><div class="day-main"><b>${esc(b.name)}</b><small>銀行 ${b.balance != null ? acctMoney(Number(b.balance), { currency: bankCur(b.currency) }) : '—'}${bill}</small>${cmp}</div>
-    ${!codes.length || a ? bankMapHTML(f, b.id, a, opts, '對應的帳小簿帳戶', note) : ''}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
+    ${showParent ? bankMapHTML(f, b.id, a, opts, '對應的帳小簿帳戶', note) : ''}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
 }
 function bankKindName(k) { return { done: '已對應', unmapped: '帳戶未對應', skip: '已略過', early: '對帳起始日前', todo: '待處理' }[k] || ''; }
 function bankRowHTML(i, view, ix) {
