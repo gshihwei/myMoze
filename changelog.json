@@ -1,4 +1,5 @@
 [
+{"v":"26.166","date":"2026-12-01","items":["修復星展銀行（dbs）查詢存款明細時 `dateChunks` 參數與 `{ startDay, endDay }` 解構錯誤（`not iterable`）。"]},
 {"v":"26.165","date":"2026-12-01","items":["修復星展銀行（dbs）實測解析出 0 個帳戶與 0 筆明細的問題：","依星展實測回傳結構解析 `assets.casa.accounts`（臺外幣數位存款、略過無幣別的總帳戶）與 `liabilities.creditCard.{cards, paymentDetails}`（過濾已過期卡片、正確計算已繳狀態與應繳餘額）。","修正 `transactions-history/inquiry` 查詢格式（`fromDate`/`toDate` 物件、`currencyWallet`、`cursorID`）以讀取存款明細。","修正 `maskDbsIdentity` 不再誤將 `YYYY-MM-DD` 日期（例如繳款截止日）遮罩掉。"]},
 {"v":"26.164","date":"2026-12-01","items":["修復星展銀行（dbs）登入時帳號與密碼欄位對調的問題：星展網銀兩個輸入框皆為遮罩型（type=\"password\"），改依畫面由上而下順序（`getBoundingClientRect().top`）決定第一個為使用者帳號、第二個為密碼。"]},
 {"v":"26.163","date":"2026-12-01","items":["修復星展銀行（dbs）登入時找不到「登入」按鈕（`no-btn`）：按鈕搜尋範圍改為整頁可見的 button／role=\"button\"／連結，不再侷限於輸入框的小容器。"]},

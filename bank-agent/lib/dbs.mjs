@@ -286,13 +286,11 @@ export function createDbs({ log, show = false, onRaw, full = false } = {}) {
 
         if (assets && authHeader) {
           const casa = extractCasaAccounts(assets);
-          const end = taipeiDate();
-          const start = isoDate(new Date(Date.now() - (full ? FULL_MONTHS : MONTHS) * 30 * 864e5));
-          const chunks = dateChunks(start, end, STEP_MONTHS);
+          const chunks = dateChunks({ months: full ? FULL_MONTHS : MONTHS, stepMonths: STEP_MONTHS });
           for (const a of casa) {
             step(log, `讀取 ${a.name} 明細…`);
             const records = [];
-            for (const [fromDate, toDate] of chunks) {
+            for (const { startDay: fromDate, endDay: toDate } of chunks) {
               const r = await page.evaluate(async (base, auth, gid, cur, from, to) => {
                 const reqId = `${Math.random().toString(36).slice(2, 5)}-${Math.random().toString(36).slice(2, 11)}`;
                 const res = await fetch(`${base}/deposit-accounts-transactions-service/banking/deposit-accounts/transactions-history/inquiry`, {
