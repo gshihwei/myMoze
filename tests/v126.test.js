@@ -198,3 +198,16 @@ test('銀行同步待處理自動列出時間與金額相同或相近的未歸�
   assert.equal(b.J('state.transactions[0].invoiceNo'), 'GP87572735');
   assert.equal(b.J('invDb().list.length'), 1);
 });
+test('合併信用卡帳單月份切換（cardBankSt）不被銀行同步的 bankSt 覆蓋', async () => {
+  const accts = [{ id: 'c1', name: 'gogo', type: 'card', bank: 'Richart', statement: 15, balance: 0 }, { id: 'c2', name: '飛狗', type: 'card', bank: 'Richart', statement: 15, balance: 0 }];
+  const b = bundle(base([], feed([]), accts));
+  assert.equal(b.J('cardBankSt().offset'), 0);
+  const p0 = b.run('bankCombinedHTML(state.accounts)');
+  const clicks = []; b.ctx.document = { addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); }, getElementById: () => null };
+  b.run(`{${fs.readFileSync(path.join(root, 'js', 'card-plus.js'), 'utf8')}\n;renderBankDetail=()=>{};}`);
+  await clicks[0]({ target: { closest: q => (q === '[data-bank-off]' ? { dataset: { bankOff: '-1' } } : null) } });
+  assert.equal(b.J('cardBankSt().offset'), -1);
+  const p1 = b.run('bankCombinedHTML(state.accounts)');
+  assert.notEqual(p0, p1);
+  assert.notEqual(b.J('bankSt().tab'), undefined);
+});

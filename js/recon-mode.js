@@ -114,7 +114,7 @@ document.addEventListener('click', async e => {
     else if (a === 'add') {
       const today = isoDate(new Date()), d = today < s.period.start ? s.period.start : today > s.period.end ? s.period.end : today;
       openTx('expense'); if (formAccount) formAccount.value = card.id; if (txForm?.elements?.date) txForm.elements.date.value = d; setTimeout(() => window.refreshEntryChoices?.(), 10);
-    } else if (a === 'pay' && s.cards) { el.hidden = true; bankSt().offset = s.offset; render(); document.getElementById('bankPayAmount')?.scrollIntoView({ block: 'center' }); return; } else if (a === 'pay') { el.hidden = true; creditStatementOffset = s.offset; if (typeof render === 'function') render(); setTimeout(() => { const b = document.querySelector('[data-inline-payment]'); if (b && !b.disabled) b.click(); else alert('這一期沒有需要繳的款項，或沒有可扣款的帳戶。'); }, 50); return; }
+    } else if (a === 'pay' && s.cards) { el.hidden = true; cardBankSt().offset = s.offset; render(); document.getElementById('bankPayAmount')?.scrollIntoView({ block: 'center' }); return; } else if (a === 'pay') { el.hidden = true; creditStatementOffset = s.offset; if (typeof render === 'function') render(); setTimeout(() => { const b = document.querySelector('[data-inline-payment]'); if (b && !b.disabled) b.click(); else alert('這一期沒有需要繳的款項，或沒有可扣款的帳戶。'); }, 50); return; }
     renderReconMode(); return;
   }
   const row = e.target.closest('.recon-row');

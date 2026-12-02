@@ -48,9 +48,9 @@ function bankPayPlan(cards, base, offset, amount) {
   return { list: out, left };
 }
 function bankOwed(cards, base, offset) { return Math.round(cards.reduce((s, c) => s + creditStmt(c, base, offset).owed, 0) * 100) / 100; }
-function bankSt() { return window.__bankOff || (window.__bankOff = { offset: 0 }); }
+function cardBankSt() { return window.__bankOff || (window.__bankOff = { offset: 0 }); }
 function bankCombinedHTML(list) {
-  const off = bankSt().offset, b = new Date(), same = list.filter(c => acctCur(c) === 'TWD'), owed = bankOwed(same, b, off);
+  const off = cardBankSt().offset, b = new Date(), same = list.filter(c => acctCur(c) === 'TWD'), owed = bankOwed(same, b, off);
   const src = (state.accounts || []).filter(a => a.type !== 'card' && !a.archived && acctCur(a) === 'TWD'), pf = list.find(c => c.payFrom)?.payFrom;
   const p = list.length ? cardPeriod(list[0], b, off) : { start: '', end: '' };
   return `<div class="credit-period"><button type="button" data-bank-off="-1" aria-label="上一期">‹</button><strong>${p.start} ～ ${p.end}</strong><button type="button" data-bank-off="1" aria-label="下一期" ${off >= 0 ? 'disabled' : ''}>›</button></div>${creditStatsHTML(sumCreditStats(list.map(a => creditStats(a, b, off))))}<div class="credit-section"><div class="credit-section-head"><h4>合併對帳與繳款</h4><span class="credit-section-actions"><button type="button" class="ghost" data-recon-bank>對帳模式</button></span></div>${owed > 0 && src.length ? `<div class="credit-payment-grid"><label>繳款金額（尚欠 ${money(owed)}，自動分配到各卡）<input id="bankPayAmount" type="number" min="0" step="any" value="${owed}"></label><label>扣款帳戶<select id="bankPaySource">${src.map(a => `<option value="${esc(a.id)}"${String(a.id) === String(pf || '') ? ' selected' : ''}>${acctName(a)}（${acctMoney(a.balance, a)}）</option>`).join('')}</select></label></div><div class="credit-payment-actions"><button type="button" class="primary" data-bank-pay>合併繳款</button></div>` : '<div class="credit-empty">這一期沒有尚欠的帳款</div>'}</div>`;
@@ -101,11 +101,11 @@ function acctCardPlusFromForm(f, old) {
 }
 document.addEventListener('click', async e => {
   const c = s => e.target.closest?.(s);
-  const bo = c('[data-bank-off]'); if (bo) { const s = bankSt(); s.offset = Math.min(0, s.offset + Number(bo.dataset.bankOff)); renderBankDetail(); return; }
-  if (c('[data-recon-bank]') && selectedBank) { openReconBank(bankCards(selectedBank), bankSt().offset); return; }
+  const bo = c('[data-bank-off]'); if (bo) { const s = cardBankSt(); s.offset = Math.min(0, s.offset + Number(bo.dataset.bankOff)); renderBankDetail(); return; }
+  if (c('[data-recon-bank]') && selectedBank) { openReconBank(bankCards(selectedBank), cardBankSt().offset); return; }
   if (c('[data-bank-pay]') && selectedBank) {
     const cards = bankCards(selectedBank).filter(x => acctCur(x) === 'TWD'), src = acct(document.getElementById('bankPaySource')?.value), amt = Number(document.getElementById('bankPayAmount')?.value || 0);
-    const plan = bankPayPlan(cards, new Date(), bankSt().offset, amt);
+    const plan = bankPayPlan(cards, new Date(), cardBankSt().offset, amt);
     if (!(amt > 0) || !plan.list.length) { alert('請輸入有效的繳款金額'); return; }
     if (plan.left > 0) { alert(`繳款金額超過尚欠帳款 ${money(plan.left)}`); return; }
     if (!confirm(`從「${src.name}」繳款 ${money(amt)}：\n${plan.list.map(x => `${x.card.name} ${money(x.amount)}`).join('\n')}${Number(src.balance) < amt ? '\n\n⚠️ 扣款帳戶餘額不足' : ''}`)) return;
