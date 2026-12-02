@@ -162,14 +162,16 @@ async function fillLoginForm(page, cfg) {
   // Tag the visible username input, password input, and exact 登入 button inside the same form/container.
   const found = await page.evaluate(() => {
     const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+    const isField = i => vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type);
     const pws = [...document.querySelectorAll('input[type="password"]')].filter(vis);
-    const pw = pws[0] || document.querySelector('input[type="password"]');
-    if (!pw) return { ok: false, reason: 'no-pw' };
-    let box = pw.closest('form') || pw.parentElement;
-    while (box && box !== document.body && [...box.querySelectorAll('input')].filter(i => vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type) && i !== pw).length === 0) box = box.parentElement;
+    const anchor = pws[0] || document.querySelector('input[type="password"]');
+    if (!anchor) return { ok: false, reason: 'no-pw' };
+    let box = anchor.closest('form') || anchor.parentElement;
+    while (box && box !== document.body && [...box.querySelectorAll('input')].filter(isField).length < 2) box = box.parentElement;
     const scope = box || document;
-    const uid = [...scope.querySelectorAll('input')].find(i => i !== pw && vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type));
-    if (!uid) return { ok: false, reason: 'no-uid' };
+    const fields = [...scope.querySelectorAll('input')].filter(isField).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    const uid = fields[0], pw = fields[1];
+    if (!uid || !pw) return { ok: false, reason: 'no-uid' };
     const btns = [...document.querySelectorAll('button, input[type="submit"], [role="button"], a')].filter(vis);
     const txt = b => (b.textContent || b.value || '').replace(/\s+/g, ' ').trim();
     const hit = btns.find(b => /^(?:登入|log\s*in|login)$/i.test(txt(b)))
