@@ -4,8 +4,8 @@
 //
 //   node cli.mjs setup               sign in to 帳小簿 cloud, then add banks (guided)
 //   node cli.mjs login               sign in to 帳小簿 cloud only
-//   node cli.mjs add esun|ctbc|ubot|taishin|sinopac|fubon|cathay      save or update one bank's login
-//   node cli.mjs remove esun|ctbc|ubot|taishin|sinopac|fubon|cathay   forget one bank's login
+//   node cli.mjs add esun|ctbc|ubot|taishin|sinopac|fubon|cathay|dbs      save or update one bank's login
+//   node cli.mjs remove esun|ctbc|ubot|taishin|sinopac|fubon|cathay|dbs   forget one bank's login
 //   node cli.mjs sync [bank] [--auto] [--show]   sync now (--auto: no questions, for the schedule; --show: show the browser).
 //                                                Every sync saves output/feed-<bank>.json and output/raw-<bank>.json.
 //                                                Banks marked manual (ubot, taishin, sinopac, fubon, cathay: the user
@@ -28,6 +28,7 @@ import { readSyncConfig, Supa } from './lib/supa.mjs';
 import { buildFeed, feedId } from './lib/feed.mjs';
 import { createCathay } from './lib/cathay.mjs';
 import { createCtbc } from './lib/ctbc.mjs';
+import { createDbs } from './lib/dbs.mjs';
 import { createEsun } from './lib/esun.mjs';
 import { createFubon } from './lib/fubon.mjs';
 import { createSinopac } from './lib/sinopac.mjs';
@@ -43,10 +44,11 @@ const BANKS = { esun: { name: '玉山銀行', fields: [['userId', '身分證字�
   taishin: { name: '台新銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] },
   sinopac: { name: '永豐銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代碼'], ['password', '網路密碼']] },
   fubon: { name: '台北富邦銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '使用者密碼']] },
-  cathay: { name: '國泰世華銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] } };
+  cathay: { name: '國泰世華銀行', manual: true, fields: [['userId', '身分證字號'], ['account', '使用者代號'], ['password', '網銀密碼']] },
+  dbs: { name: '星展銀行', fields: [['account', '使用者名稱'], ['password', '網銀密碼']] } };
 const TASK = '帳小簿銀行同步';
 // Error codes that mean the bank refused the user id or password.
-const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM']);
+const LOGIN_REJECTED = new Set(['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN']);
 // Help text and hints are built from BANKS, so a new bank shows up everywhere at once.
 const IDS = Object.keys(BANKS), MANUAL = IDS.filter(k => BANKS[k].manual), short = k => BANKS[k].name.replace(/銀行$/, '');
 const BANK_LIST = `${IDS.slice(0, -1).join('、')} 或 ${IDS.at(-1)}`;
@@ -123,6 +125,7 @@ async function syncBank(supa, secrets, bank, { auto, show, full = false }) {
     : bank === 'sinopac' ? createSinopac({ log, onRaw, full })
     : bank === 'fubon' ? createFubon({ log, onRaw, full })
     : bank === 'cathay' ? createCathay({ log, onRaw, full })
+    : bank === 'dbs' ? createDbs({ log, show, onRaw, full })
     : createEsun({ log, show, onRaw, full });
   let result, error, needUser = false;
   if (cfg.paused) {

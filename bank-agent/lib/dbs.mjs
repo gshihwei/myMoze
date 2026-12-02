@@ -1,0 +1,279 @@
+// 帳小簿銀行同步 — 星展銀行 (DBS Taiwan) connector: logs in to https://internet-banking.dbs.com.tw/digitw/ in an
+// isolated Edge window with username and password (no picture captcha), reads deposit accounts/transactions and
+// credit card summaries via the web bank's own API calls in the same window, then logs out and closes.
+import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
+import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, last4, maskDigits, NeedUserError, num, rec, str, taipeiDate, taipeiNow, uniqueId } from './util.mjs';
+
+export const ORIGIN = 'https://internet-banking.dbs.com.tw';
+export const LOGIN_URL = `${ORIGIN}/digitw/`;
+export const API_BASE = `${ORIGIN}/api/tw/v1`;
+export const LOGOUT_URL = `${ORIGIN}/iam/v1/realms/tw/sessions?_action=logout`;
+const MONTHS = 3, FULL_MONTHS = 24, STEP_MONTHS = 3;
+const LOGIN_WAIT_MS = 35000, MANUAL_WAIT_MS = 180000, VIEWPORT = { width: 1280, height: 800 };
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const step = (log, s) => log?.(`星展：${s}`);
+const round2 = v => { const x = Math.round(v * 100) / 100; return x === 0 ? 0 : x; };
+const normAcct = v => str(v).replace(/\D/g, '').replace(/^0+/, '');
+
+export function maskDbsIdentity(value) {
+  const walk = v => {
+    if (typeof v === 'string') return v.replace(/(?<![A-Z0-9])[A-Z][12]\d{8}(?![0-9])/gi, '[身分證已遮罩]').replace(/\d[\d*-]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 6 ? `****${d.slice(-4)}` : m; });
+    if (Array.isArray(v)) return v.map(walk);
+    return isRecord(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  };
+  return walk(value);
+}
+
+export function isDbsAuthenticatedUrl(value) {
+  try {
+    const p = new URL(str(value)).pathname.toLowerCase();
+    return p.startsWith('/digitw/overview') || p.startsWith('/digitw/pay-and-transfer') || p.startsWith('/digitw/card');
+  } catch { return false; }
+}
+
+const dbsCutoff = (full, now = new Date()) => {
+  if (full) return '';
+  const t = taipeiNow(now), y = t.getUTCFullYear(), m = t.getUTCMonth() - MONTHS, last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(t.getUTCDate(), last))).toISOString().slice(0, 10);
+};
+
+const pickNum = v => {
+  if (isRecord(v)) return num(v.value ?? v.amount ?? v.balance);
+  return num(v);
+};
+
+// Extracts deposit accounts from DASHBOARD-ASSET response.
+function extractCasaAccounts(assets) {
+  const root = rec(assets);
+  const lists = [root.casaAccounts, root.depositAccounts, root.savingsAccounts, root.accounts, rec(root.data).casaAccounts, rec(root.assets).casaAccounts];
+  const out = [], seen = new Set();
+  for (const list of lists) {
+    for (const a of arr(list)) {
+      if (!isRecord(a)) continue;
+      const acctNo = str(a.accountNumber || a.accountId || a.globalAccountId);
+      const cur = (str(a.currencyCode || a.currency || a.accountCurrency || 'TWD') || 'TWD').toUpperCase();
+      const bal = pickNum(a.availableBalance ?? a.currentBalance ?? a.ledgerBalance ?? a.balance ?? a.amount);
+      if (!acctNo || bal === undefined) continue;
+      const k = `${normAcct(acctNo) || acctNo}:${cur}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const name = str(a.accountNickname || a.formattedSchemeName || a.accountName || a.productName || '星展活存');
+      out.push({ id: `dbs:dep:${k}`, acctNo, globalAccountId: str(a.globalAccountId || acctNo), currency: cur, name: `${name}${cur !== 'TWD' ? ` (${cur})` : ''}`, balance: round2(bal) });
+    }
+  }
+  return out;
+}
+
+// Extracts credit card accounts from DASHBOARD-LIABILITY response.
+function extractCardAccounts(liabilities) {
+  const root = rec(liabilities);
+  const lists = [root.creditCardAccounts, root.creditCards, root.cards, rec(root.data).creditCards, rec(root.liabilities).creditCards];
+  const out = [], seen = new Set();
+  for (const list of lists) {
+    for (const c of arr(list)) {
+      if (!isRecord(c)) continue;
+      const cardNo = str(c.cardNumber || c.maskedCardNumber || c.accountNumber || c.accountId);
+      const cur = (str(c.currencyCode || c.currency || 'TWD') || 'TWD').toUpperCase();
+      const owed = pickNum(c.currentBalance ?? c.outstandingBalance ?? c.statementBalance ?? c.balance ?? c.amount) ?? 0;
+      const key = last4(cardNo) || normAcct(cardNo) || 'main';
+      const id = `dbs:card:${key}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const billAmt = pickNum(c.statementAmount ?? c.billAmount ?? c.currentStatementAmount);
+      const minPay = pickNum(c.minimumPaymentDue ?? c.minimumAmountDue ?? c.minPayment);
+      const due = isoDate(c.paymentDueDate ?? c.dueDate);
+      const closing = isoDate(c.statementDate ?? c.billingDate);
+      const name = str(c.cardName || c.productName || c.formattedSchemeName || c.accountNickname || '星展信用卡');
+      out.push({
+        id, key, card: last4(cardNo), name: last4(cardNo) && !name.includes(last4(cardNo)) ? `${name} ${last4(cardNo)}` : name,
+        type: 'card', currency: cur, balance: round2(-Math.abs(owed)),
+        ...(billAmt != null || due ? { bill: { period: (closing || due || '').slice(0, 7), amount: billAmt != null ? Math.abs(billAmt) : Math.abs(owed), ...(minPay != null ? { min: Math.abs(minPay) } : {}), ...(due ? { due } : {}), ...(closing ? { closing } : {}) } } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+// Pure parser: raw { assets, liabilities, depositTx, cardTx } -> { accounts, tx }.
+export function parseDbs(raw, { full = false } = {}) {
+  const r = rec(raw), cutoff = dbsCutoff(full), seenKeys = new Set(), nextKey = base => uniqueId(seenKeys, base);
+  const accounts = [], tx = [], used = new Set();
+
+  for (const a of extractCasaAccounts(r.assets)) {
+    used.add(a.id);
+    accounts.push({ id: a.id, name: a.name, type: 'bank', currency: a.currency, balance: a.balance });
+  }
+  const cards = extractCardAccounts(r.liabilities);
+  for (const c of cards) {
+    used.add(c.id);
+    accounts.push({ id: c.id, name: c.name, type: 'card', currency: c.currency, balance: c.balance, ...(c.bill ? { bill: c.bill } : {}) });
+  }
+
+  for (const batch of arr(r.depositTx)) {
+    const acctId = str(batch?.acctId);
+    if (!acctId || !used.has(acctId)) continue;
+    const batchCur = str(batch?.currency || 'TWD').toUpperCase();
+    for (const d of arr(batch?.records)) {
+      if (!isRecord(d)) continue;
+      const date = isoDate(d.transactionDate ?? d.valueDate ?? d.postingDate ?? d.txnDate ?? d.date);
+      if (!date || (cutoff && date < cutoff)) continue;
+      const rawAmt = pickNum(d.transactionAmount ?? d.amount ?? d.txnAmount);
+      if (rawAmt === undefined) continue;
+      const ind = str(d.creditDebitIndicator ?? d.debitCredit ?? d.drCr).toUpperCase();
+      const amount = ind === 'DBIT' || ind === 'DR' || ind === 'D' ? -Math.abs(rawAmt) : ind === 'CRDT' || ind === 'CR' || ind === 'C' ? Math.abs(rawAmt) : rawAmt;
+      const desc = maskDigits(str(d.transactionDescription || d.description || d.narrative || d.remarks || '星展交易')).slice(0, 80);
+      const party = maskDigits(str(d.customerEnrichedDescription || d.remarks || d.counterpartyName || '')).slice(0, 80);
+      const time = hhmm(d.transactionTime ?? d.txnTime ?? d.time);
+      const cur = (str(d.currencyCode || d.currency || batchCur) || batchCur).toUpperCase();
+      const ref = str(d.transactionReferenceNumber || d.referenceNumber || d.transactionId);
+      const key = ref ? `dbs-dep:${acctId}:${ref}` : nextKey(`dbs-dep:${acctId}:${date}:${Math.round(amount * 100)}:${desc}`);
+      tx.push({ key, acct: acctId, date, ...(time ? { time } : {}), amount: round2(amount), currency: cur, desc, ...(party && party !== desc ? { party } : {}) });
+    }
+  }
+
+  for (const batch of arr(r.cardTx)) {
+    const cardId = str(batch?.acctId) || cards[0]?.id;
+    if (!cardId || !used.has(cardId)) continue;
+    for (const d of arr(batch?.records)) {
+      if (!isRecord(d)) continue;
+      const date = isoDate(d.transactionDate ?? d.postingDate ?? d.date);
+      if (!date || (cutoff && date < cutoff)) continue;
+      const rawAmt = pickNum(d.transactionAmount ?? d.billedAmount ?? d.amount);
+      if (rawAmt === undefined) continue;
+      const ind = str(d.creditDebitIndicator ?? d.debitCredit).toUpperCase();
+      const amount = ind === 'CRDT' || ind === 'CR' || ind === 'C' ? Math.abs(rawAmt) : ind === 'DBIT' || ind === 'DR' || ind === 'D' ? -Math.abs(rawAmt) : -Math.abs(rawAmt);
+      const desc = maskDigits(str(d.merchantName || d.description || d.transactionDescription || '星展信用卡消費')).slice(0, 80);
+      const cur = (str(d.currencyCode || d.currency || 'TWD') || 'TWD').toUpperCase();
+      const card = last4(d.cardNumber || batch?.card);
+      const ref = str(d.transactionReferenceNumber || d.referenceNumber);
+      const key = ref ? `dbs-card:${cardId}:${ref}` : nextKey(`dbs-card:${cardId}:${date}:${Math.round(amount * 100)}:${desc}`);
+      tx.push({ key, acct: cardId, date, amount: round2(amount), currency: cur, desc, ...(card ? { card } : {}), ...(batch?.pending ? { status: 'pending' } : {}) });
+    }
+  }
+
+  return { accounts, tx };
+}
+
+async function fillLoginForm(page, cfg) {
+  await page.waitForSelector('input[type="password"]', { timeout: 25000 });
+  const ok = await page.evaluate((user, pass) => {
+    const setVal = (el, val) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(el, val); else el.value = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const pw = document.querySelector('input[type="password"]');
+    const inputs = [...document.querySelectorAll('input')].filter(i => i.type !== 'password' && i.type !== 'hidden' && i.type !== 'checkbox' && i.type !== 'radio' && i.offsetParent !== null);
+    const uid = inputs[0];
+    if (!uid || !pw) return false;
+    setVal(uid, user);
+    setVal(pw, pass);
+    return true;
+  }, str(cfg.account), str(cfg.password));
+  if (!ok) throw new BankError('找不到星展登入欄位，網站可能已改版。', 'DBS_FORM');
+  await wait(300);
+  const clicked = await page.evaluate(() => {
+    const btns = [...document.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(b => b.offsetParent !== null);
+    const hit = btns.find(b => b.type === 'submit') || btns.find(b => /登入|log\s*in|login|submit/i.test(b.textContent || b.value || ''));
+    hit?.click();
+    return Boolean(hit);
+  });
+  if (!clicked) throw new BankError('找不到星展登入按鈕，網站可能已改版。', 'DBS_FORM');
+}
+
+export function createDbs({ log, show = false, onRaw, full = false } = {}) {
+  return {
+    async sync(cfg) {
+      if (!hasText(cfg?.account) || !hasText(cfg?.password)) throw new NeedUserError('星展需要使用者名稱與網銀密碼，請執行 node cli.mjs add dbs。', 'DBS_FORM');
+      step(log, '開啟瀏覽器登入星展網銀…');
+      const { browser, page, close } = await launchBankBrowser('dbs', { headless: !show, viewport: VIEWPORT });
+      let authHeader = '';
+      let assets = null, liabilities = null;
+      let authFail = null, needOtp = false;
+      const depositTx = [];
+
+      const onReq = req => {
+        const h = req.headers();
+        if (req.url().includes('/api/tw/v1/') && h.authorization) authHeader = h.authorization;
+      };
+      const onResp = async resp => {
+        const u = resp.url();
+        try {
+          if (u.includes('/realms/tw/authenticate') && resp.status() >= 400) {
+            const j = await resp.json().catch(() => ({}));
+            authFail = str(j.message || j.error_description || '帳號或密碼錯誤');
+          } else if (u.includes('authIndexValue=2fa-sms-otp')) {
+            needOtp = true;
+          } else if (u.includes('/dashboard/channels/customerFinancialOverview/assets') && resp.ok()) {
+            assets = await resp.json();
+          } else if (u.includes('/dashboard/channels/customerFinancialOverview/liabilities') && resp.ok()) {
+            liabilities = await resp.json();
+          }
+        } catch { /* ignore response parse errors */ }
+      };
+      page.on('request', onReq);
+      page.on('response', onResp);
+
+      try {
+        await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await fillLoginForm(page, cfg);
+
+        const waitLogin = async ms => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) {
+            if (authFail) throw new NeedUserError(`星展登入失敗：${authFail}。請執行 node cli.mjs add dbs 更新帳密。`, 'DBS_LOGIN');
+            if (needOtp && !show) throw new NeedUserError('星展這次需要簡訊／App 驗證，請執行 node cli.mjs sync dbs --show 在視窗中完成驗證。', 'DBS_2FA');
+            if (isDbsAuthenticatedUrl(page.url()) || assets) return true;
+            await wait(500);
+          }
+          return false;
+        };
+
+        let ok = await waitLogin(LOGIN_WAIT_MS);
+        if (!ok && show) {
+          step(log, '請在視窗中完成星展驗證後繼續…');
+          ok = await waitForManualLogin(browser, () => isDbsAuthenticatedUrl(page.url()) || Boolean(assets), { timeoutMs: MANUAL_WAIT_MS, label: '星展網銀' });
+        }
+        if (!ok) throw new NeedUserError('星展登入逾時，請執行 node cli.mjs sync dbs --show 確認畫面狀態。', 'DBS_TIMEOUT');
+
+        // Give the overview page a moment to receive assets & liabilities if only URL matched first.
+        for (let i = 0; i < 20 && (!assets || !liabilities); i++) await wait(400);
+
+        if (assets && authHeader) {
+          const casa = extractCasaAccounts(assets);
+          const end = taipeiDate();
+          const start = isoDate(new Date(Date.now() - (full ? FULL_MONTHS : MONTHS) * 30 * 864e5));
+          const chunks = dateChunks(start, end, STEP_MONTHS);
+          for (const a of casa) {
+            step(log, `讀取 ${a.name} 明細…`);
+            const records = [];
+            for (const [fromDate, toDate] of chunks) {
+              const r = await page.evaluate(async (base, auth, gid, cur, from, to) => {
+                const res = await fetch(`${base}/deposit-accounts-transactions-service/banking/deposit-accounts/transactions-history/inquiry`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: auth, channelId: 'DIB', clientId: 'web', region: 'TW', actionId: 'DEPOSIT-TXN-HISTORY', 'X-Version': '1.2.0', correlationId: '32462934698' },
+                  body: JSON.stringify({ globalAccountId: gid, accountCurrency: cur, fromDate, toDate, countPerPage: 100 }),
+                });
+                return res.ok ? res.json() : null;
+              }, API_BASE, authHeader, a.globalAccountId, a.currency, fromDate, toDate).catch(() => null);
+              const list = arr(r?.records || r?.transactions);
+              if (list.length) records.push(...list);
+              else if (full) break;
+            }
+            depositTx.push({ acctId: a.id, currency: a.currency, records });
+          }
+        }
+
+        const raw = { assets, liabilities, depositTx, cardTx: [] };
+        await onRaw?.(maskDbsIdentity(raw));
+        if (!assets && !liabilities) throw new BankError('星展未回傳帳戶總覽資料，網站可能已改版。', 'DBS_FORMAT');
+        return parseDbs(raw, { full });
+      } finally {
+        await page.evaluate(u => fetch(u, { method: 'POST' }).catch(() => undefined), LOGOUT_URL).catch(() => undefined);
+        await close();
+      }
+    },
+  };
+}

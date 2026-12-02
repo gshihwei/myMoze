@@ -162,7 +162,7 @@ test('Windows 加密存放：檔案裡沒有明文，可以解回來', { skip: p
 });
 test('登入被銀行拒絕後暫停：不再自動登入，狀態會提示重新輸入', { skip: process.platform !== 'win32' }, async () => {
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
-  assert.match(cli, /LOGIN_REJECTED = new Set\(\['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM'\]\)/); assert.match(cli, /if \(cfg\.paused\)/); assert.match(cli, /delete cfg\.paused/);
+  assert.match(cli, /LOGIN_REJECTED = new Set\(\['CTBC_LOGIN_FAILED', 'ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN'\]\)/); assert.match(cli, /if \(cfg\.paused\)/); assert.match(cli, /delete cfg\.paused/);
   const s = await lib('secure-store.mjs'); await s.saveSecrets({ banks: { ctbc: { userId: 'A1', account: 'u', password: 'p', paused: true } } });
   const out = execFileSync(process.execPath, [path.join(root, 'bank-agent', 'cli.mjs'), 'status'], { env: { ...process.env, ZXB_BANK_DIR: tmp }, encoding: 'utf8' });
   assert.match(out, /中國信託：已暫停（上次登入被拒絕，執行 node cli\.mjs add ctbc 重新輸入）/);
@@ -840,7 +840,7 @@ test('永豐接上命令列：說明由 BANKS 產生並列出 sinopac、manual �
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /sinopac: \{ name: '永豐銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代碼'\], \['password', '網路密碼'\]\] \}/);
   assert.match(cli, /createSinopac\(\{ log, onRaw, full \}\)/); assert.match(cli, /from '\.\/lib\/sinopac\.mjs'/); assert.match(cli, /const IDS = Object\.keys\(BANKS\)/);
-  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac、fubon 或 cathay/.test(String(e.stdout) + String(e.stderr)));
+  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /要指定 esun、ctbc、ubot、taishin、sinopac、fubon、cathay 或 dbs/.test(String(e.stdout) + String(e.stderr)));
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /永豐銀行[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐[\s\S]*略過聯邦、台新、永豐[\s\S]*lib\/sinopac\.mjs/);
   for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行/);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
@@ -1391,14 +1391,14 @@ test('國泰世華原始碼：沒有自動解驗證碼／OCR、不呼叫 NormalD
 test('國泰世華接上命令列與 App：說明列出 cathay、--auto 略過、狀態標示手動驗證碼、App 提示支援國泰世華', async () => {
   const env = { ...process.env, ZXB_BANK_DIR: tmp }, cliPath = path.join(root, 'bank-agent', 'cli.mjs');
   const out = execFileSync(process.execPath, [cliPath], { env, encoding: 'utf8' });
-  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon \| cathay/); assert.match(out, /國泰世華（cathay）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay\]/);
+  assert.match(out, /add esun \| ctbc \| ubot \| taishin \| sinopac \| fubon \| cathay \| dbs/); assert.match(out, /國泰世華（cathay）/); assert.match(out, /sync \[esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay\|dbs\]/);
   assert.match(out, /國泰世華銀行（cathay）需要手動輸入圖形驗證碼或確認登入/); assert.match(out, /每天自動同步（--auto）會略過聯邦、台新、永豐、台北富邦、國泰世華/);
   const cli = fs.readFileSync(cliPath, 'utf8');
   assert.match(cli, /cathay: \{ name: '國泰世華銀行', manual: true, fields: \[\['userId', '身分證字號'\], \['account', '使用者代號'\], \['password', '網銀密碼'\]\] \}/);
-  assert.match(cli, /bank === 'cathay' \? createCathay\(\{ log, onRaw, full \}\)/); assert.match(cli, /import \{ createCathay \} from '\.\/lib\/cathay\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay/);
-  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /、fubon 或 cathay（[^）]*國泰世華）/.test(String(e.stdout) + String(e.stderr)));
+  assert.match(cli, /bank === 'cathay' \? createCathay\(\{ log, onRaw, full \}\)/); assert.match(cli, /import \{ createCathay \} from '\.\/lib\/cathay\.mjs'/); assert.match(cli, /add esun\|ctbc\|ubot\|taishin\|sinopac\|fubon\|cathay\|dbs/);
+  assert.throws(() => execFileSync(process.execPath, [cliPath, 'remove', 'nope'], { env, encoding: 'utf8', stdio: 'pipe' }), e => /、cathay 或 dbs（[^）]*星展）/.test(String(e.stdout) + String(e.stderr)));
   assert.match(fs.readFileSync(path.join(root, 'bank-agent', 'README.md'), 'utf8'), /國泰世華銀行[\s\S]*sync cathay[\s\S]*需要手動輸入驗證碼的銀行（聯邦、台新、永豐、台北富邦、國泰世華）[\s\S]*外幣活存只讀餘額、不含明細[\s\S]*略過聯邦、台新、永豐、台北富邦與國泰世華[\s\S]*lib\/cathay\.mjs/);
-  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行（聯邦、台新、永豐、台北富邦[、與]國泰世華需在電腦上手動完成登入驗證/);
+  for (const f of ['bank-feed.js', 'app.bundle.js']) assert.match(fs.readFileSync(path.join(root, 'js', f), 'utf8'), /目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行、星展銀行（聯邦、台新、永豐、台北富邦[、與]國泰世華需在電腦上手動完成登入驗證/);
   const { bundle } = require('./_bundle.js'), b = bundle({});
   assert.equal(b.run("bankAllWords().cathay.test('國泰世華銀行') && bankAllWords().cathay.test('CUBE 卡') && !bankAllWords().cathay.test('台北富邦')"), true);
   if (process.platform !== 'win32') return; // saved logins need Windows DPAPI
@@ -1410,4 +1410,24 @@ test('國泰世華接上命令列與 App：說明列出 cathay、--auto 略過�
   }
   assert.ok(!fs.existsSync(path.join(tmp, 'sync.lock')), '鎖檔已清掉');
   assert.match(execFileSync(process.execPath, [cliPath, 'status'], { env, encoding: 'utf8' }), /國泰世華銀行（手動驗證碼，每天自動同步會略過）：已設定/);
+});
+test('星展銀行：parseDbs 解析存款／外幣／信用卡／明細與去識別遮罩，cli 僅需帳號密碼', async () => {
+  const { parseDbs, maskDbsIdentity, isDbsAuthenticatedUrl } = await lib('dbs.mjs');
+  assert.equal(isDbsAuthenticatedUrl('https://internet-banking.dbs.com.tw/digitw/overview'), true);
+  assert.equal(isDbsAuthenticatedUrl('https://internet-banking.dbs.com.tw/digitw/login'), false);
+  const masked = maskDbsIdentity({ id: 'A123456789', acct: '0001234567890' });
+  assert.equal(masked.id, '[身分證已遮罩]'); assert.equal(masked.acct, '****7890');
+  const d1 = day(2);
+  const r = parseDbs({
+    assets: { casaAccounts: [{ accountNumber: '0012345678', globalAccountId: 'g1', currencyCode: 'TWD', accountNickname: '星展臺幣', availableBalance: 50000 }, { accountNumber: '0012345678', globalAccountId: 'g2', currencyCode: 'USD', formattedSchemeName: '外幣活存', availableBalance: 120.5 }] },
+    liabilities: { creditCards: [{ cardNumber: '4111-XXXX-XXXX-8899', cardName: 'eco 永續卡', currencyCode: 'TWD', currentBalance: 3200, statementAmount: 3000, minimumPaymentDue: 300, paymentDueDate: day(-5), statementDate: day(10) }] },
+    depositTx: [{ acctId: 'dbs:dep:12345678:TWD', currency: 'TWD', records: [{ transactionDate: d1, transactionTime: '10:30:00', transactionAmount: 500, creditDebitIndicator: 'DBIT', transactionDescription: '跨行轉帳', customerEnrichedDescription: '轉入 0081234567890' }] }],
+    cardTx: [{ acctId: 'dbs:card:8899', card: '8899', records: [{ transactionDate: d1, transactionAmount: 199, merchantName: '星巴克' }], pending: true }],
+  });
+  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance]), [['dbs:dep:12345678:TWD', 'bank', 'TWD', 50000], ['dbs:dep:12345678:USD', 'bank', 'USD', 120.5], ['dbs:card:8899', 'card', 'TWD', -3200]]);
+  assert.equal(r.accounts[2].bill.amount, 3000);
+  assert.deepEqual(r.tx.map(t => [t.acct, t.amount, t.desc, t.status || '']), [['dbs:dep:12345678:TWD', -500, '跨行轉帳', ''], ['dbs:card:8899', -199, '星巴克', 'pending']]);
+  const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
+  assert.match(cli, /dbs: \{ name: '星展銀行', fields: \[\['account', '使用者名稱'\], \['password', '網銀密碼'\]\] \}/);
+  assert.match(cli, /DBS_LOGIN/);
 });
