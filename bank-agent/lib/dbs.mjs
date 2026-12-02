@@ -157,25 +157,29 @@ export function parseDbs(raw, { full = false } = {}) {
 
 async function fillLoginForm(page, cfg) {
   await page.waitForSelector('input[type="password"]', { timeout: 25000 });
-  const ok = await page.evaluate((user, pass) => {
+  await page.waitForFunction(() => [...document.querySelectorAll('input')].filter(i => { const r = i.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !/^(hidden|checkbox|radio)$/.test(i.type); }).length >= 2, { timeout: 10000 }).catch(() => undefined);
+  const res = await page.evaluate((user, pass) => {
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
     const setVal = (el, val) => {
+      el.focus();
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (setter) setter.call(el, val); else el.value = val;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    const pw = document.querySelector('input[type="password"]');
-    const inputs = [...document.querySelectorAll('input')].filter(i => i.type !== 'password' && i.type !== 'hidden' && i.type !== 'checkbox' && i.type !== 'radio' && i.offsetParent !== null);
-    const uid = inputs[0];
-    if (!uid || !pw) return false;
+    const all = [...document.querySelectorAll('input')].filter(i => vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type));
+    const pw = all.find(i => i.type === 'password') || document.querySelector('input[type="password"]');
+    const uid = all.find(i => i !== pw) || null;
+    if (!uid || !pw) return { ok: false, count: all.length, types: all.map(i => i.type) };
     setVal(uid, user);
     setVal(pw, pass);
-    return true;
+    return { ok: true };
   }, str(cfg.account), str(cfg.password));
-  if (!ok) throw new BankError('找不到星展登入欄位，網站可能已改版。', 'DBS_FORM');
+  if (!res.ok) throw new BankError(`找不到星展登入欄位（偵測到 ${res.count} 個欄位），網站可能已改版。`, 'DBS_FORM');
   await wait(300);
   const clicked = await page.evaluate(() => {
-    const btns = [...document.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(b => b.offsetParent !== null);
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+    const btns = [...document.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(vis);
     const hit = btns.find(b => b.type === 'submit') || btns.find(b => /登入|log\s*in|login|submit/i.test(b.textContent || b.value || ''));
     hit?.click();
     return Boolean(hit);
