@@ -1415,18 +1415,19 @@ test('星展銀行：parseDbs 解析存款／外幣／信用卡／明細與去�
   const { parseDbs, maskDbsIdentity, isDbsAuthenticatedUrl } = await lib('dbs.mjs');
   assert.equal(isDbsAuthenticatedUrl('https://internet-banking.dbs.com.tw/digitw/overview'), true);
   assert.equal(isDbsAuthenticatedUrl('https://internet-banking.dbs.com.tw/digitw/login'), false);
-  const masked = maskDbsIdentity({ id: 'A123456789', acct: '0001234567890' });
-  assert.equal(masked.id, '[身分證已遮罩]'); assert.equal(masked.acct, '****7890');
+  const masked = maskDbsIdentity({ id: 'A123456789', acct: '0001234567890', dueDate: '2026-11-23' });
+  assert.equal(masked.id, '[身分證已遮罩]'); assert.equal(masked.acct, '****7890'); assert.equal(masked.dueDate, '2026-11-23');
   const d1 = day(2);
   const r = parseDbs({
-    assets: { casaAccounts: [{ accountNumber: '0012345678', globalAccountId: 'g1', currencyCode: 'TWD', accountNickname: '星展臺幣', availableBalance: 50000 }, { accountNumber: '0012345678', globalAccountId: 'g2', currencyCode: 'USD', formattedSchemeName: '外幣活存', availableBalance: 120.5 }] },
-    liabilities: { creditCards: [{ cardNumber: '4111-XXXX-XXXX-8899', cardName: 'eco 永續卡', currencyCode: 'TWD', currentBalance: 3200, statementAmount: 3000, minimumPaymentDue: 300, paymentDueDate: day(-5), statementDate: day(10) }] },
-    depositTx: [{ acctId: 'dbs:dep:12345678:TWD', currency: 'TWD', records: [{ transactionDate: d1, transactionTime: '10:30:00', transactionAmount: 500, creditDebitIndicator: 'DBIT', transactionDescription: '跨行轉帳', customerEnrichedDescription: '轉入 0081234567890' }] }],
-    cardTx: [{ acctId: 'dbs:card:8899', card: '8899', records: [{ transactionDate: d1, transactionAmount: 199, merchantName: '星巴克' }], pending: true }],
+    assets: { casa: { accounts: [{ accountId: '******86666', displayAccountNumber: '****6666', globalAccountId: 'g1', schemeName: '臺幣數位存款', availableBalance: { currency: 'TWD', balance: '6211' } }, { accountId: '******01466', displayAccountNumber: '****1466', globalAccountId: 'g2', schemeName: '外幣數位存款', availableBalance: { currency: 'USD', balance: '120.5' } }, { accountId: '******66388', masterAccountFlag: 'Y', schemeName: '外幣數位存款', availableBalance: { balance: '0' } }] } },
+    liabilities: { creditCard: { cards: [{ cardNumber: '************1501', cardExpiryDate: '112030', isDisplayImg: true }, { cardNumber: '************4364', cardExpiryDate: '062023', isDisplayImg: false }], paymentDetails: { amount: 2034, dueDate: '2026-11-23', minimumAmount: 1419, alreadyPaid: -2034, currency: 'TWD' } } },
+    depositTx: [{ acctId: 'dbs:dep:86666:TWD', currency: 'TWD', records: [{ transactionDate: d1, transactionTime: '10:30:00', transactionAmount: 500, creditDebitIndicator: 'DBIT', transactionDescription: '跨行轉帳', customerEnrichedDescription: '轉入 0081234567890' }] }],
+    cardTx: [{ acctId: 'dbs:card', card: '1501', records: [{ transactionDate: d1, transactionAmount: 199, merchantName: '星巴克' }], pending: true }],
   });
-  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance]), [['dbs:dep:12345678:TWD', 'bank', 'TWD', 50000], ['dbs:dep:12345678:USD', 'bank', 'USD', 120.5], ['dbs:card:8899', 'card', 'TWD', -3200]]);
-  assert.equal(r.accounts[2].bill.amount, 3000);
-  assert.deepEqual(r.tx.map(t => [t.acct, t.amount, t.desc, t.status || '']), [['dbs:dep:12345678:TWD', -500, '跨行轉帳', ''], ['dbs:card:8899', -199, '星巴克', 'pending']]);
+  assert.deepEqual(r.accounts.map(a => [a.id, a.type, a.currency, a.balance]), [['dbs:dep:86666:TWD', 'bank', 'TWD', 6211], ['dbs:dep:1466:USD', 'bank', 'USD', 120.5], ['dbs:card', 'card', 'TWD', 0]]);
+  assert.equal(r.accounts[2].name, '星展信用卡（末四碼 1501）');
+  assert.deepEqual(r.accounts[2].bill, { period: '2026-11', amount: 2034, min: 1419, due: '2026-11-23', paid: true });
+  assert.deepEqual(r.tx.map(t => [t.acct, t.amount, t.desc, t.status || '']), [['dbs:dep:86666:TWD', -500, '跨行轉帳', ''], ['dbs:card', -199, '星巴克', 'pending']]);
   const cli = fs.readFileSync(path.join(root, 'bank-agent', 'cli.mjs'), 'utf8');
   assert.match(cli, /dbs: \{ name: '星展銀行', fields: \[\['account', '使用者名稱'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /DBS_LOGIN/);

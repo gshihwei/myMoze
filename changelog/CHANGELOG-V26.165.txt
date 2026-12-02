@@ -1,0 +1,6 @@
+帳小簿 V26.165 更新說明（2026.12.02）
+
+1. 修復星展銀行（dbs）實測解析出 0 個帳戶與 0 筆明細的問題：
+   - 依星展實測回傳結構解析 `assets.casa.accounts`（臺外幣數位存款、略過無幣別的總帳戶）與 `liabilities.creditCard.{cards, paymentDetails}`（過濾已過期卡片、正確計算已繳狀態與應繳餘額）。
+   - 修正 `transactions-history/inquiry` 查詢格式（`fromDate`/`toDate` 物件、`currencyWallet`、`cursorID`）以讀取存款明細。
+   - 修正 `maskDbsIdentity` 不再誤將 `YYYY-MM-DD` 日期（例如繳款截止日）遮罩掉。

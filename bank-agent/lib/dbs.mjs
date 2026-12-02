@@ -18,7 +18,7 @@ const normAcct = v => str(v).replace(/\D/g, '').replace(/^0+/, '');
 
 export function maskDbsIdentity(value) {
   const walk = v => {
-    if (typeof v === 'string') return v.replace(/(?<![A-Z0-9])[A-Z][12]\d{8}(?![0-9])/gi, '[身分證已遮罩]').replace(/\d[\d*-]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 6 ? `****${d.slice(-4)}` : m; });
+    if (typeof v === 'string') return v.replace(/(?<![A-Z0-9])[A-Z][12]\d{8}(?![0-9])/gi, '[身分證已遮罩]').replace(/\d[\d*-]{6,}\d/g, m => { if (/^\d{4}[-/]\d{2}[-/]\d{2}$/.test(m)) return m; const d = m.replace(/\D/g, ''); return d.length >= 6 ? `****${d.slice(-4)}` : m; });
     if (Array.isArray(v)) return v.map(walk);
     return isRecord(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
   };
@@ -46,20 +46,24 @@ const pickNum = v => {
 // Extracts deposit accounts from DASHBOARD-ASSET response.
 function extractCasaAccounts(assets) {
   const root = rec(assets);
-  const lists = [root.casaAccounts, root.depositAccounts, root.savingsAccounts, root.accounts, rec(root.data).casaAccounts, rec(root.assets).casaAccounts];
+  const lists = [rec(root.casa).accounts, root.casaAccounts, root.depositAccounts, root.savingsAccounts, root.accounts, rec(root.data).casaAccounts, rec(root.assets).casaAccounts];
   const out = [], seen = new Set();
   for (const list of lists) {
     for (const a of arr(list)) {
       if (!isRecord(a)) continue;
+      if (a.masterAccountFlag === 'Y' && !a.availableBalance?.currency) continue;
       const acctNo = str(a.accountNumber || a.accountId || a.globalAccountId);
-      const cur = (str(a.currencyCode || a.currency || a.accountCurrency || 'TWD') || 'TWD').toUpperCase();
+      const cur = str(a.availableBalance?.currency || a.ledgerBalance?.currency || a.currencyCode || a.currency || a.accountCurrency).toUpperCase();
       const bal = pickNum(a.availableBalance ?? a.currentBalance ?? a.ledgerBalance ?? a.balance ?? a.amount);
-      if (!acctNo || bal === undefined) continue;
-      const k = `${normAcct(acctNo) || acctNo}:${cur}`;
+      if (!acctNo || !cur || bal === undefined) continue;
+      const numPart = normAcct(acctNo) || last4(a.displayAccountNumber) || acctNo;
+      const k = `${numPart}:${cur}`;
       if (seen.has(k)) continue;
       seen.add(k);
-      const name = str(a.accountNickname || a.formattedSchemeName || a.accountName || a.productName || '星展活存');
-      out.push({ id: `dbs:dep:${k}`, acctNo, globalAccountId: str(a.globalAccountId || acctNo), currency: cur, name: `${name}${cur !== 'TWD' ? ` (${cur})` : ''}`, balance: round2(bal) });
+      const baseName = str(a.accountNickname || a.schemeName || a.formattedSchemeName || a.accountName || a.productName || '星展活存');
+      const l4 = last4(a.displayAccountNumber || acctNo);
+      const name = `${baseName}${cur !== 'TWD' ? ` (${cur})` : ''}${l4 ? ` 末四碼 ${l4}` : ''}`;
+      out.push({ id: `dbs:dep:${k}`, acctNo, globalAccountId: str(a.globalAccountId || acctNo), currency: cur, name, balance: round2(bal) });
     }
   }
   return out;
@@ -67,9 +71,33 @@ function extractCasaAccounts(assets) {
 
 // Extracts credit card accounts from DASHBOARD-LIABILITY response.
 function extractCardAccounts(liabilities) {
-  const root = rec(liabilities);
+  const root = rec(liabilities), out = [], seen = new Set();
+  // Real DBS Taiwan shape: { creditCard: { cards: [...], paymentDetails: { amount, dueDate, minimumAmount, alreadyPaid, currency } } }
+  const cc = rec(root.creditCard);
+  if (arr(cc.cards).length || isRecord(cc.paymentDetails)) {
+    const nowYm = taipeiDate().slice(0, 7).replace('-', '');
+    const active = arr(cc.cards).filter(c => {
+      const exp = str(c?.cardExpiryDate);
+      if (/^\d{6}$/.test(exp)) return `${exp.slice(2)}${exp.slice(0, 2)}` >= nowYm;
+      return c?.isDisplayImg !== false;
+    });
+    const usedCards = active.length ? active : arr(cc.cards);
+    const codes = [...new Set(usedCards.map(c => last4(c?.cardNumber)).filter(Boolean))];
+    const pd = rec(cc.paymentDetails);
+    const cur = (str(pd.currency || 'TWD') || 'TWD').toUpperCase();
+    const billAmt = num(pd.amount) ?? 0, alreadyPaid = num(pd.alreadyPaid) ?? 0;
+    const paid = billAmt > 0 && alreadyPaid < 0 && Math.abs(alreadyPaid) >= billAmt;
+    const owed = paid ? 0 : Math.max(0, round2(billAmt + alreadyPaid));
+    const due = isoDate(pd.dueDate), min = num(pd.minimumAmount);
+    out.push({
+      id: 'dbs:card', key: 'main', card: codes[0] || '',
+      name: `星展信用卡${codes.length ? `（末四碼 ${codes.join('、')}）` : ''}`,
+      type: 'card', currency: cur, balance: round2(-owed),
+      ...(billAmt > 0 || due ? { bill: { period: (due || taipeiDate()).slice(0, 7), amount: Math.abs(billAmt), ...(min != null ? { min: Math.abs(min) } : {}), ...(due ? { due } : {}), ...(paid ? { paid: true } : {}) } } : {}),
+    });
+    return out;
+  }
   const lists = [root.creditCardAccounts, root.creditCards, root.cards, rec(root.data).creditCards, rec(root.liabilities).creditCards];
-  const out = [], seen = new Set();
   for (const list of lists) {
     for (const c of arr(list)) {
       if (!isRecord(c)) continue;
@@ -266,16 +294,26 @@ export function createDbs({ log, show = false, onRaw, full = false } = {}) {
             const records = [];
             for (const [fromDate, toDate] of chunks) {
               const r = await page.evaluate(async (base, auth, gid, cur, from, to) => {
+                const reqId = `${Math.random().toString(36).slice(2, 5)}-${Math.random().toString(36).slice(2, 11)}`;
                 const res = await fetch(`${base}/deposit-accounts-transactions-service/banking/deposit-accounts/transactions-history/inquiry`, {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json', Authorization: auth, channelId: 'DIB', clientId: 'web', region: 'TW', actionId: 'DEPOSIT-TXN-HISTORY', 'X-Version': '1.2.0', correlationId: '32462934698' },
-                  body: JSON.stringify({ globalAccountId: gid, accountCurrency: cur, fromDate, toDate, countPerPage: 100 }),
+                  headers: { 'Content-Type': 'application/json', Authorization: auth, channelId: 'DIB', clientId: 'web', region: 'TW', actionId: 'DEPOSIT-TXN-HISTORY', 'X-Version': '1.2.0', correlationId: '32462934698', requestUUID: reqId, requestDateTime: new Date().toISOString() },
+                  body: JSON.stringify({
+                    fromDate: { value: `${from}T00:00:00+08:00`, format: "yyyy-MM-dd'T'HH:mm:ssZ" },
+                    toDate: { value: `${to}T23:59:59+08:00`, format: "yyyy-MM-dd'T'HH:mm:ssZ" },
+                    globalAccountId: gid,
+                    currencyWallet: cur,
+                    previouscursor: '',
+                    cursorID: '0',
+                    countPerPage: 100,
+                  }),
                 });
-                return res.ok ? res.json() : null;
+                const body = await res.json().catch(() => null);
+                return { status: res.status, body };
               }, API_BASE, authHeader, a.globalAccountId, a.currency, fromDate, toDate).catch(() => null);
-              const list = arr(r?.records || r?.transactions);
+              const list = arr(r?.body?.records || r?.body?.transactions);
               if (list.length) records.push(...list);
-              else if (full) break;
+              else if (full && r?.status === 200) break;
             }
             depositTx.push({ acctId: a.id, currency: a.currency, records });
           }
