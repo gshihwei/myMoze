@@ -157,34 +157,43 @@ export function parseDbs(raw, { full = false } = {}) {
 
 async function fillLoginForm(page, cfg) {
   await page.waitForSelector('input[type="password"]', { timeout: 25000 });
-  await page.waitForFunction(() => [...document.querySelectorAll('input')].filter(i => { const r = i.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !/^(hidden|checkbox|radio)$/.test(i.type); }).length >= 2, { timeout: 10000 }).catch(() => undefined);
-  const res = await page.evaluate((user, pass) => {
+  await page.waitForFunction(() => [...document.querySelectorAll('input')].filter(i => { const r = i.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type); }).length >= 2, { timeout: 15000 }).catch(() => undefined);
+
+  // Tag the visible username input, password input, and exact 登入 button inside the same form/container.
+  const found = await page.evaluate(() => {
     const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
-    const setVal = (el, val) => {
-      el.focus();
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      if (setter) setter.call(el, val); else el.value = val;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    };
-    const all = [...document.querySelectorAll('input')].filter(i => vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type));
-    const pw = all.find(i => i.type === 'password') || document.querySelector('input[type="password"]');
-    const uid = all.find(i => i !== pw) || null;
-    if (!uid || !pw) return { ok: false, count: all.length, types: all.map(i => i.type) };
-    setVal(uid, user);
-    setVal(pw, pass);
+    const pws = [...document.querySelectorAll('input[type="password"]')].filter(vis);
+    const pw = pws[0] || document.querySelector('input[type="password"]');
+    if (!pw) return { ok: false, reason: 'no-pw' };
+    let box = pw.closest('form') || pw.parentElement;
+    while (box && box !== document.body && [...box.querySelectorAll('input')].filter(i => vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type) && i !== pw).length === 0) box = box.parentElement;
+    const scope = box || document;
+    const uid = [...scope.querySelectorAll('input')].find(i => i !== pw && vis(i) && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type));
+    if (!uid) return { ok: false, reason: 'no-uid' };
+    const btns = [...scope.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(vis);
+    const txt = b => (b.textContent || b.value || '').replace(/\s+/g, ' ').trim();
+    const hit = btns.find(b => /^(?:登入|log\s*in|login)$/i.test(txt(b)))
+      || btns.find(b => b.type === 'submit' && !/註冊|register|忘記|forgot/i.test(txt(b)))
+      || btns.find(b => /登入|login/i.test(txt(b)) && !/註冊|register|忘記|forgot/i.test(txt(b)));
+    if (!hit) return { ok: false, reason: 'no-btn', btns: btns.map(txt) };
+    uid.setAttribute('data-zxb-dbs', 'uid');
+    pw.setAttribute('data-zxb-dbs', 'pw');
+    hit.setAttribute('data-zxb-dbs', 'btn');
     return { ok: true };
-  }, str(cfg.account), str(cfg.password));
-  if (!res.ok) throw new BankError(`找不到星展登入欄位（偵測到 ${res.count} 個欄位），網站可能已改版。`, 'DBS_FORM');
-  await wait(300);
-  const clicked = await page.evaluate(() => {
-    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
-    const btns = [...document.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(vis);
-    const hit = btns.find(b => b.type === 'submit') || btns.find(b => /登入|log\s*in|login|submit/i.test(b.textContent || b.value || ''));
-    hit?.click();
-    return Boolean(hit);
   });
-  if (!clicked) throw new BankError('找不到星展登入按鈕，網站可能已改版。', 'DBS_FORM');
+  if (!found.ok) throw new BankError(`找不到星展登入欄位（${found.reason}${found.btns ? ': ' + found.btns.join(',') : ''}），網站可能已改版。`, 'DBS_FORM');
+
+  const uidEl = await page.$('[data-zxb-dbs="uid"]');
+  const pwEl = await page.$('[data-zxb-dbs="pw"]');
+  const btnEl = await page.$('[data-zxb-dbs="btn"]');
+  if (!uidEl || !pwEl || !btnEl) throw new BankError('找不到星展登入元件，網站可能已改版。', 'DBS_FORM');
+
+  await uidEl.click({ clickCount: 3 });
+  await uidEl.type(str(cfg.account), { delay: 20 });
+  await pwEl.click({ clickCount: 3 });
+  await pwEl.type(str(cfg.password), { delay: 20 });
+  await wait(300);
+  await btnEl.click();
 }
 
 export function createDbs({ log, show = false, onRaw, full = false } = {}) {
