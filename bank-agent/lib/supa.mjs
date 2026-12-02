@@ -1,12 +1,28 @@
 // 帳小簿銀行同步 — writes the bank feed into the user's own Supabase rows (same project, same RLS as the app).
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-// URL and publishable key come from the app's own js/sync-config.js (public values, already in the repo).
+const AGENT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// URL and publishable key come from env, the app's js/sync-config.js, or standalone sync-config.json.
 export function readSyncConfig(root) {
-  const s = fs.readFileSync(path.join(root, 'js', 'sync-config.js'), 'utf8');
-  const url = /url:\s*["']([^"']+)["']/.exec(s)?.[1], key = /publishableKey:\s*["']([^"']+)["']/.exec(s)?.[1];
-  if (!url || !key) throw new Error('讀不到 js/sync-config.js 的 Supabase 設定');
+  let url = process.env.ZXB_SUPABASE_URL || '', key = process.env.ZXB_SUPABASE_KEY || '';
+  if (!url || !key) {
+    const jsPath = path.join(root, 'js', 'sync-config.js');
+    if (fs.existsSync(jsPath)) {
+      const s = fs.readFileSync(jsPath, 'utf8');
+      url = /url:\s*["']([^"']+)["']/.exec(s)?.[1] || '';
+      key = /publishableKey:\s*["']([^"']+)["']/.exec(s)?.[1] || '';
+    } else {
+      const jsonPath = [path.join(root, 'sync-config.json'), path.join(AGENT_DIR, 'sync-config.json')].find(p => fs.existsSync(p));
+      if (jsonPath) {
+        const c = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        url = String(c?.url || ''); key = String(c?.key || '');
+      }
+    }
+  }
+  if (!url || !key) throw new Error('讀不到 js/sync-config.js 或 sync-config.json 的 Supabase 設定');
   if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url)) throw new Error('Supabase 網址格式不對');
   return { url, key };
 }

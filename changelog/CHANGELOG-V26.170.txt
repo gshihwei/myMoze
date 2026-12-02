@@ -1,0 +1,5 @@
+帳小簿 V26.170 更新說明（2026.12.02）
+
+1. 新增一鍵匯出獨立版 `bank-agent` 腳本（`node tools/export-bank-agent.js [目標資料夾]`）：
+   - `supa.mjs` 支援從 `ZXB_SUPABASE_URL`/`ZXB_SUPABASE_KEY`、主專案 `js/sync-config.js` 或獨立版 `sync-config.json` 讀取 Supabase 設定，可單獨放進 Private GitHub Repo 執行排程。
+   - 匯出時會一併產生 `sync-config.json`、`.gitignore` 與調整為根目錄執行的 `.github/workflows/bank-sync.yml`。

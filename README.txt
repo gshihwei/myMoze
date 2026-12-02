@@ -1,4 +1,4 @@
-帳小簿 V26.169（原 MOZE PWA）
+帳小簿 V26.170（原 MOZE PWA）
 
 本版本新增完整「借還款」頁面：
 - 應收／應付／已完成分頁
@@ -202,3 +202,4 @@ V26.166：修復星展銀行存款明細分批日期參數與解構錯誤
 V26.167：新增 GitHub Actions 每週自動同步工作流程（.github/workflows/bank-sync.yml）與環境變數帳密支援
 V26.168：同家銀行多張分卡合併帳單時，銀行端繳卡費直接對應並可一鍵入帳，不再顯示「請選信用卡」
 V26.169：銀行同步「待處理／已對應／已略過／全部明細」新增依銀行篩選功能
+V26.170：新增一鍵匯出獨立版 bank-agent 腳本（tools/export-bank-agent.js），不需 js/sync-config.js 即可放入 Private Repo

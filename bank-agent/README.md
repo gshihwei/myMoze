@@ -133,6 +133,12 @@
 
 專案已內建 `.github/workflows/bank-sync.yml`（每週日台灣時間 09:00 自動在 `windows-latest` 執行 `sync --auto`，亦可於 Actions 頁面手動觸發），可自動同步**玉山、中信、星展**。
 
+> **安全建議**：公開 repo 的 Actions log 會對外可見，若 `myMoze` 本身開著 GitHub Pages（需維持 Public），請在根目錄執行：
+> ```
+> node tools/export-bank-agent.js ../moze-bank-agent
+> ```
+> 即可一鍵匯出完全獨立、不需 `js/sync-config.js` 的資料夾（含 `sync-config.json` 與已調整為根目錄執行的 `.github/workflows/bank-sync.yml`），再推到你自己的 **Private Repo** 並設定 Secrets 即可。
+
 在 GitHub Repository 的 **Settings → Secrets and variables → Actions → New repository secret** 設定以下 Secrets（未用到的銀行留空不設即可）：
 
 - 帳小簿雲端帳號（必填）：`ZXB_EMAIL`、`ZXB_PASSWORD`

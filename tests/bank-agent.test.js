@@ -1455,3 +1455,19 @@ test('GitHub Actions / 環境變數模式：支援 ZXB_* 讀取銀行帳密且 Z
   assert.match(wf, /cron:\s*'0 1 \* \* 0'/);
   assert.match(wf, /ZXB_EMAIL/);
 });
+test('一鍵匯出獨立版 bank-agent：不需 js/sync-config.js 也能讀到 Supabase 設定與 workflow', async () => {
+  const { exportBankAgent } = await import('../tools/export-bank-agent.js');
+  const out = path.join(tmp, 'standalone-agent');
+  exportBankAgent(out);
+  assert.equal(fs.existsSync(path.join(out, 'cli.mjs')), true);
+  assert.equal(fs.existsSync(path.join(out, 'sync-config.json')), true);
+  assert.equal(fs.existsSync(path.join(out, '.gitignore')), true);
+  const wf = fs.readFileSync(path.join(out, '.github', 'workflows', 'bank-sync.yml'), 'utf8');
+  assert.doesNotMatch(wf, /working-directory:\s*bank-agent/);
+  // readSyncConfig inside the exported folder reads sync-config.json without js/sync-config.js
+  const { pathToFileURL } = await import('node:url');
+  const { readSyncConfig } = await import(pathToFileURL(path.join(out, 'lib', 'supa.mjs')).href);
+  const cfg = readSyncConfig(out);
+  assert.match(cfg.url, /^https:\/\/[a-z0-9-]+\.supabase\.co$/);
+  assert.ok(cfg.key.length > 10);
+});
