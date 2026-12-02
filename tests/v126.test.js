@@ -180,3 +180,21 @@ test('銀行同步可依銀行篩選待處理、已對應、已略過與全部�
   const ctbcAll = b.run("bankViewHTML({tab:'all',bank:'ctbc'})[1]");
   assert.match(ctbcAll, /中信消費/); assert.doesNotMatch(ctbcAll, /玉山已對應/);
 });
+test('銀行同步待處理自動列出時間與金額相同或相近的未歸帳發票，點選可記帳並連結', async () => {
+  const b = bundle(base([], feed([row('f1', '2026-11-21', -97, { time: '15:53', desc: '全盈支付－全家' })])));
+  b.run("window.__inv={list:[{no:'GP87572735',date:'2026-11-21',time:'15:52:45',total:97,sellerName:'全家便利商店',items:[['茶葉蛋',1,13]]},{no:'AB99999999',date:'2026-11-21',time:'15:50',total:98,sellerName:'全家',items:[['飲料',1,98]]}],win:{}};prefs=()=>({});invStore=()=>{};");
+  const html = b.run("bankViewHTML({tab:'todo',bank:''})[1]");
+  assert.match(html, /data-bank-inv-no="GP87572735"/);
+  assert.match(html, /data-bank-inv-no="AB99999999"/);
+  assert.match(html, /金額相近/);
+  const linkH = b.run('bankLinkHTML(bankItemById("esun:f1"), bankIndex())');
+  assert.match(linkH, /時間／金額相同或相近的未歸帳發票/);
+  const clicks = []; b.ctx.document = { addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); }, getElementById: () => null };
+  b.run(`state.categories.push({id:'shop',name:'便利商店',kind:'expense'});`);
+  b.run(`{${fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8')}\n;save=async()=>{};render=()=>{};toast=()=>{};renderBank=()=>{};}`);
+  await clicks[0]({ target: { closest: q => (q === '#bankBg' ? {} : q === '[data-bank-inv-no]' ? { dataset: { bankInvRow: 'esun:f1', bankInvNo: 'GP87572735' } } : null) } });
+  assert.equal(b.J('state.transactions.length'), 1);
+  assert.equal(b.J('state.transactions[0].bankId'), 'esun:f1');
+  assert.equal(b.J('state.transactions[0].invoiceNo'), 'GP87572735');
+  assert.equal(b.J('invDb().list.length'), 1);
+});

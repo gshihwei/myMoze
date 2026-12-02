@@ -510,20 +510,67 @@ function bankAcctHTML(f, b, fut) {
     ${showParent ? bankMapHTML(f, b.id, a, opts, '對應的帳小簿帳戶', note) : ''}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
 }
 function bankKindName(k) { return { done: '已對應', unmapped: '帳戶未對應', skip: '已略過', early: '對帳起始日前', todo: '待處理' }[k] || ''; }
+function bankTimeMin(t) { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+// Unlinked invoices whose date/time and amount match (or are close to) this bank expense row.
+function bankInvCands(i) {
+  if (!i?.a || i.t || Number(i.x.amount) >= 0 || typeof invDb !== 'function') return [];
+  const amt = Math.abs(Number(i.x.amount)), tm = bankTimeMin(i.x.time), tol = Math.max(5, amt * 0.05), out = [];
+  for (const inv of invDb().list || []) {
+    if (!inv || inv.hidden || !(Number(inv.total) > 0)) continue;
+    const g = bankDayDiff(inv.date, i.x.date); if (g === null || Math.abs(g) > 5) continue;
+    const diff = Math.abs(Number(inv.total) - amt), exact = diff < 0.005;
+    if (!exact && (Math.abs(g) > 2 || diff > tol)) continue;
+    const itm = bankTimeMin(inv.time), tdiff = tm !== null && itm !== null && g === 0 ? Math.abs(itm - tm) : 9999;
+    out.push({ inv, g, diff, exact, tdiff });
+  }
+  return out.sort((a, b) => Number(b.exact) - Number(a.exact) || a.diff - b.diff || Math.abs(a.g) - Math.abs(b.g) || a.tdiff - b.tdiff).slice(0, 8);
+}
+function bankInvLabel(c) {
+  const { inv, g, exact } = c, shop = typeof invShop === 'function' ? invShop(inv) : (inv.sellerName || '');
+  const when = g === 0 ? (inv.time ? inv.time.slice(0, 5) : '同天') : `${g > 0 ? '+' : ''}${g}天`;
+  return `🧾 ${inv.no}・${shop || '發票'} $${Number(inv.total).toLocaleString()}（${when}${exact ? '' : '・金額相近'}）`;
+}
+async function bankInvApply(i, inv) {
+  if (!i?.a || !inv) return;
+  const amt = Math.abs(Number(i.x.amount)), diff = Math.round(Math.abs(Number(inv.total) - amt) * 100) / 100;
+  if (diff >= 0.005 && typeof uiAsk === 'function') {
+    const ok = await uiAsk({ icon: '🧾', title: '金額相近的發票', text: `銀行明細 ${acctMoney(amt, i.a)} 與發票 ${inv.no}（$${inv.total}）相差 ${acctMoney(diff, i.a)}。\n確定要以銀行金額記帳並連結這張發票嗎？`, options: [['ok', '記帳並連結發票']] });
+    if (ok !== 'ok') return;
+  }
+  const plan = bankClassify(i), shop = (typeof invSellerName === 'function' && invSellerName(inv)) || plan.merchant || String(i.x.party || i.x.desc || '').slice(0, 40);
+  const catId = plan.category || (typeof invGuessCat === 'function' ? invGuessCat(inv) : '') || '';
+  const name = (typeof invTxName === 'function' ? invTxName(inv) : '') || plan.name || shop || '發票消費';
+  const note = typeof invNote === 'function' ? invNote(inv) : '';
+  const time = i.x.time || (typeof invTimeVal === 'function' ? invTimeVal(inv) : '') || '';
+  if (catId && (state.categories || []).some(c => String(c.id) === String(catId))) {
+    const t = { id: id(), date: i.x.date, time, kind: 'expense', amount: amt, account: i.a.id, toAccount: '', category: String(catId), project: '', merchant: shop, person: '', name, note, tags: [], pending: false };
+    bankLinkTx(t, i.x.id, bankSig(i.x.desc, i.x.party));
+    invLink(inv, t, '');
+    state.transactions.push(t); adjust(t, 1); bankAutoMatch();
+    await save(); render(); renderBank(); toast(`已記帳並連結發票 ${inv.no}`);
+    return;
+  }
+  const base = { kind: 'expense', date: i.x.date, time: time || nowTime(), amount: amt, name, merchant: shop, tags: [], person: '', note, account: i.a.id, invoiceNo: inv.no || '', invoiceCode: inv.code || '' };
+  bankSt().scroll = bankListTop(); sheetEl('bankBg').hidden = true; window.openTx('expense', base); window.__savedTx = null; window.__bankSave = i.x.id; window.__invSave = inv;
+}
 function bankRowHTML(i, view, ix) {
   const k = bankKind(i), kind = view === 'all' ? (k === 'unmapped' || k === 'early' ? 'none' : k) : view, chip = view === 'all' ? `<span class="bank-chip bank-${k}">${bankKindName(k)}</span>` : '';
   const x = i.x, cls = x.amount < 0 ? 'expense-text' : 'income-text', sub = [`${fmtDate(x.date)}${x.time ? ' ' + x.time : ''}`, i.a ? i.a.name : (i.f.accounts.find(b => b.id === x.acct)?.name || ''), x.card ? `卡 ${x.card}` : '', x.status === 'pending' ? '未入帳' : ''].filter(Boolean).join('・');
   const plan = kind === 'todo' && i.a ? bankClassify(i, ix) : null, xid = esc(x.id);
+  const invs = kind === 'todo' ? bankInvCands(i).slice(0, 3) : [];
+  const invHtml = invs.length ? `<div class="bank-inv-cands">${invs.map(c => `<button type="button" class="ghost bank-inv-btn${c.exact ? ' exact' : ''}" data-bank-inv-row="${xid}" data-bank-inv-no="${esc(c.inv.no)}">${esc(bankInvLabel(c))}</button>`).join('')}</div>` : '';
   const guess = plan?.label ? `<small class="bank-guess${plan.ready ? ' ok' : ''}">${plan.reason === 'history' ? '依歷史：' : '建議：'}${esc(plan.label)}</small>` : '';
   const act = kind === 'todo' ? `${plan?.ready ? `<button type="button" class="ghost bank-apply" data-bank-apply="${xid}">一鍵入帳</button><button type="button" class="ghost" data-bank-rec="${xid}">編輯</button>` : `<button type="button" class="ghost" data-bank-rec="${xid}">記帳</button>`}<button type="button" class="ghost" data-bank-link="${xid}">連結</button><button type="button" class="ghost" data-bank-skip="${xid}">略過</button>`
     : kind === 'done' ? `<button type="button" class="ghost" data-bank-unlink="${xid}">取消對應</button>` : `<button type="button" class="ghost" data-bank-unskip="${xid}">恢復</button>`;
-  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
+  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
 }
 function bankLinkHTML(i, ix) {
-  const amt = Math.round(Number(i.x.amount) * 100);
+  const amt = Math.round(Number(i.x.amount) * 100), xid = esc(i.x.id);
+  const invs = bankInvCands(i);
+  const invSec = invs.length ? `<p class="hint">時間／金額相同或相近的未歸帳發票（點選可記帳並連結）：</p>${invs.map(c => `<button type="button" class="notice-row bank-row" data-bank-inv-row="${xid}" data-bank-inv-no="${esc(c.inv.no)}"><div class="day-main"><b>🧾 ${esc(c.inv.no)}・${esc((typeof invShop === 'function' ? invShop(c.inv) : '') || c.inv.sellerName || '發票')}</b><small>${fmtDate(c.inv.date)}${c.inv.time ? ' ' + esc(c.inv.time.slice(0, 5)) : ''}${c.exact ? '　<span class="inv-cand">金額相同</span>' : `　相差 $${Math.round(c.diff)}`}</small></div><div class="day-side"><b>$${Number(c.inv.total).toLocaleString()}</b></div></button>`).join('')}` : '';
   const l = bankCands(i, ix, true).sort((p, q) => !!p.otherAcct - !!q.otherAcct || (q.eff === amt) - (p.eff === amt) || Math.abs(bankDayDiff(p.t.date, i.x.date)) - Math.abs(bankDayDiff(q.t.date, i.x.date))).slice(0, 40);
   const meta = e => [fmtDate(e.t.date), e.t.merchant ? esc(e.t.merchant) : '', e.otherAcct ? `原帳戶：${esc(e.otherAcct.name)}` : '', e.group?.length > 1 ? `拆帳 ${e.group.length} 筆` : '', typeof invOfTx === 'function' && invOfTx(e.t).length ? '含發票' : ''].filter(Boolean).join('・');
-  return `<div class="recon-sheet">${sheetHead('連結到記錄', '<button type="button" class="ghost" data-bank-back>返回</button>')}<div class="recon-list notice-list">${bankRowHTML(i, 'none')}<p class="hint">同一個帳戶前後 30 天內還沒對應的記錄，以及其他帳戶前後 14 天內金額相同的記錄；同帳戶、金額相同的排在前面。</p>${l.map(e => `<button type="button" class="notice-row bank-row" data-bank-pick="${esc(e.t.id)}"><div class="day-main"><b>${esc(e.t.name || cat(e.t.category)?.name || '記錄')}</b><small>${meta(e)}${e.eff === amt ? '　<span class="inv-cand">金額相同</span>' : ''}</small></div><div class="day-side"><b>${acctMoney(Math.abs(e.eff / 100), e.otherAcct || i.a)}</b></div></button>`).join('') || '<div class="recon-empty">找不到可以連結的記錄</div>'}</div></div>`;
+  return `<div class="recon-sheet">${sheetHead('連結到記錄', '<button type="button" class="ghost" data-bank-back>返回</button>')}<div class="recon-list notice-list">${bankRowHTML(i, 'none')}${invSec}<p class="hint">同一個帳戶前後 30 天內還沒對應的記錄，以及其他帳戶前後 14 天內金額相同的記錄；同帳戶、金額相同的排在前面。</p>${l.map(e => `<button type="button" class="notice-row bank-row" data-bank-pick="${esc(e.t.id)}"><div class="day-main"><b>${esc(e.t.name || cat(e.t.category)?.name || '記錄')}</b><small>${meta(e)}${e.eff === amt ? '　<span class="inv-cand">金額相同</span>' : ''}</small></div><div class="day-side"><b>${acctMoney(Math.abs(e.eff / 100), e.otherAcct || i.a)}</b></div></button>`).join('') || '<div class="recon-empty">找不到可以連結的記錄</div>'}</div></div>`;
 }
 function renderBank() {
   const el = document.getElementById('bankBg'); if (!el || el.hidden) return; const s = bankSt();
@@ -614,6 +661,7 @@ document.addEventListener('click', async e => {
     s.scroll = bankListTop(); const m = bankAutoMatch(); await save(); render(); renderBank(); toast(`已入帳：${t.name}${m ? `，另自動對應 ${m} 筆` : ''}`); return;
   }
   if ((b = c('[data-bank-rec]'))) { const i = bankItemById(b.dataset.bankRec); if (i?.a) bankRecord(i); return; }
+  if ((b = c('[data-bank-inv-no]'))) { const i = bankItemById(b.dataset.bankInvRow), inv = typeof invDb === 'function' ? (invDb().list || []).find(x => x.no === b.dataset.bankInvNo) : null; if (i?.a && inv) { s.link = null; await bankInvApply(i, inv); } return; }
   if ((b = c('[data-bank-link]'))) { s.listScroll = bankListTop(); s.link = b.dataset.bankLink; renderBank(); return; }
   if ((b = c('[data-bank-pick]'))) {
     const i = bankItemById(s.link), t = txById(b.dataset.bankPick);
