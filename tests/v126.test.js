@@ -162,3 +162,21 @@ test('手動連結可找到記在其他帳戶或超過 10 天的發票記錄，�
   assert.equal(b.J('txById("t1").bankId'), 'esun:b1');
   assert.deepEqual(b.J('[acct("cash").balance, acct("esun").balance]'), [1000, -350]);
 });
+test('銀行同步可依銀行篩選待處理、已對應、已略過與全部明細', () => {
+  const f2 = { id: '__bank_ctbc__', kind: 'prefs', name: '銀行同步：中國信託', hidden: true, order: 1e9, bank: { v: 1, source: 'ctbc', name: '中國信託', at: new Date().toISOString(), ok: true, okAt: new Date().toISOString(), accounts: [{ id: 'ctbc:1', name: '中信活存', type: 'bank', currency: 'TWD', balance: 100 }], tx: [{ id: 'ctbc:x1', acct: 'ctbc:1', date: '2026-11-05', amount: -200, currency: 'TWD', desc: '中信消費' }] } };
+  const accts = [{ id: 'esun', name: '玉山', type: 'bank', balance: 0, bankLink: 'esun:dep:1234', bankFrom: '2026-10-01' }, { id: 'ctbc', name: '中信', type: 'bank', balance: 0, bankLink: 'ctbc:1', bankFrom: '2026-10-01', bankSkip: ['ctbc:x1'] }];
+  const st = base([tx('t1', '2026-11-02', 300, { bankId: 'esun:done1' })], feed([row('done1', '2026-11-02', -300, { desc: '玉山已對應' }), row('todo1', '2026-11-03', -100, { desc: '玉山待處理' })]), accts);
+  st.categories.push(f2);
+  const b = bundle(st);
+  const allTodo = b.run("bankViewHTML({tab:'todo',bank:''})[1]");
+  assert.match(allTodo, /data-bank-src-filter="esun"/); assert.match(allTodo, /data-bank-src-filter="ctbc"/);
+  assert.match(allTodo, /玉山待處理/);
+  const ctbcTodo = b.run("bankViewHTML({tab:'todo',bank:'ctbc'})[1]");
+  assert.doesNotMatch(ctbcTodo, /玉山待處理/); assert.match(ctbcTodo, /待處理\s*<\/button>/);
+  const ctbcSkip = b.run("bankViewHTML({tab:'skip',bank:'ctbc'})[1]");
+  assert.match(ctbcSkip, /中信消費/); assert.match(ctbcSkip, /已略過 1/);
+  const esunDone = b.run("bankViewHTML({tab:'done',bank:'esun'})[1]");
+  assert.match(esunDone, /玉山已對應/); assert.match(esunDone, /已對應 1/);
+  const ctbcAll = b.run("bankViewHTML({tab:'all',bank:'ctbc'})[1]");
+  assert.match(ctbcAll, /中信消費/); assert.doesNotMatch(ctbcAll, /玉山已對應/);
+});

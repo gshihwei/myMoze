@@ -23,7 +23,7 @@ function bankCardCodes(f, b) {
 function bankFeedMapped(f, b) { return !!bankLinked(b.id) || bankCardCodes(f, b).some(c => bankLinked(`${b.id}:${c}`)); }
 // Feed values come from the cloud: only plain currency codes reach the page.
 function bankCur(c) { return /^[A-Z]{3}$/.test(String(c || '')) ? c : 'TWD'; }
-function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null }); }
+function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null, bank: '' }); }
 function bankDayDiff(a, b) { const x = invDayNum(a), y = invDayNum(b); return x === null || y === null ? null : x - y; }
 // Each record's effect on each account (the same numbers the balances use), indexed by account.
 function bankIndex() {
@@ -542,16 +542,20 @@ function bankViewHTML(s) {
   if (s.link) { const i = bankItemById(s.link); if (i?.a) return ['link:' + s.link, bankLinkHTML(i, ix)]; s.link = null; }
   const head = sheetHead('銀行同步', window.MozeSync?.isLoggedIn?.() ? '<button type="button" class="ghost" data-bank-refresh>重新整理</button>' : '');
   if (!feeds.length) return ['setup', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${bankSetupHTML()}</div></div>`];
-  const fut = acctFuture(), all = bankItems(ix), todo = bankTodo(all), done = all.filter(i => i.t), skip = all.filter(i => i.skip && !i.t), unmapped = all.filter(i => !i.a).length;
+  const fut = acctFuture(), allRaw = bankItems(ix);
+  if (s.bank && !feeds.some(f => f.source === s.bank)) s.bank = '';
+  const byBank = l => (s.bank ? l.filter(i => i.f.source === s.bank) : l);
+  const all = byBank(allRaw), todo = byBank(bankTodo(allRaw)), done = byBank(allRaw.filter(i => i.t)), skip = byBank(allRaw.filter(i => i.skip && !i.t)), unmapped = all.filter(i => !i.a).length;
   const folded = bankFolded(), heads = feeds.map(f => { const shut = folded.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
     return `<div class="bank-feed${shut ? ' shut' : ''}"><button type="button" class="bank-head" data-bank-fold="${esc(f.source)}" aria-expanded="${!shut}"><span class="bank-caret" aria-hidden="true"></span><b>${esc(f.name)}</b><small>${f.ok ? `${bankAge(f.at)} 同步` : `上次成功 ${bankAge(f.okAt) || '—'}`}</small></button>
     ${f.ok ? '' : `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}</div>`}${f.ok && bankStale(f) >= 3 ? `<div class="bank-err">已經 ${bankStale(f)} 天沒有同步，請確認電腦上的同步程式有在執行。</div>` : ''}
     ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`; }).join('');
   const list = bankNewest(s.tab === 'done' ? done : s.tab === 'skip' ? skip : s.tab === 'all' ? all : todo);
   const tabs = `<div class="entry-tabs">${[['todo', `待處理 ${todo.length || ''}`], ['done', `已對應 ${done.length || ''}`], ['skip', `已略過 ${skip.length || ''}`], ['all', `全部明細 ${all.length || ''}`]].map(([k, l]) => `<button type="button" data-bank-tab="${k}" class="${k === s.tab ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+  const bankBar = feeds.length > 1 ? `<div class="bank-filter">${[['', '全部銀行'], ...feeds.map(f => [f.source, f.name])].map(([k, l]) => `<button type="button" data-bank-src-filter="${esc(k)}" class="${(s.bank || '') === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>` : '';
   const ready = s.tab === 'todo' ? todo.filter(i => bankClassify(i, ix).ready) : [];
   const hint = s.tab === 'todo' ? `<p class="hint">同一個帳戶、金額相同、前後 3 天內只有一筆的記錄，會自動對應。${unmapped ? `還有 ${unmapped} 筆明細的帳戶沒有對應，請先在上面選擇帳小簿帳戶。` : ''}</p>${ready.length ? `<div class="bank-auto-bar"><span>已辨識 <b>${ready.length}</b> 筆可一鍵入帳</span><button type="button" class="primary bank-auto-btn" data-bank-apply-all>全部一鍵入帳</button></div>` : ''}` : '';
-  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${heads}${tabs}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
+  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${heads}${tabs}${bankBar}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
 }
 function bankListTop() { return document.querySelector?.('#bankBg .recon-list')?.scrollTop || 0; }
 // Banks folded on this device (the list of sources), kept in localStorage only.
@@ -587,6 +591,7 @@ document.addEventListener('click', async e => {
   if (!c('#bankBg')) return; const s = bankSt();
   if ((b = c('[data-bank-fold]'))) { bankFold(b.dataset.bankFold); renderBank(); return; }
   if ((b = c('[data-bank-tab]'))) { s.tab = b.dataset.bankTab; s.picked = true; s.scroll = null; s.listScroll = null; renderBank(); return; }
+  if ((b = c('[data-bank-src-filter]'))) { s.bank = b.dataset.bankSrcFilter || ''; s.scroll = null; s.listScroll = null; renderBank(); return; }
   if ((b = c('[data-bank-refresh]'))) { const label = b.textContent; b.disabled = true; b.textContent = '更新中…'; try { if (await bankPull(true)) toast('已更新銀行資料'); } finally { b.disabled = false; b.textContent = label; } renderBank(); return; }
   if ((b = c('[data-bank-sug]'))) { const f = bankFeeds().find(x => x.source === b.dataset.bankSrc); if (f && acct(b.dataset.bankTo)) { bankMap(b.dataset.bankSug, b.dataset.bankTo, f); const n = bankAutoMatch(); await save(); render(); toast(n ? `已對應，並自動對應 ${n} 筆明細` : '已對應'); } renderBank(); return; }
   if ((b = c('[data-bank-adj]'))) {

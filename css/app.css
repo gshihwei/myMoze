@@ -913,6 +913,7 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .bank-auto-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 14px;padding:10px 12px;border-radius:12px;background:#142638;font-size:14px}.bank-auto-bar b{color:#8cc4ff}.bank-auto-bar .bank-auto-btn{padding:7px 14px;font-size:13px}
 .bank-guess{display:block;margin-top:3px;color:var(--muted);font-size:12px;white-space:normal}.bank-guess.ok{color:#8cc4ff}
 .bank-act .bank-apply{border:1px solid #4d8fd6;border-radius:14px;color:#8cc4ff;font-weight:600}
+.bank-filter{display:flex;gap:6px;flex-wrap:wrap;margin:6px 14px 2px}.bank-filter button{padding:4px 10px;border-radius:14px;border:1px solid var(--line);background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}.bank-filter button.active{border-color:#4d8fd6;background:rgba(77,143,214,.16);color:#8cc4ff;font-weight:600}
 /* V26.146 desktop sidebar: never squeeze the logo, nav or add button; tighten on short windows, scroll if still too short */
 .sidebar{overflow-y:auto;scrollbar-width:none}.sidebar::-webkit-scrollbar{display:none}
 .sidebar>.brand,.sidebar>.nav,.sidebar>.fab{flex-shrink:0}
