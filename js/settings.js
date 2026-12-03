@@ -2,9 +2,9 @@
 // Bundled after js/accounts.js; uses app.js / import-compatible globals (state, cat, acct, acctCur,
 // ledgerEffects, isUnappliedPending, render, renderCalendar). Function declarations / var only.
 
-// ---------- app version (keep in step with sw.js CACHE, index.html and manifest.json) ----------
-function appVersion() { return 'V26.179'; }
-function appReleaseDate() { return '2026-12-01'; }
+// ---------- app version (V<MAJOR>.<MINOR>.<PATCH>: MINOR for features, PATCH for fixes; keep in step with sw.js, index.html, manifest.json) ----------
+function appVersion() { return 'V27.1.0'; }
+function appReleaseDate() { return '2026-12-03'; }
 function appVersionLabel() { const [y, m, d] = appReleaseDate().split('-').map(Number); return { version: appVersion(), date: `${y}.${String(m).padStart(2, '0')}.${String(d).padStart(2, '0')}` }; }
 // newest app shell cache ('moze-v26.26-shell-v1' → 'V26.26'), compared numerically so V26.26 beats V26.9
 function appCacheLatest(keys) {
