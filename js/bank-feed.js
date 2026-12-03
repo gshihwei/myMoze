@@ -594,7 +594,7 @@ function bankViewHTML(s) {
   if (s.bank && !feeds.some(f => f.source === s.bank)) s.bank = '';
   const byBank = l => (s.bank ? l.filter(i => i.f.source === s.bank) : l);
   const all = byBank(allRaw), todo = byBank(bankTodo(allRaw)), done = byBank(allRaw.filter(i => i.t)), skip = byBank(allRaw.filter(i => i.skip && !i.t)), unmapped = all.filter(i => !i.a).length;
-  const folded = bankFolded(), heads = feeds.map(f => { const shut = folded.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
+  const opened = bankOpened(), heads = feeds.map(f => { const shut = !opened.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
     return `<div class="bank-feed${shut ? ' shut' : ''}"><button type="button" class="bank-head" data-bank-fold="${esc(f.source)}" aria-expanded="${!shut}"><span class="bank-caret" aria-hidden="true"></span><b>${esc(f.name)}</b><small>${f.ok ? `${bankAge(f.at)} 同步` : `上次成功 ${bankAge(f.okAt) || '—'}`}</small></button>
     ${f.ok ? '' : `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}</div>`}${f.ok && bankStale(f) >= 3 ? `<div class="bank-err">已經 ${bankStale(f)} 天沒有同步，請確認電腦上的同步程式有在執行。</div>` : ''}
     ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`; }).join('');
@@ -606,9 +606,9 @@ function bankViewHTML(s) {
   return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${heads}${tabs}${bankBar}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
 }
 function bankListTop() { return document.querySelector?.('#bankBg .recon-list')?.scrollTop || 0; }
-// Banks folded on this device (the list of sources), kept in localStorage only.
-function bankFolded() { try { const l = JSON.parse(localStorage.getItem('moze-bank-fold') || '[]'); return Array.isArray(l) ? l.map(String) : []; } catch { return []; } }
-function bankFold(src) { const l = bankFolded(), on = !l.includes(src), n = on ? [...l, src] : l.filter(x => x !== src); try { localStorage.setItem('moze-bank-fold', JSON.stringify(n.slice(-50))); } catch { /* private mode */ } return on; }
+// Banks expanded on this device (default collapsed), kept in localStorage only.
+function bankOpened() { try { const l = JSON.parse(localStorage.getItem('moze-bank-open') || '[]'); return Array.isArray(l) ? l.map(String) : []; } catch { return []; } }
+function bankFold(src) { const l = bankOpened(), on = !l.includes(src), n = on ? [...l, src] : l.filter(x => x !== src); try { localStorage.setItem('moze-bank-open', JSON.stringify(n.slice(-50))); } catch { /* private mode */ } return on; }
 // Until any bank account is mapped there is nothing to do yet, so the page opens on every bank row.
 function bankAnyMapped() { return bankFeeds().some(f => (f.accounts || []).some(b => bankFeedMapped(f, b))); }
 async function bankPull(manual) {
