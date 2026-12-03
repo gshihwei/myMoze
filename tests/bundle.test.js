@@ -128,6 +128,7 @@ test('bundle seed：新裝置只有預設分類與兩個 0 元帳戶', () => {
   assert.equal(got.filter(x => x === '折扣').length, 1, '既有同名分類不重複新增');
   for (const n of ['薪水', '獎金', '投資', '收款', '彩券', '利息', '退稅', '信用卡回饋']) assert.ok(got.includes(n), n);
   assert.equal(b.run('ensureDefaultIncomeCats()'), false, '第二次不重複補入');
+  assert.ok(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8').includes('lastPersistedSignatures=buildSyncSignatures(state);const catAdded=ensureDefaultIncomeCats()'), '先建簽章再補分類，確保雲端同步佇列會收到新分類');
 });
 
 // V25.20: exchange rates for net worth.
