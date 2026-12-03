@@ -64,6 +64,14 @@ test('保費、生活繳費、手續費與常見收入；沒有對應分類時�
   // other shops reuse the invoice keyword rules; unknown text is not ready
   const s = bundle(base([dep('x1', '2026-11-09', -60, '全家便利商店'), dep('x2', '2026-11-09', -60, '某某公司')]));
   assert.deepEqual([plan(s, 'x1').category, plan(s, 'x1').ready], ['store', true]); const u = plan(s, 'x2'); assert.deepEqual([u.ready, u.label, u.reason, u.kind, u.merchant], [false, '', 'fallback', 'expense', '某某公司']);
+  // 電話費/手機費優先對應「通話費」，寬頻/HiNet 優先對應「網路費」
+  const telBase = base([dep('t1', '2026-07-24', -459, '繳交１１５年０７月份電話費 09523***28'), dep('t2', '2026-07-24', -999, '中華電信 HiNet 光世代')]);
+  telBase.categories.push(
+    { id: 'c_net', name: '網路費', type: 'expense', icon: 'wifi', groupId: 'g1', subIds: [] },
+    { id: 'c_call', name: '通話費', type: 'expense', icon: 'phone', groupId: 'g1', subIds: [] },
+  );
+  const telS = bundle(telBase);
+  assert.deepEqual([plan(telS, 't1').category, plan(telS, 't2').category], ['c_call', 'c_net']);
 });
 
 test('歷史學習：去掉日期、時間與長數字後比對，優先於內建規則；收支與同帳戶同方向的轉帳都學', () => {
