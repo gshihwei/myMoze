@@ -10,7 +10,7 @@ const root = path.join(__dirname, '..');
 function field(value = '', options) { return { value, dataset: {}, options: options ? options.map(v => ({ value: v })) : undefined, dispatchEvent() {} }; }
 function bundle(state, elements = {}) {
   const any = () => new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : k === 'length' ? 0 : any()), apply: () => any(), construct: () => any(), set: () => true });
-  const document = new Proxy({}, { get: (t, k) => (k === 'getElementById' ? id => elements[id] || any() : k === 'querySelectorAll' ? () => [] : k === 'querySelector' ? sel => (sel === 'input[name=kind]:checked' ? { value: elements.__kind || 'expense' } : null) : any()) });
+  const document = new Proxy({}, { get: (t, k) => (k === 'getElementById' ? id => elements[id] || any() : k === 'querySelectorAll' ? () => [] : k === 'querySelector' ? sel => (sel === 'input[name=kind]:checked' ? { value: elements.__kind || 'expense' } : sel.startsWith('input[name=kind]') ? { checked: false } : null) : any()) });
   const ctx = vm.createContext({ document, window: { MozeApp: {} }, navigator: {}, localStorage: any(), indexedDB: any(), alert() {}, confirm: () => true,
     console: { ...console, warn() {}, error() {} }, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, requestAnimationFrame() {},
     Event: class { constructor(type) { this.type = type; } },
@@ -60,6 +60,14 @@ test('entryApplyTemplate()：新交易帶入分類／帳戶／商家／標籤，
   const b3 = bundle(base(), { txForm: f3 });
   assert.equal(b3.J(`(editId=1,entryApplyTemplate())`), false);
   assert.equal(f3.elements.category.value, 'food');
+  // copied / bank-prefilled transaction: typing a known name must not overwrite the prefilled account or category
+  const f4 = { elements: { date: field(''), amount: field(''), name: field(''), category: field('food', ['food', 'drink']), account: field('cash', ['cash', 'card']), merchant: field(''), tags: field(''), toAccount: field('', ['cash', 'card']), time: field(''), pending: { checked: false } }, reset() {}, querySelectorAll: () => [] };
+  const b4 = bundle(base(), { txForm: f4 });
+  b4.run("fxSyncUI=()=>{};txPostOpen=()=>{};entryPlusOpen=()=>{};attachOpen=()=>{};rewardOpen=()=>{};updateInstallmentUI=()=>{};entryFillDatalists=()=>{};updateKind=()=>{};openTx('expense',{kind:'expense',date:'2026-07-01',amount:73,account:'card',category:'food',name:''})");
+  f4.elements.name.value = '午餐';
+  b4.run('entryApplyTemplate()');
+  assert.equal(f4.elements.account.value, 'card');
+  assert.equal(f4.elements.category.value, 'food');
 });
 
 test('entryCopyOf()：保留內容，清除 id、匯入／待完成／週期等標記，日期改為所選日期', () => {
