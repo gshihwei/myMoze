@@ -129,7 +129,13 @@ test('轉帳兩端的銀行明細：一端入帳後另一端自動對應，批�
 test('記帳表單帶入判斷結果；待處理列顯示判斷與一鍵入帳，頁面有「全部一鍵入帳」', () => {
   const b = bundle(base([dep('w1', '2026-11-20', -3000, '現金提'), dep('x2', '2026-11-09', -60, '<img src=x onerror=alert(1)>')]));
   b.run('var __o=[];window.openTx=(k,v)=>__o.push([k,v]);sheetEl=()=>({hidden:false})'); b.run("bankRecord(bankItemById('esun:w1'))");
-  const [k, v] = b.J('__o[0]'); assert.deepEqual([k, v.account, v.toAccount, v.name, v.amount], ['transfer', 'esun', 'cash', '提款', 3000]); assert.equal(b.J('window.__bankSave'), 'esun:w1');
+  const [k, v] = b.J('__o[0]'); assert.deepEqual([k, v.account, v.toAccount, v.name, v.amount, v.note], ['transfer', 'esun', 'cash', '提款', 3000, '現金提']); assert.equal(b.J('window.__bankSave'), 'esun:w1'); assert.equal(b.J('window.__bankAcct'), 'esun');
+  // 銀行明細帶進 note，且轉帳切回收入／支出時帳戶改回該銀行明細的帳戶
+  const s2 = bundle(base([{ ...dep('in1', '2026-09-14', 6000, '轉帳存入'), party: '轉出****9095 台南住宿Ｈａｎ' }]));
+  s2.run('var __o=[];window.openTx=(k,v)=>__o.push([k,v]);sheetEl=()=>({hidden:false})'); s2.run("bankRecord(bankItemById('esun:in1'))");
+  assert.equal(s2.J('__o[0][1].note'), '轉帳存入 · 轉出****9095 台南住宿Ｈａｎ');
+  assert.equal(s2.J('window.__bankAcct'), 'esun');
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /wasT&&!isT&&window\.__bankSave&&window\.__bankAcct&&formAccount/);
   const r = b.run("bankRowHTML(bankItemById('esun:w1'),'todo')");
   assert.match(r, /<small class="bank-guess ok">建議：提款 → 錢包<\/small>/); assert.match(r, /data-bank-apply="esun:w1">一鍵入帳[\s\S]*data-bank-rec="esun:w1">編輯/);
   const n = b.run("bankRowHTML(bankItemById('esun:x2'),'todo')"); assert.doesNotMatch(n, /data-bank-apply|bank-guess/); assert.match(n, /data-bank-rec="esun:x2">記帳/); assert.ok(!n.includes('<img'));

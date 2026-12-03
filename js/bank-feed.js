@@ -426,13 +426,15 @@ function bankApplyBatch(items) {
 }
 function bankRecord(i) {
   const x = i.x, plan = bankClassify(i), kind = plan.kind;
-  const base = { kind, date: x.date, time: x.time || nowTime(), amount: Math.abs(Number(x.amount)), name: plan.name || '', merchant: plan.merchant || '', tags: [], person: '', note: plan.note || '', account: plan.account, ...(kind === 'transfer' ? { toAccount: plan.toAccount } : {}) };
+  const desc = String(x.desc || '').trim(), party = String(x.party || '').trim();
+  const bankDetail = !party || desc.includes(party) ? desc : !desc || party.includes(desc) ? party : `${desc} · ${party}`;
+  const base = { kind, date: x.date, time: x.time || nowTime(), amount: Math.abs(Number(x.amount)), name: plan.name || '', merchant: plan.merchant || '', tags: [], person: '', note: plan.note || bankDetail, account: plan.account, ...(kind === 'transfer' ? { toAccount: plan.toAccount } : {}) };
   if (plan.category) base.category = plan.category;
-  bankSt().scroll = bankListTop(); sheetEl('bankBg').hidden = true; window.openTx(kind, base); window.__savedTx = null; window.__bankSave = x.id;
+  bankSt().scroll = bankListTop(); sheetEl('bankBg').hidden = true; window.openTx(kind, base); window.__savedTx = null; window.__bankSave = x.id; window.__bankAcct = i.a?.id || null;
 }
 // called from closeModals() after the entry form closes
 function bankAfterSave() {
-  const k = window.__bankSave; window.__bankSave = null; const t = window.__savedTx && txById(window.__savedTx.id);
+  const k = window.__bankSave; window.__bankSave = null; window.__bankAcct = null; const t = window.__savedTx && txById(window.__savedTx.id);
   if (k && t) { const item = bankItemById(k); bankLinkTx(t, k, bankSig(item?.x?.desc, item?.x?.party)); bankAutoMatch(); save(); }
   const el = sheetEl('bankBg'); el.hidden = false; renderBank();
 }
