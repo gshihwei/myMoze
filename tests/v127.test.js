@@ -131,3 +131,22 @@ test('按連結找得到的同金額交易記錄直接顯示在銀行同步列�
   await b.run("__click({'[data-bank-pick]':{dataset:{bankPick:'t1',bankRow:'esun:p1'}}})");
   assert.deepEqual(b.J('bankTxIds(state.transactions[0])'), ['esun:p1']);
 });
+test('銀行同步可直接選擇現有借還款進行「還款並連結」（含列表直連與連結頁挑選）', async () => {
+  const b = bundle({ ...base([{ id: 'y', name: '永豐大戶', type: 'bank', balance: 200000, bankLink: 'esun:dep:5434', bankFrom: '2026-01-01' }]),
+    loans: [{ id: 'L1', direction: 'payable', person: '車貸', name: 'Karoq', amount: 150000, paid: 0, date: '2026-01-01', payments: [] }] });
+  b.run(`state.categories.find(c=>c.id==='__bank_esun__').bank.tx=[{id:'esun:k1',acct:'esun:dep:5434',date:'2026-06-30',amount:-50000,currency:'TWD',desc:'手機轉帳',party:'****4505Ｋａｒｏｑ８到１２'}]`);
+  b.run(`acctFuture=()=>new Map();save=async()=>{};render=()=>{};toast=()=>{};uiAsk=async()=>'ok';var __h={},__list=null;
+    var __el={hidden:false,_h:'',get innerHTML(){return this._h},set innerHTML(v){this._h=v;__list={scrollTop:0}},querySelector:q=>q==='.recon-list'&&__el._h?__list:null};
+    document={getElementById:k=>k==='bankBg'?__el:null,querySelector:q=>q==='#bankBg .recon-list'?__list:null,addEventListener:(k,f)=>{__h[k]=f}};
+    window.__bank={tab:'todo',link:null};var __click=m=>__h.click({target:{closest:q=>q==='#bankBg'?__el:m[q]||null}})`);
+  b.run(fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'));
+  b.run('renderBank()');
+  assert.match(b.run('__el.innerHTML'), /data-bank-loan="L1" data-bank-row="esun:k1"/);
+  assert.match(b.run('__el.innerHTML'), /🤝 還款並連結：車貸・Karoq/);
+  b.run("window.__bank.link='esun:k1';renderBank()");
+  assert.match(b.run('__el.innerHTML'), /現有借還款項目（點選直接記一筆還款並連結）/);
+  await b.run("__click({'[data-bank-loan]':{dataset:{bankLoan:'L1'}}})");
+  assert.equal(b.J('state.loans[0].paid'), 50000);
+  assert.equal(b.J("acct('y').balance"), 150000);
+  assert.deepEqual(b.J("bankTxIds(state.transactions.find(t=>t.kind==='loanPayment'))"), ['esun:k1']);
+});

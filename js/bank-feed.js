@@ -571,26 +571,67 @@ function bankTxLabel(e, i) {
   const extra = [e.otherAcct ? e.otherAcct.name : '', when].filter(Boolean).join('・');
   return `🔗 連結：${name}${extra ? `（${extra}）` : ''}`;
 }
+function bankLoanCands(i, matchedOnly) {
+  if (!i?.a || i.t || typeof loanDirection !== 'function' || typeof loanOutstanding !== 'function') return [];
+  const amt = Number(i.x.amount); if (!(Math.abs(amt) > 0)) return [];
+  const want = amt < 0 ? 'payable' : 'receivable', txt = bankNormText(`${i.x.desc || ''} ${i.x.party || ''}`).toLowerCase();
+  const hit = l => [l.name, l.person].some(w => { const s = bankNormText(w || '').trim().toLowerCase(); return s.length >= 2 && txt.includes(s); });
+  const list = (state.loans || []).filter(l => l && loanDirection(l) === want && loanStatus(l) !== 'stopped' && loanOutstanding(l) > 0)
+    .map(l => ({ loan: l, hit: hit(l), out: loanOutstanding(l) }))
+    .filter(x => !matchedOnly || x.hit)
+    .sort((p, q) => Number(q.hit) - Number(p.hit) || Number(q.out >= Math.abs(amt)) - Number(p.out >= Math.abs(amt)) || String(q.loan.date || '').localeCompare(String(p.loan.date || '')));
+  return list.slice(0, matchedOnly ? 2 : 20);
+}
+function bankLoanLabel(c) {
+  const l = c.loan, dir = loanDirection(l), title = [l.person, l.name].filter(Boolean).join('・') || '借還款';
+  return `🤝 ${loanActionLabel(dir)}並連結：${title}（剩 ${money(c.out)}）`;
+}
+async function bankLoanApply(i, loan) {
+  if (!i?.a || !loan || typeof loanSettle !== 'function') return false;
+  const abs = Math.abs(Number(i.x.amount)), out = loanOutstanding(loan), dir = loanDirection(loan), actLabel = loanActionLabel(dir);
+  const title = [loan.person, loan.name].filter(Boolean).join('・') || '借還款';
+  if (abs > out && typeof uiAsk === 'function') {
+    const ok = await uiAsk({ icon: '🤝', title: `金額大於剩餘${loanLabel(dir)}`, text: `銀行明細 ${acctMoney(abs, i.a)} 大於「${title}」剩餘款項 ${money(out)}。\n確定要結清並將差額記為${dir === 'receivable' ? '其他收入' : '其他支出'}嗎？`, options: [['ok', `${actLabel}並連結`]] });
+    if (ok !== 'ok') return false;
+  }
+  const desc = String(i.x.desc || '').trim(), party = String(i.x.party || '').trim();
+  const note = !party || desc.includes(party) ? desc : !desc || party.includes(desc) ? party : `${desc} · ${party}`;
+  const prevLen = (state.transactions || []).length;
+  const r = loanSettle(loan, { amount: abs, account: i.a.id, date: i.x.date, note, over: 'income', under: 'track' });
+  if (r?.error) { toast(r.error); return false; }
+  const added = (state.transactions || []).slice(prevLen), payTx = added.find(t => t.kind === 'loanPayment') || added[0];
+  if (payTx) {
+    if (i.x.time && !payTx.time) payTx.time = i.x.time;
+    bankLinkTx(payTx, i.x.id, bankSig(i.x.desc, i.x.party));
+  }
+  const s = bankSt(); s.scroll = s.link ? (s.listScroll ?? 0) : bankListTop(); s.link = null; s.listScroll = null;
+  bankAutoMatch(); await save(); render(); toast(`已${actLabel}並連結：${title}`);
+  return true;
+}
 function bankRowHTML(i, view, ix) {
   const k = bankKind(i), kind = view === 'all' ? (k === 'unmapped' || k === 'early' ? 'none' : k) : view, chip = view === 'all' ? `<span class="bank-chip bank-${k}">${bankKindName(k)}</span>` : '';
   const x = i.x, cls = x.amount < 0 ? 'expense-text' : 'income-text', sub = [`${fmtDate(x.date)}${x.time ? ' ' + x.time : ''}`, i.a ? i.a.name : (i.f.accounts.find(b => b.id === x.acct)?.name || ''), x.card ? `卡 ${x.card}` : '', x.status === 'pending' ? '未入帳' : ''].filter(Boolean).join('・');
   const plan = kind === 'todo' && i.a ? bankClassify(i, ix) : null, xid = esc(x.id);
   const txs = kind === 'todo' ? bankTxCands(i, ix) : [];
   const txHtml = txs.length ? `<div class="bank-inv-cands">${txs.map(e => `<button type="button" class="ghost bank-inv-btn exact" data-bank-pick="${esc(e.t.id)}" data-bank-row="${xid}">${esc(bankTxLabel(e, i))}</button>`).join('')}</div>` : '';
+  const loans = kind === 'todo' ? bankLoanCands(i, true) : [];
+  const loanHtml = loans.length ? `<div class="bank-inv-cands">${loans.map(c => `<button type="button" class="ghost bank-inv-btn exact" data-bank-loan="${esc(c.loan.id)}" data-bank-row="${xid}">${esc(bankLoanLabel(c))}</button>`).join('')}</div>` : '';
   const invs = kind === 'todo' ? bankInvCands(i).slice(0, 3) : [];
   const invHtml = invs.length ? `<div class="bank-inv-cands">${invs.map(c => `<button type="button" class="ghost bank-inv-btn${c.exact ? ' exact' : ''}" data-bank-inv-row="${xid}" data-bank-inv-no="${esc(c.inv.no)}">${esc(bankInvLabel(c))}</button>`).join('')}</div>` : '';
   const guess = plan?.label ? `<small class="bank-guess${plan.ready ? ' ok' : ''}">${plan.reason === 'history' ? '依歷史：' : '建議：'}${esc(plan.label)}</small>` : '';
   const act = kind === 'todo' ? `${plan?.ready ? `<button type="button" class="ghost bank-apply" data-bank-apply="${xid}">一鍵入帳</button><button type="button" class="ghost" data-bank-rec="${xid}">編輯</button>` : `<button type="button" class="ghost" data-bank-rec="${xid}">記帳</button>`}<button type="button" class="ghost" data-bank-link="${xid}">連結</button><button type="button" class="ghost" data-bank-skip="${xid}">略過</button>`
     : kind === 'done' ? `<button type="button" class="ghost" data-bank-unlink="${xid}">取消對應</button>` : `<button type="button" class="ghost" data-bank-unskip="${xid}">恢復</button>`;
-  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${txHtml}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
+  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${txHtml}${loanHtml}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
 }
 function bankLinkHTML(i, ix) {
   const amt = Math.round(Number(i.x.amount) * 100), xid = esc(i.x.id);
   const invs = bankInvCands(i);
   const invSec = invs.length ? `<p class="hint">時間／金額相同或相近的未歸帳發票（點選可記帳並連結）：</p>${invs.map(c => `<button type="button" class="notice-row bank-row" data-bank-inv-row="${xid}" data-bank-inv-no="${esc(c.inv.no)}"><div class="day-main"><b>🧾 ${esc(c.inv.no)}・${esc((typeof invShop === 'function' ? invShop(c.inv) : '') || c.inv.sellerName || '發票')}</b><small>${fmtDate(c.inv.date)}${c.inv.time ? ' ' + esc(c.inv.time.slice(0, 5)) : ''}${c.exact ? '　<span class="inv-cand">金額相同</span>' : `　相差 $${Math.round(c.diff)}`}</small></div><div class="day-side"><b>$${Number(c.inv.total).toLocaleString()}</b></div></button>`).join('')}` : '';
+  const loans = bankLoanCands(i, false), actWord = Number(i.x.amount) < 0 ? '還款' : '收款';
+  const loanSec = loans.length ? `<p class="hint">現有借還款項目（點選直接記一筆${actWord}並連結）：</p>${loans.map(c => { const l = c.loan; return `<button type="button" class="notice-row bank-row" data-bank-loan="${esc(l.id)}"><div class="day-main"><b>🤝 ${esc(l.person || '未指定對象')}${l.name ? `・${esc(l.name)}` : ''}</b><small>${actWord}並連結・剩餘 ${money(c.out)}${c.hit ? '　<span class="inv-cand">名稱相符</span>' : ''}</small></div><div class="day-side"><b>${money(c.out)}</b></div></button>`; }).join('')}` : '';
   const l = bankCands(i, ix, true).sort((p, q) => !!p.otherAcct - !!q.otherAcct || (q.eff === amt) - (p.eff === amt) || Math.abs(bankDayDiff(p.t.date, i.x.date)) - Math.abs(bankDayDiff(q.t.date, i.x.date))).slice(0, 40);
   const meta = e => [fmtDate(e.t.date), e.t.merchant ? esc(e.t.merchant) : '', e.otherAcct ? `原帳戶：${esc(e.otherAcct.name)}` : '', e.group?.length > 1 ? `拆帳 ${e.group.length} 筆` : '', typeof invOfTx === 'function' && invOfTx(e.t).length ? '含發票' : ''].filter(Boolean).join('・');
-  return `<div class="recon-sheet">${sheetHead('連結到記錄', '<button type="button" class="ghost" data-bank-back>返回</button>')}<div class="recon-list notice-list">${bankRowHTML(i, 'none')}${invSec}<p class="hint">同一個帳戶前後 30 天內還沒對應的記錄，以及其他帳戶前後 14 天內金額相同的記錄；同帳戶、金額相同的排在前面。</p>${l.map(e => `<button type="button" class="notice-row bank-row" data-bank-pick="${esc(e.t.id)}"><div class="day-main"><b>${esc(e.t.name || cat(e.t.category)?.name || '記錄')}</b><small>${meta(e)}${e.eff === amt ? '　<span class="inv-cand">金額相同</span>' : ''}</small></div><div class="day-side"><b>${acctMoney(Math.abs(e.eff / 100), e.otherAcct || i.a)}</b></div></button>`).join('') || '<div class="recon-empty">找不到可以連結的記錄</div>'}</div></div>`;
+  return `<div class="recon-sheet">${sheetHead('連結到記錄', '<button type="button" class="ghost" data-bank-back>返回</button>')}<div class="recon-list notice-list">${bankRowHTML(i, 'none')}${invSec}${loanSec}<p class="hint">同一個帳戶前後 30 天內還沒對應的記錄，以及其他帳戶前後 14 天內金額相同的記錄；同帳戶、金額相同的排在前面。</p>${l.map(e => `<button type="button" class="notice-row bank-row" data-bank-pick="${esc(e.t.id)}"><div class="day-main"><b>${esc(e.t.name || cat(e.t.category)?.name || '記錄')}</b><small>${meta(e)}${e.eff === amt ? '　<span class="inv-cand">金額相同</span>' : ''}</small></div><div class="day-side"><b>${acctMoney(Math.abs(e.eff / 100), e.otherAcct || i.a)}</b></div></button>`).join('') || '<div class="recon-empty">找不到可以連結的記錄</div>'}</div></div>`;
 }
 function renderBank() {
   const el = document.getElementById('bankBg'); if (!el || el.hidden) return; const s = bankSt();
@@ -682,6 +723,7 @@ document.addEventListener('click', async e => {
   }
   if ((b = c('[data-bank-rec]'))) { const i = bankItemById(b.dataset.bankRec); if (i?.a) bankRecord(i); return; }
   if ((b = c('[data-bank-inv-no]'))) { const i = bankItemById(b.dataset.bankInvRow), inv = typeof invDb === 'function' ? (invDb().list || []).find(x => x.no === b.dataset.bankInvNo) : null; if (i?.a && inv) { s.link = null; await bankInvApply(i, inv); } return; }
+  if ((b = c('[data-bank-loan]'))) { const rowId = b.dataset.bankRow || s.link, i = bankItemById(rowId), loan = (state.loans || []).find(l => String(l.id) === String(b.dataset.bankLoan)); if (i?.a && loan) await bankLoanApply(i, loan); renderBank(); return; }
   if ((b = c('[data-bank-link]'))) { s.listScroll = bankListTop(); s.link = b.dataset.bankLink; renderBank(); return; }
   if ((b = c('[data-bank-pick]'))) {
     const rowId = b.dataset.bankRow || s.link, i = bankItemById(rowId), t = txById(b.dataset.bankPick);
