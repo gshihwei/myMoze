@@ -554,16 +554,32 @@ async function bankInvApply(i, inv) {
   const base = { kind: 'expense', date: i.x.date, time: time || nowTime(), amount: amt, name, merchant: shop, tags: [], person: '', note, account: i.a.id, invoiceNo: inv.no || '', invoiceCode: inv.code || '' };
   bankSt().scroll = bankListTop(); sheetEl('bankBg').hidden = true; window.openTx('expense', base); window.__savedTx = null; window.__bankSave = i.x.id; window.__invSave = inv;
 }
+function bankTxCands(i, ix) {
+  if (!i?.a || i.t) return [];
+  const amt = Math.round(Number(i.x.amount) * 100);
+  return bankCands(i, ix || bankIndex(), true)
+    .filter(e => e.eff === amt)
+    .sort((p, q) => !!p.otherAcct - !!q.otherAcct || Math.abs(bankDayDiff(p.t.date, i.x.date)) - Math.abs(bankDayDiff(q.t.date, i.x.date)))
+    .slice(0, 3);
+}
+function bankTxLabel(e, i) {
+  const raw = e.t.name || cat(e.t.category)?.name || '記錄', name = raw.length > 28 ? `${raw.slice(0, 28)}…` : raw;
+  const g = bankDayDiff(e.t.date, i.x.date), when = g === 0 ? '同天' : `${g > 0 ? '+' : ''}${g}天`;
+  const extra = [e.otherAcct ? e.otherAcct.name : '', when].filter(Boolean).join('・');
+  return `🔗 連結：${name}${extra ? `（${extra}）` : ''}`;
+}
 function bankRowHTML(i, view, ix) {
   const k = bankKind(i), kind = view === 'all' ? (k === 'unmapped' || k === 'early' ? 'none' : k) : view, chip = view === 'all' ? `<span class="bank-chip bank-${k}">${bankKindName(k)}</span>` : '';
   const x = i.x, cls = x.amount < 0 ? 'expense-text' : 'income-text', sub = [`${fmtDate(x.date)}${x.time ? ' ' + x.time : ''}`, i.a ? i.a.name : (i.f.accounts.find(b => b.id === x.acct)?.name || ''), x.card ? `卡 ${x.card}` : '', x.status === 'pending' ? '未入帳' : ''].filter(Boolean).join('・');
   const plan = kind === 'todo' && i.a ? bankClassify(i, ix) : null, xid = esc(x.id);
+  const txs = kind === 'todo' ? bankTxCands(i, ix) : [];
+  const txHtml = txs.length ? `<div class="bank-inv-cands">${txs.map(e => `<button type="button" class="ghost bank-inv-btn exact" data-bank-pick="${esc(e.t.id)}" data-bank-row="${xid}">${esc(bankTxLabel(e, i))}</button>`).join('')}</div>` : '';
   const invs = kind === 'todo' ? bankInvCands(i).slice(0, 3) : [];
   const invHtml = invs.length ? `<div class="bank-inv-cands">${invs.map(c => `<button type="button" class="ghost bank-inv-btn${c.exact ? ' exact' : ''}" data-bank-inv-row="${xid}" data-bank-inv-no="${esc(c.inv.no)}">${esc(bankInvLabel(c))}</button>`).join('')}</div>` : '';
   const guess = plan?.label ? `<small class="bank-guess${plan.ready ? ' ok' : ''}">${plan.reason === 'history' ? '依歷史：' : '建議：'}${esc(plan.label)}</small>` : '';
   const act = kind === 'todo' ? `${plan?.ready ? `<button type="button" class="ghost bank-apply" data-bank-apply="${xid}">一鍵入帳</button><button type="button" class="ghost" data-bank-rec="${xid}">編輯</button>` : `<button type="button" class="ghost" data-bank-rec="${xid}">記帳</button>`}<button type="button" class="ghost" data-bank-link="${xid}">連結</button><button type="button" class="ghost" data-bank-skip="${xid}">略過</button>`
     : kind === 'done' ? `<button type="button" class="ghost" data-bank-unlink="${xid}">取消對應</button>` : `<button type="button" class="ghost" data-bank-unskip="${xid}">恢復</button>`;
-  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
+  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${txHtml}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
 }
 function bankLinkHTML(i, ix) {
   const amt = Math.round(Number(i.x.amount) * 100), xid = esc(i.x.id);
@@ -665,7 +681,7 @@ document.addEventListener('click', async e => {
   if ((b = c('[data-bank-inv-no]'))) { const i = bankItemById(b.dataset.bankInvRow), inv = typeof invDb === 'function' ? (invDb().list || []).find(x => x.no === b.dataset.bankInvNo) : null; if (i?.a && inv) { s.link = null; await bankInvApply(i, inv); } return; }
   if ((b = c('[data-bank-link]'))) { s.listScroll = bankListTop(); s.link = b.dataset.bankLink; renderBank(); return; }
   if ((b = c('[data-bank-pick]'))) {
-    const i = bankItemById(s.link), t = txById(b.dataset.bankPick);
+    const rowId = b.dataset.bankRow || s.link, i = bankItemById(rowId), t = txById(b.dataset.bankPick);
     if (i && t) {
       if (t.kind !== 'transfer' && String(t.account) !== String(i.a.id) && typeof uiAsk === 'function') {
         const orig = acct(t.account), name = t.name || cat(t.category)?.name || '記錄';
@@ -673,7 +689,9 @@ document.addEventListener('click', async e => {
         if (!pick) { renderBank(); return; }
         if (pick === 'move') for (const m of bankGroupPeers(t, true)) { adjust(m, -1); m.account = i.a.id; adjust(m, 1); }
       }
-      bankLinkTx(t, i.x.id, bankSig(i.x.desc, i.x.party)); s.link = null; s.scroll = s.listScroll ?? 0; s.listScroll = null; await save(); render(); toast('已連結');
+      bankLinkTx(t, i.x.id, bankSig(i.x.desc, i.x.party));
+      s.scroll = s.link ? (s.listScroll ?? 0) : bankListTop();
+      s.link = null; s.listScroll = null; await save(); render(); toast('已連結');
     }
     renderBank(); return;
   }

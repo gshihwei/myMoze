@@ -113,3 +113,21 @@ test('立即同步沒有變更時按鈕不會卡在「更新中…」；連結�
   await b.run("__click({'[data-bank-pick]':{dataset:{bankPick:'nope'}}})");
   assert.equal(b.J('window.__bank.scroll ?? null'), null); assert.equal(b.J('window.__bank.listScroll'), 300); assert.equal(b.J('window.__bank.link'), 'esun:b', '找不到記錄時留在連結頁');
 });
+test('按連結找得到的同金額交易記錄直接顯示在銀行同步列表列，可直接點擊連結', async () => {
+  const b = bundle(base(
+    [{ id: 'y', name: '台新 gogo', type: 'bank', balance: 0, bankLink: 'esun:dep:5434', bankFrom: '2026-01-01' }, { id: 'w', name: '錢包', type: 'cash', balance: 1000 }],
+    [{ id: 't1', date: '2026-11-12', kind: 'expense', amount: 399, account: 'w', category: 'food', name: 'pidan 寵物貓砂', merchant: 'PChome', tags: [] }],
+  ));
+  b.run(`state.categories.find(c=>c.id==='__bank_esun__').bank.tx=[{id:'esun:p1',acct:'esun:dep:5434',date:'2026-11-11',amount:-399,currency:'TWD',desc:'連加＊ＰＣＨＯＭＥ 1 Taipei'}]`);
+  b.run(`acctFuture=()=>new Map();save=async()=>{};render=()=>{};toast=()=>{};uiAsk=async()=>'keep';adjust=()=>{};var __h={},__list=null;
+    var __el={hidden:false,_h:'',get innerHTML(){return this._h},set innerHTML(v){this._h=v;__list={scrollTop:0}},querySelector:q=>q==='.recon-list'&&__el._h?__list:null};
+    document={getElementById:k=>k==='bankBg'?__el:null,querySelector:q=>q==='#bankBg .recon-list'?__list:null,addEventListener:(k,f)=>{__h[k]=f}};
+    window.__bank={tab:'todo',link:null};var __click=m=>__h.click({target:{closest:q=>q==='#bankBg'?__el:m[q]||null}})`);
+  b.run(fs.readFileSync(path.join(root, 'js', 'bank-feed.js'), 'utf8'));
+  b.run('renderBank()');
+  const html = b.run('__el.innerHTML');
+  assert.match(html, /data-bank-pick="t1" data-bank-row="esun:p1"/);
+  assert.match(html, /🔗 連結：pidan 寵物貓砂（錢包・\+1天）/);
+  await b.run("__click({'[data-bank-pick]':{dataset:{bankPick:'t1',bankRow:'esun:p1'}}})");
+  assert.deepEqual(b.J('bankTxIds(state.transactions[0])'), ['esun:p1']);
+});
