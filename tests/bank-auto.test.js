@@ -367,6 +367,9 @@ test('不是自己帳戶間的轉帳：球票、訂閱、股利、基金配息�
   const got = k => planAny(b, 'ubot:' + k);
   for (const k of [1, 2]) assert.deepEqual([got(k).kind, got(k).toAccount], ['expense', ''], 'ubot:' + k);
   assert.deepEqual([got(3).kind, got(3).account, got(3).ready], ['income', 'ubot', false], '轉帳存入不當成現金存款');
+  // 他人帳號末四碼（如 ****9095）不在自己帳戶內時，就算另一家銀行剛好同日有同額支出也不猜成自己帳戶轉入
+  const thirdParty = world([brow('ubot', 9, 6000, '轉帳存入', '轉出****9095 台南住宿Ｈａｎ'), brow('ctbc', 10, -6000, '刷卡或轉出')]);
+  assert.deepEqual([planAny(thirdParty, 'ubot:9').kind, planAny(thirdParty, 'ubot:9').account, planAny(thirdParty, 'ubot:9').ready], ['income', 'ubot', false]);
   for (const k of [4, 5, 7]) assert.deepEqual([got(k).kind, got(k).category], ['income', 'div'], 'ubot:' + k);
   assert.deepEqual([got(6).kind, got(6).category], ['expense', 'ins'], '有國泰帳戶也還是保費');
   assert.deepEqual([got(8).kind, got(8).category], ['expense', 'fee']);

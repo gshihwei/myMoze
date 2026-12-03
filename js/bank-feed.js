@@ -367,7 +367,8 @@ function bankRules(i, x, a, amt, out, shop, P, ix) {
   // wording also used for payments to others: a transfer only when the other account is found
   const isSoftXfer = a.type !== 'card' && !fee && !nonXferIncome && /(手機轉帳|行動自轉|行動跨轉|CD轉入|CD轉收|CD轉出|ATMF\s*(?:轉入|轉出|延轉)|連動轉|ACH存入|ACH扣款|轉帳支取|轉帳存入)/i.test(norm);
   if (isXfer || isSoftXfer) {
-    const other = bankFindOtherAcct(norm, a, cur, i, ix) || bankMirrorAcct(i, ix);
+    const hasMask = /[*＊]{2,}\d{4}/.test(norm);
+    const other = bankFindOtherAcct(norm, a, cur, i, ix) || (isSoftXfer && hasMask ? null : bankMirrorAcct(i, ix));
     if (other) return out ? P({ kind: 'transfer', toAccount: other.id, name: '轉帳', ready: true, label: `轉帳 → ${other.name}` })
       : P({ kind: 'transfer', account: other.id, toAccount: a.id, name: '轉帳', ready: true, label: `轉入 ← ${other.name}` });
   }
