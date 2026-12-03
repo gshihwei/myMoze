@@ -120,6 +120,14 @@ test('bundle seed：新裝置只有預設分類與兩個 0 元帳戶', () => {
   for (const k of ['transactions', 'projects', 'budgets', 'recurring', 'loans']) assert.equal(seed[k].length, 0, k);
   assert.deepEqual(seed.accounts.map(a => [a.id, a.balance]), [['cash', 0], ['bank', 0]]);
   assert.ok(seed.categories.length >= 6);
+  const incNames = seed.categories.filter(c => c.kind === 'income').map(c => c.name);
+  for (const n of ['薪水', '獎金', '投資', '收款', '彩券', '利息', '退稅', '信用卡回饋', '折扣']) assert.ok(incNames.includes(n), n);
+  b.run("var __ls={};localStorage={getItem:k=>__ls[k]??null,setItem:(k,v)=>{__ls[k]=String(v)}};state={categories:[{id:'d1',name:'折扣',icon:'🏷️',kind:'income'}]}");
+  assert.equal(b.run('ensureDefaultIncomeCats()'), true);
+  const got = JSON.parse(b.run("JSON.stringify(state.categories.map(c=>c.name))"));
+  assert.equal(got.filter(x => x === '折扣').length, 1, '既有同名分類不重複新增');
+  for (const n of ['薪水', '獎金', '投資', '收款', '彩券', '利息', '退稅', '信用卡回饋']) assert.ok(got.includes(n), n);
+  assert.equal(b.run('ensureDefaultIncomeCats()'), false, '第二次不重複補入');
 });
 
 // V25.20: exchange rates for net worth.
