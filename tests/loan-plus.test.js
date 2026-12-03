@@ -29,3 +29,20 @@ test('信用卡代付：算進帳單；應付不能用信用卡', () => {
   const b = bundle(base()); assert.ok(b.J("entryPostLoan(state,{direction:'receivable',amount:500,account:'c',date:'2026-11-01',person:'A'})").loan); assert.equal(b.run("cardSpendSum(cardSpendTxs(state.accounts[1],'2026-10-16','2026-11-15'))"), 500); assert.equal(b.run('state.accounts[1].balance'), -500);
   assert.ok(b.J("entryPostLoan(state,{direction:'payable',amount:500,account:'c',date:'2026-11-01'})").error);
 });
+test('編輯收還款記錄：可改帳戶、金額、日期與備註，同步更新餘額並保留銀行對應', () => {
+  const b = bundle(base());
+  b.run("state.accounts.push({id:'b2',name:'永豐',type:'bank',balance:50000})");
+  b.run("loanCreateExisting({direction:'payable',amount:10000,person:'車貸',date:'2026-01-01'})");
+  b.run(`loanPay(${L},4000,'b','2026-06-30','第1筆');state.transactions.find(t=>t.kind==='loanPayment').bankId='sinopac:1'`);
+  assert.equal(bal(b), 6000);
+  const pid = b.J(`${L}.payments[0].id`);
+  const r = b.J(`loanPaymentEdit(${L},${L}.payments[0],{amount:5000,account:'b2',date:'2026-07-01',note:'改永豐'})`);
+  assert.equal(r.ok, true);
+  assert.equal(bal(b), 10000, '原帳戶餘額還原');
+  assert.equal(b.run("acct('b2').balance"), 45000, '新帳戶扣款');
+  assert.equal(b.run(`${L}.paid`), 5000);
+  assert.equal(b.J("state.transactions.find(t=>t.kind==='loanPayment').bankId"), 'sinopac:1', '保留銀行明細連結');
+  assert.equal(b.J("state.transactions.find(t=>t.kind==='loanPayment').date"), '2026-07-01');
+  assert.ok(b.J(`loanPaymentEdit(${L},${L}.payments[0],{amount:12000,account:'b2',date:'2026-07-01'})`).error, '不可超過剩餘上限');
+  assert.equal(b.J(`${L}.payments[0].id`), pid);
+});

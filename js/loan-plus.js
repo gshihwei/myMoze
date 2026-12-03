@@ -106,3 +106,27 @@ document.addEventListener('click', async e => {
   }
 });
 document.addEventListener('change', async e => { const b = e.target?.closest?.('[data-loan-exclude]'); if (b) { const l = loanFind(b.dataset.loanExclude); if (b.checked) l.excludeNet = true; else delete l.excludeNet; await save(); render(); } });
+function loanPaymentEdit(loan, p, o) {
+  if (!loan || !p || loan.historicalOnly) return { error: '歷史匯入記錄無法單筆編輯' };
+  const amount = Math.round(Math.abs(Number(o?.amount || 0)) * 100) / 100;
+  if (!(amount > 0)) return { error: '請輸入有效金額' };
+  const oldAmt = Number(p.amount || 0), maxAllow = Math.round((loanOutstanding(loan) + oldAmt) * 100) / 100;
+  if (amount > maxAllow) return { error: `金額不可超過目前上限 ${money(maxAllow)}` };
+  const a = (state.accounts || []).find(x => String(x.id) === String(o?.account));
+  if (!a) return { error: '請選擇實際帳戶' };
+  const date = String(o?.date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: '請選擇有效日期' };
+  const note = String(o?.note ?? '').trim(), dir = loanDirection(loan), t = loanPaymentTx(loan, p);
+  if (t) {
+    const oldA = (state.accounts || []).find(x => String(x.id) === String(t.account));
+    if (oldA) oldA.balance = Math.round((Number(oldA.balance || 0) - loanTxEffect(t)) * 100) / 100;
+    t.amount = amount; t.account = a.id; t.date = date; t.note = note;
+    if (t.imported && t.balanceEffect !== undefined) t.balanceEffect = dir === 'receivable' ? amount : -amount;
+    a.balance = Math.round((Number(a.balance || 0) + loanTxEffect(t)) * 100) / 100;
+  }
+  p.amount = amount; p.account = a.id; p.date = date; p.note = note;
+  loan.paid = Math.round(Math.max(0, Number(loan.paid || 0) - oldAmt + amount) * 100) / 100;
+  if (loan.status === 'stopped') loan.status = '';
+  refreshLoanStatus(loan);
+  return { ok: true, tx: t };
+}
