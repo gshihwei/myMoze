@@ -120,7 +120,7 @@ import { svg, accountIcon, svgForAccount } from './icons.js';
     let list=entryAccountsByUse(state).filter(a=>present.has(String(a.id))&&modeAllows('accounts',a.id));
     if(tab==='payable')list=list.filter(a=>a.type!=='card');
     if(isTf())list=list.filter(a=>String(a.id)!==String($(pick==='in'?'formAccount':'formToAccount')?.value));
-    if(isLoanTab()&&!list.some(a=>String(a.id)===String(sel.value))&&list[0])sel.value=list[0].id;
+    if(tab==='payable'&&!list.some(a=>String(a.id)===String(sel.value))&&list[0])sel.value=list[0].id;
     box.innerHTML=list.map(a=>`<button type="button" class="entry-acct" data-acct="${a.id}"><span class="entry-acct-ico">${svgForAccount(a)}</span><span>${esc(typeof acctName==='function'?acctName(a):a.name)}</span></button>`).join('');
     const a=state.accounts.find(x=>String(x.id)===String(sel.value));
     if(typeof fxSyncUI==='function')fxSyncUI();

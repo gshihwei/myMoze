@@ -37,7 +37,7 @@ function entryApplyTemplate() {
   const t = entryTemplate(txForm.elements.name?.value, kind); if (!t) return false;
   const el = txForm.elements, set = (name, v) => { if (el[name] && v !== undefined && v !== null && v !== '' && !el[name].dataset.userSet) { el[name].value = v; el[name].dispatchEvent(new Event('change', { bubbles: true })); } };
   if ([...(el.category?.options || [])].some(o => String(o.value) === String(t.category))) set('category', t.category);
-  if ([...(el.account?.options || [])].some(o => String(o.value) === String(t.account))) set('account', t.account);
+  if (!window.__bankSave && [...(el.account?.options || [])].some(o => String(o.value) === String(t.account))) set('account', t.account);
   if (!el.merchant?.value) set('merchant', t.merchant);
   if (!el.tags?.value && Array.isArray(t.tags) && t.tags.length) set('tags', t.tags.join(' '));
   if (t.kind === 'transfer' && [...(el.toAccount?.options || [])].some(o => String(o.value) === String(t.toAccount))) set('toAccount', t.toAccount);

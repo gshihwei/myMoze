@@ -81,7 +81,7 @@ document.addEventListener('change', e => {
   if (t?.id === 'entryModeSel') { setPref('modeId', t.value); entryModeApply(); window.refreshEntryChoices?.(); renderModes(); }
   if (t?.name === 'category' && t.closest?.('#txForm') && !editId) {
     const m = catMemory(t.value, document.querySelector('input[name=kind]:checked')?.value), el = txForm.elements; if (!m) return;
-    if (!el.account.dataset.userSet && [...el.account.options].some(o => o.value === String(m.account)) && modeAllows('accounts', m.account)) { el.account.value = m.account; el.account.dispatchEvent(new Event('change', { bubbles: true })); }
+    if (!el.account.dataset.userSet && !window.__bankSave && [...el.account.options].some(o => o.value === String(m.account)) && modeAllows('accounts', m.account)) { el.account.value = m.account; el.account.dispatchEvent(new Event('change', { bubbles: true })); }
     if (!el.project.dataset.userSet && m.project && [...el.project.options].some(o => o.value === String(m.project))) el.project.value = m.project;
   }
   if (t?.name === 'project' && e.isTrusted && t.closest?.('#txForm')) t.dataset.userSet = '1';
