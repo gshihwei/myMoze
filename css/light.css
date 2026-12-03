@@ -726,6 +726,8 @@ html[data-theme="light"][data-framed] body::before{color:#171f26}
 :root[data-theme="light"] .bank-auto-bar b{color:#0063cc}
 :root[data-theme="light"] .bank-guess.ok{color:#0063cc}
 :root[data-theme="light"] .bank-act .bank-apply{border:1px solid #4d8fd6;color:#0063cc}
+:root[data-theme="light"] .bank-filter button.active{border-color:#4d8fd6;background:rgba(68,138,212,0.16);color:#0063cc}
+:root[data-theme="light"] .bank-inv-btn.exact{border-color:#4d8fd6;color:#0063cc}
 :root[data-theme="light"]{color-scheme:light}
 :root[data-theme="light"] body{background:#f3f5f8!important;color:#142130}
 :root[data-theme="light"] .panel,:root[data-theme="light"] .metric,:root[data-theme="light"] .budget-card2,:root[data-theme="light"] .proj-card,:root[data-theme="light"] .cat-card{background:#ffffff!important;border-color:#dde3ea!important;box-shadow:0 1px 2px rgba(15,23,32,.06)!important}
