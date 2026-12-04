@@ -48,4 +48,5 @@ test('編輯收還款記錄：可改帳戶、金額、日期與備註，同步�
   // 舊的無 id 還款記錄經過 loanEnsureModel 也會補上 id，才能開啟編輯
   b.run(`delete ${L}.payments[0].id;loanEnsureModel(${L})`);
   assert.ok(b.J(`${L}.payments[0].id`), '舊還款記錄自動補上 id');
+  assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'js', 'app.js'), 'utf8'), /b\.k\.localeCompare\(a\.k\)\|\|b\.i-a\.i/, '還款記錄依日期時間由新到舊排序');
 });
