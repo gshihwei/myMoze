@@ -88,7 +88,7 @@ test('原始資料：中信在解析前把銀行原始資料交給 onRaw（不�
 });
 test('原始資料：玉山在 parseEsun 之前呼叫 onRaw(snap)', () => {
   const src = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'esun.mjs'), 'utf8');
-  assert.match(src, /export function createEsun\(\{ log, show = false, onRaw, full = false \} = \{\}\)/);
+  assert.match(src, /export function createEsun\(\{ log, show = false, onRaw, full = false, launch = launchBankBrowser \} = \{\}\)/);
   const at = src.indexOf('await onRaw?.(snap);'), parse = src.indexOf('return parseEsun(snap, { full });');
   assert.ok(at > 0 && parse > at && !src.slice(at, parse).includes('cfg'), 'onRaw 只拿到 snap，且在解析之前');
 });
@@ -1470,4 +1470,25 @@ test('一鍵匯出獨立版 bank-agent：不需 js/sync-config.js 也能讀到 S
   const cfg = readSyncConfig(out);
   assert.match(cfg.url, /^https:\/\/[a-z0-9-]+\.supabase\.co$/);
   assert.ok(cfg.key.length > 10);
+});
+test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗時一樣關閉；Worker 設定不公開、不打包 puppeteer-core', async () => {
+  const { createEsun } = await lib('esun.mjs'), { createDbs } = await lib('dbs.mjs');
+  const fake = calls => async (name, opts) => {
+    const page = { on() {}, goto: async () => { throw new Error('offline'); }, evaluate: async () => undefined, url: () => '' };
+    calls.push({ name, opts }); return { browser: {}, page, close: async () => { calls.push('closed'); } };
+  };
+  const esunCalls = [];
+  await assert.rejects(createEsun({ launch: fake(esunCalls) }).sync({ userId: 'a123456789', account: 'u', password: 'p' }), e => e.name === 'BankError');
+  assert.equal(esunCalls[0].name, 'esun'); assert.equal(esunCalls[0].opts.viewport.isMobile, true); assert.match(esunCalls[0].opts.userAgent, /iPhone/); assert.equal(esunCalls.at(-1), 'closed');
+  const dbsCalls = [];
+  await assert.rejects(createDbs({ launch: fake(dbsCalls) }).sync({ account: 'u', password: 'p' }), /offline/);
+  assert.equal(dbsCalls[0].name, 'dbs'); assert.equal(dbsCalls.at(-1), 'closed');
+  const esunSrc = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'esun.mjs'), 'utf8');
+  assert.doesNotMatch(esunSrc, /from 'node:fs'|from 'node:path'|import\('puppeteer-core'\)/, '玉山不再自己開本機 Edge');
+  const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8'), idx = fs.readFileSync(path.join(w, 'src', 'index.mjs'), 'utf8');
+  assert.match(cfg, /"workers_dev": false/); assert.match(cfg, /"browser": \{ "binding": "BROWSER" \}/); assert.match(cfg, /"puppeteer-core": "\.\/src\/no-local-browser\.mjs"/);
+  assert.match(cfg, /"ZXB_BANKS": "esun,dbs"/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
+  assert.match(idx, /launch: browserRunLauncher\(env\)/); assert.match(idx, /buildFeed\(prev, \{ source: bank/); assert.match(idx, /LOGIN_REJECTED = new Set\(\['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN'\]\)/);
+  assert.match(idx, /if \(!\(await authorized\(request, env\)\)\) return new Response\('Not found', \{ status: 404 \}\)/);
+  const gi = fs.readFileSync(path.join(root, '.gitignore'), 'utf8'); assert.match(gi, /^\/bank-agent\/worker\/\.dev\.vars$/m); assert.match(gi, /^\/bank-agent\/worker\/\.wrangler\/$/m);
 });

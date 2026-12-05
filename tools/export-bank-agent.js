@@ -19,13 +19,14 @@ export function exportBankAgent(targetDir) {
     recursive: true,
     filter: p => {
       const rel = path.relative(srcAgent, p).replace(/\\/g, '/');
-      return !rel.startsWith('node_modules') && !rel.startsWith('output') && !rel.endsWith('.tmp');
+      // any node_modules (also worker/node_modules), local output, the Worker's local secrets and wrangler state
+      return !/(^|\/)node_modules(\/|$)/.test(rel) && !rel.startsWith('output') && !rel.endsWith('.tmp') && !/^worker\/(\.dev\.vars|\.wrangler)(\/|$)/.test(rel);
     },
   });
 
   // Standalone Supabase config (so js/sync-config.js is not required)
   fs.writeFileSync(path.join(out, 'sync-config.json'), JSON.stringify({ url: cfg.url, key: cfg.key }, null, 2) + '\n');
-  fs.writeFileSync(path.join(out, '.gitignore'), 'node_modules/\noutput/\n*.tmp\n');
+  fs.writeFileSync(path.join(out, '.gitignore'), 'node_modules/\noutput/\n*.tmp\nworker/.dev.vars\nworker/.wrangler/\n');
 
   // Adapt .github/workflows/bank-sync.yml to run from repo root
   const wfSrc = path.join(ROOT, '.github', 'workflows', 'bank-sync.yml');

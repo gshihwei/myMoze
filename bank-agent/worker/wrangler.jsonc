@@ -1,0 +1,26 @@
+// 帳小簿銀行同步（Cloudflare Worker 版）— 每天用 Browser Run 登入玉山、星展，把明細與餘額寫進自己的帳小簿雲端資料。
+// 帳密與帳小簿雲端帳號都用 `wrangler secret put` 設定（見 README.md），不寫在這個檔案裡。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zxb-bank-agent",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-01",
+  // node:crypto（各銀行算 id 用）與 bank-agent/lib 裡只有電腦版才會呼叫的 node:fs 等模組
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "browser": { "binding": "BROWSER" },
+  // 暫停（帳密被拒）、上次結果與同步鎖。部署時自動建立。
+  "kv_namespaces": [{ "binding": "STATE" }],
+  // 台灣時間每天 08:30（UTC 00:30）。Browser Run 的每日用量以 UTC 日期計算，排在 UTC 午夜之後才不會吃到前一天已用完的額度。
+  "triggers": { "crons": ["30 0 * * *"] },
+  "vars": {
+    // 要同步的銀行（逗號分隔）。目前 Worker 版只支援 esun、dbs。
+    "ZXB_BANKS": "esun,dbs",
+    // 指定 Browser Run 開瀏覽器的地區（例如 "TW"）。需要 Cloudflare 帳號有 geoegress 權限，否則會 403，所以預設留空。
+    "ZXB_BROWSER_LOCATION": ""
+  },
+  // 電腦版的 puppeteer-core 不會在 Worker 裡用到，換成會直接報錯的替身，避免被打包進來。
+  "alias": { "puppeteer-core": "./src/no-local-browser.mjs" },
+  "observability": { "enabled": true }
+}

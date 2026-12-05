@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const AGENT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Resolved on use: in the Cloudflare Worker (bank-agent/worker) this module is bundled and there is no file path.
+const agentDir = () => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // URL and publishable key come from env, the app's js/sync-config.js, or standalone sync-config.json.
 export function readSyncConfig(root) {
@@ -15,7 +16,7 @@ export function readSyncConfig(root) {
       url = /url:\s*["']([^"']+)["']/.exec(s)?.[1] || '';
       key = /publishableKey:\s*["']([^"']+)["']/.exec(s)?.[1] || '';
     } else {
-      const jsonPath = [path.join(root, 'sync-config.json'), path.join(AGENT_DIR, 'sync-config.json')].find(p => fs.existsSync(p));
+      const jsonPath = [path.join(root, 'sync-config.json'), path.join(agentDir(), 'sync-config.json')].find(p => fs.existsSync(p));
       if (jsonPath) {
         const c = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
         url = String(c?.url || ''); key = String(c?.key || '');
@@ -28,7 +29,7 @@ export function readSyncConfig(root) {
 }
 
 export class Supa {
-  constructor({ url, key, fetch = globalThis.fetch }) { this.url = url; this.key = key; this.fetch = fetch; this.access = ''; this.refreshToken = ''; this.user = null; }
+  constructor({ url, key, fetch = (...a) => globalThis.fetch(...a) }) { this.url = url; this.key = key; this.fetch = fetch; this.access = ''; this.refreshToken = ''; this.user = null; }
   async call(p, init = {}, auth = true) {
     const headers = { apikey: this.key, 'content-type': 'application/json', ...(auth && this.access ? { authorization: `Bearer ${this.access}` } : {}), ...(init.headers || {}) };
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);

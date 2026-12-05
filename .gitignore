@@ -43,6 +43,9 @@ venv/
 /bank-agent/output/
 /bank-agent/feed-*.json
 /bank-agent/raw-*.json
+# bank-agent Cloudflare Worker: local secrets and wrangler state
+/bank-agent/worker/.dev.vars
+/bank-agent/worker/.wrangler/
 
 # AI collaboration handoff files (planning & review)
 /.collab/

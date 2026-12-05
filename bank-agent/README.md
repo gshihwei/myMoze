@@ -148,6 +148,10 @@
 
 > 若銀行對 GitHub 海外機房 IP 觸發簡訊或裝置驗證，改回台灣電腦的 Windows 排程執行即可。
 
+## 用 Cloudflare Worker 每天自動同步（免開電腦，玉山、星展）
+
+`bank-agent/worker/` 是 Cloudflare Worker 版：每天用 Cloudflare Browser Run 登入玉山、星展，寫進同一份帳小簿雲端資料。帳密改存在你的 Cloudflare Secrets。部署方式與安全須知見 [`worker/README.md`](worker/README.md)。
+
 ## 需要你處理的情況
 
 - **中信要求在 App 核准或輸入 Email 驗證碼**：自動同步會停下，App 的「銀行同步」與通知中心會顯示原因。請在電腦上手動執行 `node cli.mjs sync ctbc`，依提示在中信 App 按核准（或輸入 e 改用 Email 驗證碼）。

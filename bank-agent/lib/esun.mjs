@@ -1,10 +1,10 @@
 // 帳小簿銀行同步 — 玉山銀行 (E.SUN) connector: logs in through the mobile web bank in a private Edge window on this
 // computer, then reads deposits and credit cards with the bank page's own API calls.
 // Ported from ALL SET / 不用記帳 (github.com/TedLin1993/all-set-tw, MIT License, © 2026 Kuan-Yin Chen, Zih-Jian Lin):
-// apps/worker/src/sources/esun/{connector,portal}.ts. Changes: local puppeteer-core + Edge instead of Cloudflare Browser
-// Run, a fresh login each run (no stored cookies), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
-import fs from 'node:fs';
-import path from 'node:path';
+// apps/worker/src/sources/esun/{connector,portal}.ts. Changes: local puppeteer-core + Edge (or Cloudflare Browser Run
+// through `launch`, see bank-agent/worker), a fresh login each run (no stored cookies), output in 帳小簿's feed shape.
+// See bank-agent/LICENSE-ALLSET.txt.
+import { launchBankBrowser } from './browser.mjs';
 import { BankError, dateChunks, hasText, hhmm, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 const PORTAL_URL = 'https://ebank.esunbank.com.tw/esb/';
@@ -21,11 +21,6 @@ const P = {
   twSearch: 'mib-ctw-portal/ctw01/ctw01002/search/queryTWTransactionDetail', frSearch: 'mib-ctw-portal/ctw01/ctw01002/search/queryFRTransactionDetail',
   twContinue: 'mib-ctw-portal/ctw01/ctw01002/home/continueQueryTWTransactionDetail', frContinue: 'mib-ctw-portal/ctw01/ctw01002/home/continueQueryFRTransactionDetail',
 };
-
-export function findEdge() {
-  const c = [process.env.ZXB_BROWSER, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe')];
-  return c.find(p => p && fs.existsSync(p)) || null;
-}
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const step = (log, s) => log?.(`玉山：${s}`);
@@ -253,22 +248,19 @@ export function parseEsun(s, { full = false } = {}) {
   return { accounts, tx };
 }
 
+const VIEWPORT = { width: 390, height: 844, isMobile: true };
+const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/147.0.0.0 Mobile/15E148 Safari/604.1';
+
 // onRaw(snap): called with the bank's own data before parsing (for output/raw-esun.json); never gets the login or tokens.
-export function createEsun({ log, show = false, onRaw, full = false } = {}) {
+// launch(name, options): starts a throw-away browser ({ browser, page, close }); the Worker passes Cloudflare Browser Run.
+export function createEsun({ log, show = false, onRaw, full = false, launch = launchBankBrowser } = {}) {
   return {
     id: 'esun', name: '玉山銀行',
     async sync(cfg) {
       if (!hasText(cfg.userId) || !hasText(cfg.account) || !hasText(cfg.password)) throw new NeedUserError('請先執行 node cli.mjs setup 儲存玉山身分證字號、使用者名稱與網銀密碼。', 'ESUN_SETUP');
-      const exe = findEdge(); if (!exe) throw new NeedUserError('找不到 Edge 或 Chrome。可以設定環境變數 ZXB_BROWSER 指到瀏覽器執行檔。', 'NO_BROWSER');
-      let puppeteer; try { puppeteer = (await import('puppeteer-core')).default; } catch { throw new NeedUserError('還沒安裝 puppeteer-core：請在 bank-agent 資料夾執行 npm install。', 'NO_PUPPETEER'); }
-      const { DIR } = await import('./secure-store.mjs');
       // A separate, throw-away profile: the user's own Edge windows and sign-ins are never touched.
-      const profile = path.join(DIR, 'browser-esun'); fs.rmSync(profile, { recursive: true, force: true });
-      const browser = await puppeteer.launch({ executablePath: exe, headless: !show, userDataDir: profile, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync'] });
+      const { browser, page, close } = await launch('esun', { headless: !show, viewport: VIEWPORT, userAgent: MOBILE_UA });
       try {
-        const page = await browser.newPage();
-        await page.setViewport({ width: 390, height: 844, isMobile: true });
-        await page.setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/147.0.0.0 Mobile/15E148 Safari/604.1');
         step(log, '開啟網銀'); await page.goto(PORTAL_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
         step(log, '登入'); await loginPage(page, cfg);
         step(log, '讀取信用卡與存款');
@@ -279,7 +271,7 @@ export function createEsun({ log, show = false, onRaw, full = false } = {}) {
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;
         throw new BankError(`玉山網銀頁面和預期的不一樣（${str(e?.name || 'Error')}）。可能是網銀改版，或需要額外驗證；可以加 --show 看畫面。`);
-      } finally { await browser.close().catch(() => undefined); fs.rmSync(profile, { recursive: true, force: true }); }
+      } finally { await close(); }
     },
   };
 }

@@ -1,0 +1,3 @@
+V27.5.0 (2026.12.05)
+- 新增：銀行同步 Cloudflare Worker 版（bank-agent/worker）。每天用 Cloudflare Browser Run 自動登入玉山、星展，免開電腦；帳密存在 Cloudflare Secrets，App 端不需更新。電腦版連線程式改為可注入瀏覽器啟動方式，兩邊共用同一份。
+- 修正：星展存款明細讀取為 0 筆。配合星展網銀新版 API：改用 /prd 路徑、日期格式 +0800、依日曆月逐月查詢（每頁 20 筆並處理分頁），並解析新的欄位格式（日期 { value }、金額 balance、說明 textValue、收支 side），日期以起息日為準。

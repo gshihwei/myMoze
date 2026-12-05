@@ -32,12 +32,25 @@ export function isDbsAuthenticatedUrl(value) {
   } catch { return false; }
 }
 
+// The web bank asks for one calendar month at a time (this month up to today, then whole months), newest first.
+export function monthChunks(months, now = new Date()) {
+  const today = taipeiDate(now), [y, m] = today.split('-').map(Number), out = [];
+  for (let k = 0; k <= months; k++) {
+    const first = new Date(Date.UTC(y, m - 1 - k, 1)), last = new Date(Date.UTC(y, m - k, 0)), ym = first.toISOString().slice(0, 7);
+    out.push({ startDay: `${ym}-01`, endDay: k === 0 ? today : last.toISOString().slice(0, 10), current: k === 0 });
+  }
+  return out;
+}
+
 const dbsCutoff = (full, now = new Date()) => {
   if (full) return '';
   const t = taipeiNow(now), y = t.getUTCFullYear(), m = t.getUTCMonth() - MONTHS, last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   return new Date(Date.UTC(y, m, Math.min(t.getUTCDate(), last))).toISOString().slice(0, 10);
 };
 
+// { value, format } → value; { textValue } → textValue
+const dv = v => (isRecord(v) ? v.value : v);
+const tv = v => (isRecord(v) ? v.textValue : v);
 const pickNum = v => {
   if (isRecord(v)) return num(v.value ?? v.amount ?? v.balance);
   return num(v);
@@ -144,18 +157,20 @@ export function parseDbs(raw, { full = false } = {}) {
     const batchCur = str(batch?.currency || 'TWD').toUpperCase();
     for (const d of arr(batch?.records)) {
       if (!isRecord(d)) continue;
-      const date = isoDate(d.transactionDate ?? d.valueDate ?? d.postingDate ?? d.txnDate ?? d.date);
+      // the web bank now sends dates as { value, format }, the amount as { currency, balance, displayBalance } and the text as { textValue }
+      const date = isoDate(dv(d.valueDate) ?? dv(d.transactionDate) ?? dv(d.postedDate) ?? dv(d.postingDate) ?? d.txnDate ?? d.date);
       if (!date || (cutoff && date < cutoff)) continue;
-      const rawAmt = pickNum(d.transactionAmount ?? d.amount ?? d.txnAmount);
+      const rawAmt = isRecord(d.amount) && !('value' in d.amount) ? num(d.amount.balance) ?? num(d.amount.displayBalance) : pickNum(d.transactionAmount ?? d.amount ?? d.txnAmount);
       if (rawAmt === undefined) continue;
-      const ind = str(d.creditDebitIndicator ?? d.debitCredit ?? d.drCr).toUpperCase();
+      const ind = str(d.creditDebitIndicator ?? d.debitCredit ?? d.drCr ?? d.side).toUpperCase();
       const amount = ind === 'DBIT' || ind === 'DR' || ind === 'D' ? -Math.abs(rawAmt) : ind === 'CRDT' || ind === 'CR' || ind === 'C' ? Math.abs(rawAmt) : rawAmt;
-      const desc = maskDigits(str(d.transactionDescription || d.description || d.narrative || d.remarks || '星展交易')).slice(0, 80);
+      const desc = maskDigits(str(d.transactionDescription || tv(d.description) || d.narrative || d.remarks || '星展交易')).slice(0, 80);
       const party = maskDigits(str(d.customerEnrichedDescription || d.remarks || d.counterpartyName || '')).slice(0, 80);
-      const time = hhmm(d.transactionTime ?? d.txnTime ?? d.time);
+      // the posted time only means something when the bank posted it on that same day
+      const posted = dv(d.postedDate), time = hhmm(d.transactionTime ?? d.txnTime ?? d.time) || (posted && isoDate(posted) === date ? hhmm(posted) : '');
       const cur = (str(d.currencyCode || d.currency || batchCur) || batchCur).toUpperCase();
       const ref = str(d.transactionReferenceNumber || d.referenceNumber || d.transactionId);
-      const key = ref ? `dbs-dep:${acctId}:${ref}` : nextKey(`dbs-dep:${acctId}:${date}:${Math.round(amount * 100)}:${desc}`);
+      const key = nextKey(ref ? `dbs-dep:${acctId}:${ref}:${date}:${Math.round(amount * 100)}` : `dbs-dep:${acctId}:${date}:${Math.round(amount * 100)}:${desc}`);
       tx.push({ key, acct: acctId, date, ...(time ? { time } : {}), amount: round2(amount), currency: cur, desc, ...(party && party !== desc ? { party } : {}) });
     }
   }
@@ -226,20 +241,23 @@ async function fillLoginForm(page, cfg) {
   await btnEl.click();
 }
 
-export function createDbs({ log, show = false, onRaw, full = false } = {}) {
+// launch: see createEsun (the Worker passes Cloudflare Browser Run).
+export function createDbs({ log, show = false, onRaw, full = false, launch = launchBankBrowser } = {}) {
   return {
     async sync(cfg) {
       if (!hasText(cfg?.account) || !hasText(cfg?.password)) throw new NeedUserError('星展需要使用者名稱與網銀密碼，請執行 node cli.mjs add dbs。', 'DBS_FORM');
       step(log, '開啟瀏覽器登入星展網銀…');
-      const { browser, page, close } = await launchBankBrowser('dbs', { headless: !show, viewport: VIEWPORT });
+      const { browser, page, close } = await launch('dbs', { headless: !show, viewport: VIEWPORT });
       let authHeader = '';
       let assets = null, liabilities = null;
       let authFail = null, needOtp = false;
       const depositTx = [];
+      const seenApi = new Set(), diag = []; // per deposit query: status and shape only, never contents (logged by the Worker when onRaw is given)
 
       const onReq = req => {
         const h = req.headers();
         if (req.url().includes('/api/tw/v1/') && h.authorization) authHeader = h.authorization;
+        if (req.url().includes('/api/tw/v1/')) { const k = `${req.method()} ${new URL(req.url()).pathname.replace(/\d{6,}/g, '#').slice(0, 110)}`; if (seenApi.size < 25) seenApi.add(k); }
       };
       const onResp = async resp => {
         const u = resp.url();
@@ -279,37 +297,60 @@ export function createDbs({ log, show = false, onRaw, full = false } = {}) {
           step(log, '請在視窗中完成星展驗證後繼續…');
           ok = await waitForManualLogin(browser, () => isDbsAuthenticatedUrl(page.url()) || Boolean(assets), { timeoutMs: MANUAL_WAIT_MS, label: '星展網銀' });
         }
-        if (!ok) throw new NeedUserError('星展登入逾時，請執行 node cli.mjs sync dbs --show 確認畫面狀態。', 'DBS_TIMEOUT');
+        if (!ok) {
+          // what the page said when the login did not finish (masked), so a failure in the cloud can be diagnosed without a window
+          const seen = await page.evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 160)).catch(() => '');
+          throw new NeedUserError(`星展登入逾時，請執行 node cli.mjs sync dbs --show 確認畫面狀態。（停在 ${new URL(page.url()).pathname}：${maskDbsIdentity(seen)}）`, 'DBS_TIMEOUT');
+        }
 
         // Give the overview page a moment to receive assets & liabilities if only URL matched first.
         for (let i = 0; i < 20 && (!assets || !liabilities); i++) await wait(400);
 
         if (assets && authHeader) {
           const casa = extractCasaAccounts(assets);
-          const chunks = dateChunks({ months: full ? FULL_MONTHS : MONTHS, stepMonths: STEP_MONTHS });
+          const chunks = monthChunks(full ? FULL_MONTHS : MONTHS);
           for (const a of casa) {
             step(log, `讀取 ${a.name} 明細…`);
             const records = [];
-            for (const { startDay: fromDate, endDay: toDate } of chunks) {
-              const r = await page.evaluate(async (base, auth, gid, cur, from, to) => {
-                const reqId = `${Math.random().toString(36).slice(2, 5)}-${Math.random().toString(36).slice(2, 11)}`;
-                const res = await fetch(`${base}/deposit-accounts-transactions-service/banking/deposit-accounts/transactions-history/inquiry`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', Authorization: auth, channelId: 'DIB', clientId: 'web', region: 'TW', actionId: 'DEPOSIT-TXN-HISTORY', 'X-Version': '1.2.0', correlationId: '32462934698', requestUUID: reqId, requestDateTime: new Date().toISOString() },
-                  body: JSON.stringify({
-                    fromDate: { value: `${from}T00:00:00+08:00`, format: "yyyy-MM-dd'T'HH:mm:ssZ" },
-                    toDate: { value: `${to}T23:59:59+08:00`, format: "yyyy-MM-dd'T'HH:mm:ssZ" },
-                    globalAccountId: gid,
-                    currencyWallet: cur,
-                    previouscursor: '',
-                    cursorID: '0',
-                    countPerPage: 100,
-                  }),
-                });
-                const body = await res.json().catch(() => null);
-                return { status: res.status, body };
-              }, API_BASE, authHeader, a.globalAccountId, a.currency, fromDate, toDate).catch(() => null);
+            for (const { startDay: fromDate, endDay: toDate, current } of chunks) {
+              const r = await page.evaluate(async (base, auth, gid, cur, from, to, isCurrent) => {
+                // one calendar month, 20 rows a page (what the web bank asks for); follows pageInfo.nextCursor for more
+                const all = []; let cursor = 0, last = null, pages = 0, firstRef = '';
+                for (;;) {
+                  const reqId = `${Math.random().toString(36).slice(2, 5)}-${Math.random().toString(36).slice(2, 11)}`;
+                  const res = await fetch(`${base}/deposit-accounts-transactions-service/banking/deposit-accounts/transactions-history/inquiry`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: auth, channelId: 'DIB', clientId: 'web', region: 'TW', locale: 'zh', adrum: 'isAjax:true', 'Cache-Control': 'no-cache', actionId: 'DEPOSIT-TXN-HISTORY', 'X-Version': '1.2.0', correlationId: '32462934698', requestUUID: reqId,
+                      // same odd format as the web bank's own call: UTC, milliseconds after a colon
+                      requestDateTime: new Date().toISOString().replace('Z', '').replace(/\.(\d{3})$/, ':$1'), ...(isCurrent ? { isCurrentMonthHeader: 'true' } : {}) },
+                    body: JSON.stringify({
+                      fromDate: { value: `${from}T00:00:00+0800`, format: "yyyy-MM-dd'T'HH:mm:ssZ" },
+                      toDate: { value: `${to}T23:59:59+0800`, format: "yyyy-MM-dd'T'HH:mm:ssZ" },
+                      globalAccountId: gid,
+                      currencyWallet: cur,
+                      previouscursor: '',
+                      cursorID: cursor,
+                      cursorId: cursor,
+                      isCurrentMonth: isCurrent,
+                      countPerPage: 20,
+                    }),
+                  });
+                  const body = await res.json().catch(() => null);
+                  last = { status: res.status, body };
+                  if (res.status !== 200 || !Array.isArray(body?.transactions)) return pages ? { ...last, status: 200, body: { ...(body || {}), transactions: all }, pages } : last;
+                  // a cursor the bank does not honour would repeat page one: stop then
+                  const ref = String(body.transactions[0]?.transactionReferenceNumber ?? '');
+                  if (pages && ref && ref === firstRef) break;
+                  if (!pages) firstRef = ref;
+                  all.push(...body.transactions); pages++;
+                  const next = body.pageInfo?.nextCursor;
+                  if (next == null || next === '' || next === cursor || pages >= 15) break;
+                  cursor = next;
+                }
+                return { status: 200, body: { ...last.body, transactions: all }, pages };
+              }, `${ORIGIN}/prd/api/tw/v1`, authHeader, a.globalAccountId, a.currency, fromDate, toDate, Boolean(current)).catch(() => null);
               const list = arr(r?.body?.records || r?.body?.transactions);
+              diag.push({ acct: last4(a.acctNo), from: fromDate, to: toDate, status: r?.status ?? null, keys: isRecord(r?.body) ? Object.keys(r.body).slice(0, 8) : typeof r?.body, n: list.length, ...(r?.status === 200 && isRecord(r.body) ? { shape: { tx: Array.isArray(r.body.transactions) ? `array(${r.body.transactions.length})` : isRecord(r.body.transactions) ? Object.keys(r.body.transactions).slice(0, 8) : typeof r.body.transactions, first: Array.isArray(r.body.transactions) && isRecord(r.body.transactions[0]) ? Object.keys(r.body.transactions[0]).slice(0, 20) : undefined, pageInfo: r.body.pageInfo } } : {}), ...(r?.status >= 400 && isRecord(r.body) ? { code: str(r.body.code).slice(0, 40), message: maskDbsIdentity(str(r.body.message || r.body.error)).slice(0, 120), reason: maskDbsIdentity(str(typeof r.body.reason === 'object' ? JSON.stringify(r.body.reason) : r.body.reason)).slice(0, 200), gid: { len: str(a.globalAccountId).length, sameAsAcctNo: str(a.globalAccountId) === str(a.acctNo) } } : {}) });
               if (list.length) records.push(...list);
               else if (full && r?.status === 200) break;
             }
@@ -317,7 +358,7 @@ export function createDbs({ log, show = false, onRaw, full = false } = {}) {
           }
         }
 
-        const raw = { assets, liabilities, depositTx, cardTx: [] };
+        const raw = { assets, liabilities, depositTx, cardTx: [], diag: { hasAuth: Boolean(authHeader), pageApi: [...seenApi], casa: extractCasaAccounts(assets).length, queries: diag } };
         await onRaw?.(maskDbsIdentity(raw));
         if (!assets && !liabilities) throw new BankError('星展未回傳帳戶總覽資料，網站可能已改版。', 'DBS_FORMAT');
         return parseDbs(raw, { full });
