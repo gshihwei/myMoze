@@ -420,7 +420,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .entry-acct-ico .acct-img{width:100%;height:100%}
 #modalBg[data-etab=transfer] .cat-only,#modalBg[data-etab=system] .cat-only,#modalBg[data-etab=receivable] .cat-only,#modalBg[data-etab=payable] .cat-only{display:none}
 #modalBg[data-etab=suggest] .preset-only,#modalBg[data-etab=expense] .preset-only,#modalBg[data-etab=income] .preset-only{display:none}
-#modalBg[data-etab=receivable] .tx-only,#modalBg[data-etab=payable] .tx-only{display:none}
+#modalBg[data-etab=receivable] .tx-only:not(.rec-merchant),#modalBg[data-etab=payable] .tx-only{display:none}
 #modalBg.editing [data-etab-btn=suggest],#modalBg.editing [data-etab-btn=receivable],#modalBg.editing [data-etab-btn=payable],#modalBg.editing [data-etab-btn=system]{display:none}
 @media(max-width:899px){
   #modalBg{padding:0!important;align-items:stretch!important}
@@ -634,7 +634,8 @@ html[data-keypad=phone] #amountKeypad [data-key=enter]{order:6}html[data-keypad=
 .ef-in input::placeholder{color:#8194a7}
 .ef-pick-native input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0}
 .loan-field{display:none}#modalBg[data-etab=receivable] .loan-field,#modalBg[data-etab=payable] .loan-field{display:flex}
-#modalBg[data-etab=receivable] .entry-pair .tx-only,#modalBg[data-etab=payable] .entry-pair .tx-only{display:none}
+#modalBg[data-etab=receivable] .entry-pair .tx-only:not(.rec-merchant),#modalBg[data-etab=payable] .entry-pair .tx-only{display:none}
+#modalBg[data-etab=receivable] #efAdv{grid-column:1/-1}
 .ef-tags{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-height:44px;cursor:text}
 .ef-tags input{flex:1;min-width:140px;background:transparent!important;border:0!important;box-shadow:none!important;color:#eef4fa;font:inherit;font-size:16px;padding:8px 0;outline:none}
 .ef-tag{display:inline-flex;align-items:center;gap:6px;background:#31465b;color:#eef4fa;border:0;border-radius:10px;padding:6px 10px;font-size:14px}

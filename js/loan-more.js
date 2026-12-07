@@ -8,7 +8,7 @@ function loanFromEntry(o) {
     if (o.existing) return { error: '週期不支援既有款項，請改用單次或分期' };
     const a = (state.accounts || []).find(x => String(x.id) === String(o.account)); if (!a) return { error: '請選擇帳戶' };
     if (a.type === 'card' && o.direction === 'payable') return { error: '應付款項請選擇現金或銀行帳戶，不能用信用卡' };
-    const r = recurringFromTx({ kind: o.direction === 'payable' ? 'income' : 'expense', name: o.name || `${o.label}：${o.person || '未指定對象'}`, amount: o.amount, account: o.account, category: o.category, date: o.date, note: o.note, person: o.person }, { ...o.rec, startNo: 1 });
+    const r = recurringFromTx({ kind: o.direction === 'payable' ? 'income' : 'expense', name: o.name || `${o.label}：${o.person || '未指定對象'}`, amount: o.amount, account: o.account, category: o.category, date: o.date, note: o.note, person: o.person, merchant: o.merchant || '' }, { ...o.rec, startNo: 1 });
     if (r.error) return r; r.rule.loan = { direction: o.direction, person: o.person || '', label: o.label }; state.recurring.push(r.rule); return { rule: r.rule };
   }
   if (o.ev === 'inst') {
@@ -47,7 +47,7 @@ function loanRefund(l, all, date) {
 // One period of a recurring 應收／應付. Deterministic ids, like postRecurring.
 function postRecurringLoan(r) {
   const tid = recurringTxId(r, r.seq + 1), lid = 'loan-' + tid; if (state.loans.some(l => l.id === lid) || state.transactions.some(t => t.id === tid)) { r.posted += 1; advanceRecurring(r); return null; }
-  const res = entryPostLoan(state, { direction: r.loan.direction, amount: r.amount, account: r.account, date: recurringPostDate(r, r.next), time: r.extra?.time || '', person: r.loan.person, name: r.name, note: r.extra?.note || '', label: r.loan.label, category: r.category }); if (res.error) return null;
+  const res = entryPostLoan(state, { direction: r.loan.direction, amount: r.amount, account: r.account, date: recurringPostDate(r, r.next), time: r.extra?.time || '', person: r.loan.person, merchant: r.merchant || '', name: r.name, note: r.extra?.note || '', label: r.loan.label, category: r.category }); if (res.error) return null;
   const t = state.transactions[state.transactions.length - 1]; res.loan.id = lid; t.loanId = lid; t.id = tid; t.recurringId = r.id; t.recurringSeq = r.seq + 1; r.posted += 1; advanceRecurring(r); return t;
 }
 function loanMoreHTML(loan) {

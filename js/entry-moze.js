@@ -102,11 +102,12 @@ function entryPostLoan(st, o) {
   const date = o.date || isoDate(new Date()), person = String(o.person || '').trim() || '未指定對象';
   const label = o.label || (direction === 'receivable' ? '借出' : '借入');
   const name = String(o.name || '').trim() || `${label}：${person}`;
+  const merchant = String(o.merchant || '').trim();
   const loanId = id();
-  const loan = { id: loanId, person, direction, amount, paid: 0, account: account.id, date, dueDate: '', name, note: o.note || '', label, payments: [], status: 'active' };
+  const loan = { id: loanId, person, direction, amount, paid: 0, account: account.id, date, dueDate: '', name, note: o.note || '', label, payments: [], status: 'active', ...(merchant ? { merchant } : {}) };
   (st.loans = st.loans || []).push(loan);
   account.balance = Math.round((Number(account.balance || 0) + (direction === 'receivable' ? -amount : amount)) * 100) / 100;
-  st.transactions.push({ id: id(), date, name, amount, kind: 'loan', loanId, direction, loanAction: direction === 'receivable' ? 'lend' : 'borrow', account: account.id, note: loan.note, person, category: o.category || '', loanRecord: true, time: o.time || '' });
+  st.transactions.push({ id: id(), date, name, amount, kind: 'loan', loanId, direction, loanAction: direction === 'receivable' ? 'lend' : 'borrow', account: account.id, note: loan.note, person, merchant, category: o.category || '', loanRecord: true, time: o.time || '' });
   return { loan };
 }
 

@@ -5,10 +5,10 @@
 function loanFind(i) { return (state.loans || []).find(l => String(l.id) === String(i)); }
 function loanCreateExisting(o) {
   const amount = Math.abs(Number(o.amount || 0)); if (!amount) return { error: '請輸入有效金額' };
-  const direction = o.direction === 'payable' ? 'payable' : 'receivable', person = String(o.person || '').trim() || '未指定對象', lid = id(), label = direction === 'payable' ? '既有欠款' : '既有應收';
-  const loan = { id: lid, person, direction, amount, paid: 0, account: '', date: o.date || isoDate(new Date()), dueDate: o.dueDate || '', name: String(o.name || '').trim() || `${label}：${person}`, note: o.note || '', label: o.label || label, existing: true, payments: [], status: 'active' };
+  const direction = o.direction === 'payable' ? 'payable' : 'receivable', person = String(o.person || '').trim() || '未指定對象', lid = id(), label = direction === 'payable' ? '既有欠款' : '既有應收', merchant = String(o.merchant || '').trim();
+  const loan = { id: lid, person, direction, amount, paid: 0, account: '', date: o.date || isoDate(new Date()), dueDate: o.dueDate || '', name: String(o.name || '').trim() || `${label}：${person}`, note: o.note || '', label: o.label || label, existing: true, payments: [], status: 'active', ...(merchant ? { merchant } : {}) };
   (state.loans = state.loans || []).push(loan);
-  state.transactions.push({ id: id(), date: loan.date, time: '', name: loan.name, amount, kind: 'loan', loanId: lid, direction, loanAction: direction === 'receivable' ? 'lend' : 'borrow', account: '', note: loan.note, person, category: '', loanRecord: true, loanExisting: true });
+  state.transactions.push({ id: id(), date: loan.date, time: '', name: loan.name, amount, kind: 'loan', loanId: lid, direction, loanAction: direction === 'receivable' ? 'lend' : 'borrow', account: '', note: loan.note, person, merchant, category: '', loanRecord: true, loanExisting: true });
   return { loan };
 }
 // Records one repayment (≤ outstanding). Returns the transaction.
