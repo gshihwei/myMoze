@@ -38,6 +38,6 @@ jobs:
           GSHEET_WEBAPP_URL: ${{ secrets.GSHEET_WEBAPP_URL }}
           GSHEET_WEBAPP_TOKEN: ${{ secrets.GSHEET_WEBAPP_TOKEN }}
           GSHEET_TAB_NAME: ${{ secrets.GSHEET_TAB_NAME }}
-          GSHEET_SINCE_DATE: ${{ inputs.since_date || secrets.GSHEET_SINCE_DATE }}
+          GSHEET_SINCE_DATE: ${{ inputs.since_date || secrets.GSHEET_SINCE_DATE || '2026-12-07' }}
           GSHEET_DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
         run: node baozhang-sync.mjs
