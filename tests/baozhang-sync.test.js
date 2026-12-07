@@ -176,6 +176,7 @@ test('GitHub Actions workflow 與匯出腳本包含報帳同步', async () => {
   assert.match(wf, /node baozhang-sync\.mjs/);
   assert.match(wf, /GSHEET_WEBAPP_URL/);
   assert.match(wf, /GSHEET_WEBAPP_TOKEN/);
+  assert.doesNotMatch(wf, /^\s*if:.*\bsecrets\./m);
 
   const { exportBankAgent } = await import(pathToFileURL(path.join(root, 'tools', 'export-bank-agent.js')).href);
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'zxb-export-bao-'));

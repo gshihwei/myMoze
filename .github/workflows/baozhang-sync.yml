@@ -20,7 +20,6 @@ on:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    if: ${{ secrets.ZXB_EMAIL != '' && secrets.ZXB_PASSWORD != '' && secrets.GSHEET_WEBAPP_URL != '' && secrets.GSHEET_WEBAPP_TOKEN != '' }}
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
