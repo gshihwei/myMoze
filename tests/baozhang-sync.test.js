@@ -19,12 +19,12 @@ test('extractBaozhangRecords：篩選應收報帳（label、subcategory、分類
       { record_id: 'c_lend', data: { name: '借出', kind: 'receivable' } },
     ],
     transactions: [
-      { record_id: 't1', data: { kind: 'loan', loanId: 'L1', time: '12:30', category: 'c_bao' } },
+      { record_id: 't1', data: { kind: 'loan', loanId: 'L1', time: '12:30', merchant: '台灣高鐵', category: 'c_bao' } },
       { record_id: 't3', data: { kind: 'loan', loanId: 'L3', time: '09:15', category: 'c_bao' } },
     ],
     loans: [
       { record_id: 'L1', updated_at: '2026-12-01T00:00:00Z', data: { id: 'L1', direction: 'receivable', label: '報帳', date: '2026-12-01', name: '高鐵車票', person: '公司', amount: 1490, paid: 0, account: 'a1', note: '出差' } },
-      { record_id: 'L2', updated_at: '2026-11-20T00:00:00Z', data: { id: 'L2', direction: 'receivable', subcategory: '報帳', date: '2026-11-20', name: '客戶餐費', person: '公司', amount: 800, paid: 800, account: 'a1', status: 'completed' } },
+      { record_id: 'L2', updated_at: '2026-11-20T00:00:00Z', data: { id: 'L2', direction: 'receivable', subcategory: '報帳', date: '2026-11-20', name: '客戶餐費', merchant: '鼎泰豐', person: '公司', amount: 800, paid: 800, account: 'a1', status: 'completed' } },
       { record_id: 'L3', updated_at: '2026-12-02T00:00:00Z', data: { id: 'L3', direction: 'receivable', date: '2026-12-02', name: '文具', person: '公司', amount: 50, paid: 10, account: 'a2', status: 'stopped' } },
       { record_id: 'L4', updated_at: '2026-12-03T00:00:00Z', data: { id: 'L4', direction: 'receivable', label: '代付', date: '2026-12-03', name: '代買', person: '小明', amount: 200, paid: 0, account: 'a1' } },
       { record_id: 'L5', updated_at: '2026-12-03T00:00:00Z', data: { id: 'L5', direction: 'payable', label: '報帳', date: '2026-12-03', name: '不應納入應付', person: '公司', amount: 100, paid: 0, account: 'a1' } },
@@ -33,11 +33,13 @@ test('extractBaozhangRecords：篩選應收報帳（label、subcategory、分類
 
   assert.deepEqual(records.map(r => r.id), ['L2', 'L1', 'L3']);
   assert.deepEqual(records[0], {
-    id: 'L2', date: '2026-11-20', time: '', name: '客戶餐費', person: '公司',
+    id: 'L2', date: '2026-11-20', time: '', dateTime: '2026-11-20', name: '客戶餐費', merchant: '鼎泰豐', person: '公司',
     amount: 800, paid: 800, outstanding: 0, currency: 'TWD', account: '玉山銀行',
     status: '已完成', label: '報帳', dueDate: '', note: '', updatedAt: '2026-11-20T00:00:00Z',
   });
   assert.equal(records[1].time, '12:30');
+  assert.equal(records[1].dateTime, '2026-12-01 12:30');
+  assert.equal(records[1].merchant, '台灣高鐵');
   assert.equal(records[1].status, '未收回');
   assert.equal(records[2].status, '已停止');
   assert.equal(records[2].currency, 'USD');
@@ -161,9 +163,13 @@ test('gas-baozhang-sync.gs：在模擬試算表環境測試自動建表頭、重
   assert.equal(call({ token: 'wrong', action: 'ids' }).ok, false);
   assert.deepEqual(call({ token: 'tok123', action: 'ids' }).ids, []);
 
-  const rec = { id: 'L1', date: '2026-12-07', time: '10:00', name: '車資', person: '公司', amount: 250, paid: 0, outstanding: 250, currency: 'TWD', account: '錢包', status: '未收回', label: '報帳', dueDate: '', note: '測試', updatedAt: '2026-12-07T02:00:00Z' };
+  const rec = { id: 'L1', date: '2026-12-07', time: '10:00', dateTime: '2026-12-07 10:00', name: '車資', merchant: '台灣高鐵', person: '公司', amount: 250, paid: 0, outstanding: 250, currency: 'TWD', account: '錢包', status: '未收回', label: '報帳', dueDate: '', note: '測試', updatedAt: '2026-12-07T02:00:00Z' };
   const r1 = call({ token: 'tok123', action: 'append', records: [rec] });
   assert.deepEqual({ ok: r1.ok, added: r1.added, skipped: r1.skipped }, { ok: true, added: 1, skipped: 0 });
+  assert.equal(rows[0][0], '日期時間');
+  assert.equal(rows[0][2], '店名');
+  assert.equal(rows[1][0], '2026-12-07 10:00');
+  assert.equal(rows[1][2], '台灣高鐵');
   const r2 = call({ token: 'tok123', action: 'append', records: [rec] });
   assert.deepEqual({ ok: r2.ok, added: r2.added, skipped: r2.skipped }, { ok: true, added: 0, skipped: 1 });
   assert.equal(rows.length, 2); // header + 1 record

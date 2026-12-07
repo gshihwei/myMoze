@@ -62,12 +62,17 @@ export function extractBaozhangRecords({ loans = [], transactions = [], accounts
     const amount = Math.round(Number(loan.amount || 0) * 100) / 100;
     const paid = Math.round(Number(loan.paid || 0) * 100) / 100;
     const outstanding = Math.max(0, Math.round((amount - paid) * 100) / 100);
+    const date = String(loan.date || '');
+    const time = String(tx?.time || loan.time || '');
+    const dateTime = date && time ? `${date} ${time}` : date;
 
     out.push({
       id,
-      date: String(loan.date || ''),
-      time: String(tx?.time || loan.time || ''),
+      date,
+      time,
+      dateTime,
       name: String(loan.name || ''),
+      merchant: String(loan.merchant || tx?.merchant || ''),
       person: String(loan.person || ''),
       amount,
       paid,
