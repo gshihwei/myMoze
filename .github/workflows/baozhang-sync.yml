@@ -1,0 +1,44 @@
+name: 報帳紀錄每日同步至 Google 試算表
+
+on:
+  schedule:
+    # 每天台灣時間 08:00（UTC 00:00）
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '僅預覽待上傳筆數，不寫入試算表'
+        required: false
+        default: false
+        type: boolean
+      since_date:
+        description: '只上傳此日期（YYYY-MM-DD）之後的紀錄（留空代表全部比對）'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.ZXB_EMAIL != '' && secrets.ZXB_PASSWORD != '' && secrets.GSHEET_WEBAPP_URL != '' && secrets.GSHEET_WEBAPP_TOKEN != '' }}
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+
+      - name: 安裝 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 同步報帳紀錄到 Google 試算表
+        working-directory: bank-agent
+        env:
+          ZXB_NO_STORE: '1'
+          ZXB_EMAIL: ${{ secrets.ZXB_EMAIL }}
+          ZXB_PASSWORD: ${{ secrets.ZXB_PASSWORD }}
+          GSHEET_WEBAPP_URL: ${{ secrets.GSHEET_WEBAPP_URL }}
+          GSHEET_WEBAPP_TOKEN: ${{ secrets.GSHEET_WEBAPP_TOKEN }}
+          GSHEET_TAB_NAME: ${{ secrets.GSHEET_TAB_NAME }}
+          GSHEET_SINCE_DATE: ${{ inputs.since_date || secrets.GSHEET_SINCE_DATE }}
+          GSHEET_DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+        run: node baozhang-sync.mjs
