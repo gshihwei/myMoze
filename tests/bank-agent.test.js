@@ -1487,8 +1487,18 @@ test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗�
   assert.doesNotMatch(esunSrc, /from 'node:fs'|from 'node:path'|import\('puppeteer-core'\)/, '玉山不再自己開本機 Edge');
   const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8'), idx = fs.readFileSync(path.join(w, 'src', 'index.mjs'), 'utf8');
   assert.match(cfg, /"workers_dev": false/); assert.match(cfg, /"browser": \{ "binding": "BROWSER" \}/); assert.match(cfg, /"puppeteer-core": "\.\/src\/no-local-browser\.mjs"/);
-  assert.match(cfg, /"ZXB_BANKS": "esun,dbs"/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
-  assert.match(idx, /launch: browserRunLauncher\(env\)/); assert.match(idx, /buildFeed\(prev, \{ source: bank/); assert.match(idx, /LOGIN_REJECTED = new Set\(\['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN'\]\)/);
+  assert.match(cfg, /"ZXB_BANKS": "esun,dbs,ctbc"/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
+  assert.match(idx, /launch: browserRunLauncher\(env\)/); assert.match(idx, /buildFeed\(prev, \{ source: bank/); assert.match(idx, /LOGIN_REJECTED = new Set\(\['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN', 'CTBC_LOGIN_FAILED'\]\)/); assert.match(idx, /onDevice: async d =>/, '中信的裝置代碼存在 KV'); assert.match(idx, /approve \? \{ interact: approver\(env, bank\) \} : \{\}/, '只有手動核准時才等待使用者');
   assert.match(idx, /if \(!\(await authorized\(request, env\)\)\) return new Response\('Not found', \{ status: 404 \}\)/);
   const gi = fs.readFileSync(path.join(root, '.gitignore'), 'utf8'); assert.match(gi, /^\/bank-agent\/worker\/\.dev\.vars$/m); assert.match(gi, /^\/bank-agent\/worker\/\.wrangler\/$/m);
+});
+test('Worker 自動登入：只有明確的「驗證碼錯誤」才重送，帳密或鎖定訊息一律停止；五家未實測銀行不在排程', async () => {
+  const { isWrongCaptcha, recognizeCaptcha, LOGIN_SPECS } = await lib('../worker/src/auto-login.mjs');
+  for (const m of ['圖形驗證碼輸入錯誤', '驗證碼有誤，請重新輸入', '您輸入錯誤的驗證碼']) assert.equal(isWrongCaptcha(m), true, m);
+  for (const m of ['使用者密碼錯誤', '驗證碼或密碼錯誤', '身分證字號或驗證碼不符', '驗證碼錯誤次數過多，帳號已鎖定', '請輸入驗證碼', '簡訊驗證碼已寄出', '']) assert.equal(isWrongCaptcha(m), false, m);
+  const ai = answer => ({ run: async () => ({ response: answer }) });
+  assert.equal(await recognizeCaptcha(ai(' 12 34 56 '), new Uint8Array([1]), LOGIN_SPECS.sinopac), '123456');
+  assert.equal(await recognizeCaptcha(ai('驗證碼是 123456'), new Uint8Array([1]), LOGIN_SPECS.sinopac), null);
+  const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8');
+  assert.doesNotMatch(/"ZXB_BANKS": "([^"]*)"/.exec(cfg)[1], /sinopac|taishin|fubon|ubot|cathay/);
 });

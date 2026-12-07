@@ -10,13 +10,15 @@
   "workers_dev": false,
   "preview_urls": false,
   "browser": { "binding": "BROWSER" },
+  // 圖形驗證碼辨識（只有永豐、台新、台北富邦、聯邦會用到）
+  "ai": { "binding": "AI" },
   // 暫停（帳密被拒）、上次結果與同步鎖。部署時自動建立。
   "kv_namespaces": [{ "binding": "STATE" }],
   // 台灣時間每天 08:30（UTC 00:30）。Browser Run 的每日用量以 UTC 日期計算，排在 UTC 午夜之後才不會吃到前一天已用完的額度。
   "triggers": { "crons": ["30 0 * * *"] },
   "vars": {
-    // 要同步的銀行（逗號分隔）。目前 Worker 版只支援 esun、dbs。
-    "ZXB_BANKS": "esun,dbs",
+    // 要同步的銀行（逗號分隔）。支援 esun、dbs、ctbc；sinopac、taishin、fubon、ubot、cathay 已寫好但還沒對真實銀行測過，設好 secrets 後再自行加進來。
+    "ZXB_BANKS": "esun,dbs,ctbc",
     // 指定 Browser Run 開瀏覽器的地區（例如 "TW"）。需要 Cloudflare 帳號有 geoegress 權限，否則會 403，所以預設留空。
     "ZXB_BROWSER_LOCATION": ""
   },

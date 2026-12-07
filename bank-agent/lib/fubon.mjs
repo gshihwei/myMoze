@@ -784,7 +784,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own pages before parsing (for output/raw-fubon.json); never gets the login, ID or cookies.
 // launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 300, pageTimeoutMs = 30000, markerGraceMs = 10000, homeWaitMs = 8000, logoutTimeoutMs = 10000, logoutWaitMs = 1500, full = false } = {}) {
+export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 300, pageTimeoutMs = 30000, markerGraceMs = 10000, homeWaitMs = 8000, logoutTimeoutMs = 10000, logoutWaitMs = 1500, full = false, autoLogin } = {}) {
   return {
     id: 'fubon', name: '台北富邦銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -799,7 +799,7 @@ export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeo
         const filled = await page.evaluate(pageFillLogin, { userId: cfg.userId.trim().toUpperCase(), account: cfg.account, password: cfg.password }, LOGIN_INPUTS, CODE_INPUT).catch(() => false);
         if (filled !== true) step(log, '找不到完整的登入欄位，請在視窗中自行輸入身分證字號、使用者代號與使用者密碼');
         log?.('台北富邦銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有雙重驗證或重複登入提示也請在視窗中完成，等待最多 3 分鐘）…');
-        await waitForManualLogin(browser, () => readFubonLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '台北富邦銀行' });
+        await (autoLogin ? autoLogin({ page, check: () => readFubonLoggedIn(page), filled: filled === true }) : waitForManualLogin(browser, () => readFubonLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '台北富邦銀行' }));
         loggedIn = true;
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
         const s = { page, browser, log, full, menuHrefs: new Map(), pollMs, pageTimeoutMs, markerGraceMs, homeWaitMs };

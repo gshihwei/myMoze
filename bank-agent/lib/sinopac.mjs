@@ -511,7 +511,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-sinopac.json); never gets the login, ID or cookies.
 // launch and fetch are for tests; the default opens a visible Edge window with a throw-away profile and uses Node's fetch.
-export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: fetchImpl = globalThis.fetch, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, retryDelayMs = RETRY_DELAY_MS, postLoginWaitMs = POST_LOGIN_WAIT_MS, full = false } = {}) {
+export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: fetchImpl = globalThis.fetch, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, retryDelayMs = RETRY_DELAY_MS, postLoginWaitMs = POST_LOGIN_WAIT_MS, full = false, autoLogin } = {}) {
   // waits (a while, never failing) for the page's own scripts to finish
   const pageReady = page => page.waitForFunction?.(() => document.readyState === 'complete', { timeout: PAGE_READY_MS }).catch(() => undefined);
   async function login(cfg) {
@@ -523,7 +523,7 @@ export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: f
       const filled = await fillLogin(page, cfg).catch(() => ({}));
       if (!filled.userId || !filled.account || !filled.password) step(log, '找不到完整的登入欄位，請在視窗中自行輸入身分證字號、使用者代碼與網路密碼');
       log?.('永豐銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…');
-      await waitForManualLogin(browser, () => isLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '永豐銀行' });
+      await (autoLogin ? autoLogin({ page, check: () => isLoggedIn(page), filled: Boolean(filled.userId && filled.account && filled.password) }) : waitForManualLogin(browser, () => isLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '永豐銀行' }));
       // the home page finishes setting up the session cookies after it appears
       await pageReady(page);
       if (postLoginWaitMs > 0) await delay(postLoginWaitMs);

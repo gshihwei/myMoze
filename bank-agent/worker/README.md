@@ -1,8 +1,8 @@
-# 帳小簿銀行同步：Cloudflare Worker 版（玉山、星展）
+# 帳小簿銀行同步：Cloudflare Worker 版（玉山、星展、中信）
 
-不用開電腦，每天由 Cloudflare 自動登入**玉山銀行**與**星展銀行**，把近三個月的明細和餘額寫進你的帳小簿雲端資料。App 的「更多 → 銀行同步」和電腦版看到的一樣，App 本身不需要更新。
+不用開電腦，每天由 Cloudflare 自動登入**玉山銀行**、**星展銀行**與**中國信託**，把近三個月的明細和餘額寫進你的帳小簿雲端資料。App 的「更多 → 銀行同步」和電腦版看到的一樣，App 本身不需要更新。
 
-只支援**只要帳號密碼就能登入**的玉山、星展。需要圖形驗證碼、App 核准或簡訊驗證的銀行（中信、聯邦、台新、永豐、台北富邦、國泰世華）目前仍請用電腦版 `node cli.mjs sync <銀行>`。
+已實測的是玉山、星展（中信需先核准裝置）；其他五家見下面「尚未實測」。任何銀行要求簡訊／Email 驗證時，請改用電腦版 `node cli.mjs sync <銀行>`。
 
 ## 運作方式
 
@@ -48,12 +48,38 @@ npx wrangler secret put ZXB_ESUN_PASSWORD    # 網銀密碼
 npx wrangler secret put ZXB_DBS_ACCOUNT      # 使用者名稱
 npx wrangler secret put ZXB_DBS_PASSWORD     # 網銀密碼
 
+# 中信
+npx wrangler secret put ZXB_CTBC_USERID      # 身分證字號
+npx wrangler secret put ZXB_CTBC_ACCOUNT     # 使用者代號
+npx wrangler secret put ZXB_CTBC_PASSWORD    # 網銀密碼
+
 npx wrangler deploy
 ```
 
-第一次部署會自動建立 KV（`STATE`，只存暫停狀態、上次結果和同步鎖，不含帳密和明細）。
+第一次部署會自動建立 KV（`STATE`，只存暫停狀態、上次結果、同步鎖和中信的裝置代碼，不含帳密和明細）。
 
 同步時間在 `wrangler.jsonc` 的 `triggers.crons`（UTC 時間；預設 `30 0 * * *` 是台灣時間 08:30）。
+
+## 永豐、台新、台北富邦、聯邦、國泰世華（尚未實測）
+
+這五家的程式已經部署，但**沒有對真實銀行測試過**，預設不在 `ZXB_BANKS` 裡，排程不會登入它們。
+
+- 永豐、台新、台北富邦、聯邦：用 Workers AI（`@cf/google/gemma-4-26b-a4b-it`）辨識圖形驗證碼後自動送出。國泰世華沒有圖形驗證碼，只按一次登入。
+- 保護措施（`src/auto-login.mjs`）：辨識不出來就換一張、不送出；只有銀行明確說驗證碼錯誤才重送，最多送 2 次；其他任何結果（帳密錯誤、簡訊／Email 驗證、看不懂的畫面）都立刻停止並暫停該銀行。
+- 自動辨識驗證碼多半違反銀行的使用條款，帳號可能被鎖或停用網銀，請自行評估。
+- 啟用方式（一次一家）：用 `wrangler secret put` 設定 `ZXB_<銀行>_USERID`、`ZXB_<銀行>_ACCOUNT`、`ZXB_<銀行>_PASSWORD`（`<銀行>` 為 `SINOPAC`、`TAISHIN`、`FUBON`、`UBOT`、`CATHAY`），把銀行代號加進 `ZXB_BANKS`，部署後手動同步一次確認。
+- 已知風險：參考專案遇過台北富邦拒絕 Cloudflare 瀏覽器的連線；永豐登入後改由 Worker 讀資料，IP 和登入時不同，可能被拒絕。
+- Browser Run 免費方案每日時間有限，開太多家可能跑不完。
+
+## 中信：核准 Worker 這個裝置（第一次）
+
+中信不開瀏覽器，直接呼叫行動銀行 API。Worker 對中信來說是一台固定的「手機」（裝置代碼存在 KV），第一次要由你核准：
+
+1. `wrangler.jsonc` 的 `workers_dev` 設為 `true`、設定 `ZXB_SYNC_TOKEN`（同一個值也寫在本資料夾的 `.dev.vars`：`ZXB_SYNC_TOKEN=…`），然後 `npx wrangler deploy`。
+2. 執行 `node approve-ctbc.mjs https://<worker 網址>`，在中信 App 按「確認」；若中信寄 Email 驗證碼，直接在同一個視窗輸入。
+3. 成功後把 `workers_dev` 改回 `false` 再部署。
+
+排程不會等待核准：中信要求確認時會暫停中信，不會每天重送通知。
 
 ## 手動同步、查看狀態（選用）
 

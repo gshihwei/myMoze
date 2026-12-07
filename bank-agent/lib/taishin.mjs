@@ -498,7 +498,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-taishin.json); never gets the login.
 // launch is for tests; the default opens a visible Edge window with a throw-away profile.
-export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, full = false } = {}) {
+export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, full = false, autoLogin } = {}) {
   return {
     id: 'taishin', name: '台新銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -511,7 +511,7 @@ export function createTaishin({ log, onRaw, launch = launchBankBrowser, loginTim
           const frame = await findLoginFrame(page), filled = await fillLogin(frame, cfg).catch(() => ({}));
           if (!filled.userId || !filled.account || !filled.password) step(log, '找不到完整的登入欄位，請在視窗中自行輸入身分證字號、使用者代號與網銀密碼');
           log?.('台新銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（若有密碼提醒請一併關閉，等待最多 3 分鐘）…');
-          const session = await waitForManualLogin(browser, () => findSessionFrame(page), { timeoutMs: loginTimeoutMs, label: '台新銀行' });
+          const session = await (autoLogin ? autoLogin({ page, target: frame, check: () => findSessionFrame(page), filled: Boolean(filled.userId && filled.account && filled.password) }) : waitForManualLogin(browser, () => findSessionFrame(page), { timeoutMs: loginTimeoutMs, label: '台新銀行' }));
           step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
           const ctx = await dismissPasswordReminder(page, session, log);
           const deposits = await fetchDeposits((p, b) => postJson(ctx, p, b), now, { full, log });

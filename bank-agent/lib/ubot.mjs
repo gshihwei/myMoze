@@ -376,7 +376,7 @@ function requireCredentials(cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-ubot.json); never gets the login, ID,
 // session id or cookies. launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, loginFormMs = LOGIN_FORM_MS, requestTimeoutMs = REQUEST_TIMEOUT, logoutTimeoutMs = LOGOUT_TIMEOUT, origin = ORIGIN, full = false } = {}) {
+export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, loginFormMs = LOGIN_FORM_MS, requestTimeoutMs = REQUEST_TIMEOUT, logoutTimeoutMs = LOGOUT_TIMEOUT, origin = ORIGIN, full = false, autoLogin } = {}) {
   return {
     id: 'ubot', name: '聯邦銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -389,7 +389,7 @@ export function createUbot({ log, onRaw, launch = launchBankBrowser, loginTimeou
         const filled = await fillLogin(page, cfg);
         if (!filled?.sid || !filled?.nickname || !filled?.password) step(log, '找不到完整的登入欄位，請在視窗中自行輸入身分證字號、使用者代號與網路密碼');
         log?.('聯邦銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…');
-        await waitForManualLogin(browser, () => isUbotLoggedIn(page, origin), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '聯邦銀行' });
+        await (autoLogin ? autoLogin({ page, check: () => isUbotLoggedIn(page, origin), filled: Boolean(filled?.sid && filled?.nickname && filled?.password) }) : waitForManualLogin(browser, () => isUbotLoggedIn(page, origin), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '聯邦銀行' }));
         loggedIn = true;
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
         raw = maskIdentity(await fetchUbot((p, b) => ubotPost(page, p, b, requestTimeoutMs), log, now, full), [cfg.userId]); // bank responses only: no ID, password, session id or cookies
