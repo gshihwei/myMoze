@@ -34,7 +34,7 @@ async function save(markDirty=true,options={}){
       // import's own save has finished (the importer queues its own records explicitly).
       if(skipSyncSignature)setTimeout(()=>{lastPersistedSignatures=buildSyncSignatures(state)},0);
       if(markDirty&&changes.length){try{window.MozeSync?.queueStateDiff?.(changes)}catch(e){console.warn('sync queue',e)}}
-      if(markDirty){try{window.MozeSync?.markDirty?.()}catch(e){console.warn('sync markDirty',e)}}setTimeout(()=>{try{backupMaybe()}catch(e){}},0);
+      if(markDirty){try{window.MozeSync?.markDirty?.()}catch(e){console.warn('sync markDirty',e)}try{if(typeof reimburseScheduleSync==='function')reimburseScheduleSync()}catch(e){}}setTimeout(()=>{try{backupMaybe()}catch(e){}},0);
       res();
     };
     t.onerror=()=>rej(t.error);
