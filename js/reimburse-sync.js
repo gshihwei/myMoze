@@ -448,7 +448,7 @@ function renderReimburseSettings() {
     ${s.error ? `<p class="hint expense-text">連線提示：${esc(s.error)}</p>` : ''}
     <label class="setting">
       <span>啟用報帳審核網頁</span>
-      <input type="checkbox" id="rbEnabled"${p.enabled ? ' checked' : ''}${p.hasToken ? '' : ' disabled'}>
+      <input type="checkbox" id="rbEnabled"${p.enabled ? ' checked' : ''}>
     </label>
     <label class="setting">
       <span>網頁標題</span>
@@ -485,6 +485,18 @@ function renderReimburseSettings() {
     </div>`;
 }
 
+async function reimburseCreateOrRotatePortal() {
+  const s = reimburseSt();
+  const title = document.getElementById('rbTitle')?.value.trim() || s.portal?.title || '報帳審核清單';
+  const sinceDate = document.getElementById('rbSinceDate')?.value || s.portal?.sinceDate || '';
+  const res = await reimburseCall({ action: 'owner_rotate_token', title, sinceDate, enabled: true });
+  reimburseSaveToken(res.token);
+  s.portal = { ...s.portal, hasToken: true, enabled: true, title: res.title, sinceDate: res.sinceDate };
+  renderReimburseSettings();
+  await reimburseSyncItems(true);
+  return res;
+}
+
 // ---- Events & Lifecycle ----
 document.addEventListener('click', async e => {
   const c = q => e.target.closest?.(q);
@@ -506,12 +518,7 @@ document.addEventListener('click', async e => {
     const s = reimburseSt();
     if (s.portal?.hasToken && !confirm('重新產生私密連結後，原本給會計的舊連結會立刻失效。\n確定要產生新連結嗎？')) return;
     try {
-      const title = document.getElementById('rbTitle')?.value.trim() || s.portal?.title || '報帳審核清單';
-      const sinceDate = document.getElementById('rbSinceDate')?.value || s.portal?.sinceDate || '';
-      const res = await reimburseCall({ action: 'owner_rotate_token', title, sinceDate, enabled: true });
-      reimburseSaveToken(res.token);
-      s.portal = { ...s.portal, hasToken: true, enabled: true, title: res.title, sinceDate: res.sinceDate };
-      await reimburseSyncItems(true);
+      await reimburseCreateOrRotatePortal();
       toast('已建立私密連結並同步待報帳項目');
     } catch (err) {
       alert('建立連結失敗：' + (err.message || err));
@@ -589,7 +596,31 @@ document.addEventListener('change', async e => {
   if (!t) return;
   if (t.id === 'rbEnabled' || t.id === 'rbTitle' || t.id === 'rbSinceDate') {
     const s = reimburseSt();
-    if (!s.portal?.hasToken) return;
+    if (!s.portal?.hasToken) {
+      if (t.id === 'rbTitle') {
+        s.portal = { ...s.portal, title: t.value.trim() || '報帳審核清單' };
+        return;
+      }
+      if (t.id === 'rbSinceDate') {
+        s.portal = { ...s.portal, sinceDate: t.value || '' };
+        renderReimburseSettings();
+        return;
+      }
+      if (t.id === 'rbEnabled') {
+        if (!t.checked) return;
+        t.disabled = true;
+        try {
+          await reimburseCreateOrRotatePortal();
+          toast('已啟用報帳審核網頁並建立私密連結');
+        } catch (err) {
+          t.checked = false;
+          t.disabled = false;
+          alert('啟用報帳網頁失敗：' + (err.message || err));
+          renderReimburseSettings();
+        }
+      }
+      return;
+    }
     try {
       const patch = {};
       if (t.id === 'rbEnabled') patch.enabled = !!t.checked;

@@ -293,3 +293,94 @@ test('Service Worker 與報帳審核網頁檔案存在且包含必要安全與 P
   assert.match(portalHtml, /referrer" content="no-referrer"/);
   assert.match(portalHtml, /js\/reimburse-portal\.js/);
 });
+
+test('報帳設定：未建立私密連結前仍可勾選啟用（自動建立連結並同步）與輸入框樣式', async () => {
+  const listeners = new Map();
+  const box = { innerHTML: '' };
+  const titleInput = { id: 'rbTitle', value: '公司報帳' };
+  const dateInput = { id: 'rbSinceDate', value: '2026-12-01' };
+  const enabledInput = { id: 'rbEnabled', checked: false, disabled: false };
+  const els = { reimburseSettings: box, rbTitle: titleInput, rbSinceDate: dateInput, rbEnabled: enabledInput };
+  const storage = new Map();
+  const calls = [];
+  const any = () => new Proxy(function () {}, {
+    get: (t, k) => (k === Symbol.toPrimitive ? () => '' : k === 'length' ? 0 : any()),
+    apply: () => any(),
+    construct: () => any(),
+    set: () => true,
+  });
+  const document = new Proxy({}, {
+    get: (t, k) => {
+      if (k === 'getElementById') return id => els[id] || null;
+      if (k === 'querySelectorAll') return () => [];
+      if (k === 'addEventListener') return (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      };
+      return any();
+    },
+  });
+  const ctx = vm.createContext({
+    document,
+    window: {
+      MozeApp: {},
+      addEventListener() {},
+      MozeSync: {
+        isLoggedIn: () => true,
+        offline: () => false,
+        account: () => 'u1',
+        invoke: async (fn, body) => {
+          calls.push({ fn, body });
+          if (body.action === 'owner_rotate_token') {
+            return { data: { ok: true, token: 'tok_12345678901234567890123456', enabled: true, title: body.title, sinceDate: body.sinceDate } };
+          }
+          if (body.action === 'owner_sync_items') return { data: { ok: true, synced: 0, archived: 0 } };
+          if (body.action === 'owner_status') {
+            return { data: { ok: true, portal: { enabled: true, hasToken: true, title: '公司報帳', sinceDate: '2026-12-01' }, pendingPayouts: [], appliedPayouts: [], notifyConfig: {} } };
+          }
+          return { data: { ok: true } };
+        },
+      },
+    },
+    navigator: {},
+    location: { href: 'https://gshihwei.github.io/myMoze/index.html', search: '', hash: '', pathname: '/myMoze/index.html' },
+    history: { replaceState() {} },
+    localStorage: {
+      getItem: k => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: k => storage.delete(k),
+    },
+    indexedDB: {},
+    alert() {},
+    confirm: () => true,
+    toast() {},
+    console: { ...console, warn() {}, error() {} },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    requestAnimationFrame() {},
+    Intl, Date, Math, JSON, Number, String, Array, Map, Set, Promise, Object, URL, URLSearchParams,
+    crypto: { randomUUID: () => 'uuid-1' },
+  });
+  try { vm.runInContext(read('js/app.bundle.js'), ctx, { filename: 'app.bundle.js' }); } catch {}
+  vm.runInContext(`state = { accounts: [], categories: [], projects: [], transactions: [], budgets: [], recurring: [], loans: [] };`, ctx);
+
+  // 1. Before token exists, #rbEnabled must NOT be disabled
+  vm.runInContext(`renderReimburseSettings()`, ctx);
+  assert.match(box.innerHTML, /id="rbEnabled"/);
+  assert.doesNotMatch(box.innerHTML, /id="rbEnabled"[^>]*disabled/);
+
+  // 2. Checking #rbEnabled when !hasToken should automatically rotate token and sync
+  enabledInput.checked = true;
+  for (const fn of (listeners.get('change') || [])) {
+    await fn({ target: enabledInput });
+  }
+  assert.ok(calls.some(c => c.body.action === 'owner_rotate_token' && c.body.title === '公司報帳' && c.body.sinceDate === '2026-12-01'));
+  assert.ok(calls.some(c => c.body.action === 'owner_sync_items'));
+  assert.equal(vm.runInContext(`reimburseSt().portal.hasToken`, ctx), true);
+  assert.equal(vm.runInContext(`reimburseSt().portal.enabled`, ctx), true);
+
+  // 3. CSS styles .setting text/date inputs cleanly for dark mode
+  const appCss = read('css/app.css');
+  assert.match(appCss, /\.setting input:not\(\[type=checkbox\]\):not\(\[type=radio\]\):not\(\[type=color\]\)\{[^}]*background:#101f2e/);
+});
