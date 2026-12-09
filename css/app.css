@@ -420,7 +420,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .entry-acct-ico .acct-img{width:100%;height:100%}
 #modalBg[data-etab=transfer] .cat-only,#modalBg[data-etab=system] .cat-only,#modalBg[data-etab=receivable] .cat-only,#modalBg[data-etab=payable] .cat-only{display:none}
 #modalBg[data-etab=suggest] .preset-only,#modalBg[data-etab=expense] .preset-only,#modalBg[data-etab=income] .preset-only{display:none}
-#modalBg[data-etab=receivable] .tx-only,#modalBg[data-etab=payable] .tx-only{display:none}
+#modalBg[data-etab=receivable] .tx-only:not(.rec-merchant),#modalBg[data-etab=payable] .tx-only{display:none}
 #modalBg.editing [data-etab-btn=suggest],#modalBg.editing [data-etab-btn=receivable],#modalBg.editing [data-etab-btn=payable],#modalBg.editing [data-etab-btn=system]{display:none}
 @media(max-width:899px){
   #modalBg{padding:0!important;align-items:stretch!important}
@@ -634,7 +634,8 @@ html[data-keypad=phone] #amountKeypad [data-key=enter]{order:6}html[data-keypad=
 .ef-in input::placeholder{color:#8194a7}
 .ef-pick-native input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0}
 .loan-field{display:none}#modalBg[data-etab=receivable] .loan-field,#modalBg[data-etab=payable] .loan-field{display:flex}
-#modalBg[data-etab=receivable] .entry-pair .tx-only,#modalBg[data-etab=payable] .entry-pair .tx-only{display:none}
+#modalBg[data-etab=receivable] .entry-pair .tx-only:not(.rec-merchant),#modalBg[data-etab=payable] .entry-pair .tx-only{display:none}
+#modalBg[data-etab=receivable] #efAdv{grid-column:1/-1}
 .ef-tags{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-height:44px;cursor:text}
 .ef-tags input{flex:1;min-width:140px;background:transparent!important;border:0!important;box-shadow:none!important;color:#eef4fa;font:inherit;font-size:16px;padding:8px 0;outline:none}
 .ef-tag{display:inline-flex;align-items:center;gap:6px;background:#31465b;color:#eef4fa;border:0;border-radius:10px;padding:6px 10px;font-size:14px}
@@ -919,3 +920,29 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .sidebar{overflow-y:auto;scrollbar-width:none}.sidebar::-webkit-scrollbar{display:none}
 .sidebar>.brand,.sidebar>.nav,.sidebar>.fab{flex-shrink:0}
 @media(max-height:860px){.sidebar{padding:10px;gap:4px}.sidebar>.brand{margin-bottom:4px}.sidebar>.nav{height:44px!important}}
+/* V27.6.0 報帳審核網頁設定與撥款確認 */
+.setting{gap:12px}
+.setting>span:first-child{min-width:0}
+.setting input[type=checkbox]{accent-color:var(--purple);width:18px;height:18px;cursor:pointer;flex:none}
+.setting input[type=checkbox]:disabled{cursor:not-allowed;opacity:.5}
+.setting input:not([type=checkbox]):not([type=radio]):not([type=color]){color-scheme:dark;width:min(220px,54%);min-width:140px;height:38px;background:#101f2e;border:1px solid #30485d;color:#eef4fa;border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;outline:none;transition:border-color .15s,box-shadow .15s,background .15s}
+.setting input:not([type=checkbox]):not([type=radio]):not([type=color])::placeholder{color:#647a8d}
+.setting input:not([type=checkbox]):not([type=radio]):not([type=color]):hover{border-color:#466580}
+.setting input:not([type=checkbox]):not([type=radio]):not([type=color]):focus{border-color:var(--purple);box-shadow:0 0 0 3px rgba(184,166,255,.16);background:#132536}
+.rb-link-box,.rb-notify-box{margin-top:12px;padding:12px;border-radius:12px;background:#142638;border:1px solid rgba(255,255,255,.08);display:grid;gap:8px}
+.rb-link-head{display:grid;gap:2px}.rb-link-head small{color:var(--muted);font-size:12px}
+.rb-link-input{width:100%;box-sizing:border-box;background:#0f1b27;border:1px solid #2a4054;border-radius:10px;color:#8cc4ff;padding:9px 12px;font-size:12px;outline:none;transition:border-color .15s,box-shadow .15s}
+.rb-link-input:focus{border-color:var(--purple);box-shadow:0 0 0 3px rgba(184,166,255,.16)}
+.rb-open-a{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.rb-status-row{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted)}.rb-status-row b{color:#eef4fa}
+.rb-summary-card{margin:10px 14px;padding:14px 16px;border-radius:14px;background:#163127;border:1px solid rgba(127,208,106,.35);display:grid;gap:4px}
+.rb-summary-card small,.rb-summary-card span{color:#b7d9c4;font-size:13px}.rb-summary-card strong{font-size:28px}
+.rb-confirm-form{margin:0 14px 10px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rb-confirm-form label{display:grid;gap:5px;font-size:13px;color:var(--muted)}
+.rb-confirm-form select,.rb-confirm-form input{color-scheme:dark;background:#152638;border:1px solid #2a4054;border-radius:10px;color:#eef4fa;padding:10px;font:inherit;font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}
+.rb-confirm-form select:focus,.rb-confirm-form input:focus{border-color:var(--purple);box-shadow:0 0 0 3px rgba(184,166,255,.16)}
+:root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color]),:root[data-theme="light"] .rb-confirm-form input{color-scheme:light}
+.rb-item-row .day-main b{white-space:normal}.rb-under-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;font-size:12px;color:#f0c987}
+.rb-under-row select{background:#152638;border:1px solid #3a526a;border-radius:8px;color:#eef4fa;padding:4px 8px;font:inherit;font-size:12px}
+.rb-actions{padding:12px 14px 18px}
+@media(max-width:640px){.rb-confirm-form{grid-template-columns:1fr}}

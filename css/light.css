@@ -728,6 +728,20 @@ html[data-theme="light"][data-framed] body::before{color:#171f26}
 :root[data-theme="light"] .bank-act .bank-apply{border:1px solid #4d8fd6;color:#0063cc}
 :root[data-theme="light"] .bank-filter button.active{border-color:#4d8fd6;background:rgba(68,138,212,0.16);color:#0063cc}
 :root[data-theme="light"] .bank-inv-btn.exact{border-color:#4d8fd6;color:#0063cc}
+:root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color]){background:#f4f6f8;border:1px solid #eaeff3;color:#141b22}
+:root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color])::placeholder{color:#72889b}
+:root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color]):hover{border-color:#466580}
+:root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color]):focus{box-shadow:0 0 0 3px rgba(15,23,32,0.064);background:#f3f5f8}
+:root[data-theme="light"] .rb-link-box,:root[data-theme="light"] .rb-notify-box{background:#f2f5f7;border:1px solid rgba(15,23,32,0.096)}
+:root[data-theme="light"] .rb-link-input{background:#f5f7f9;border:1px solid #ecf0f4;color:#0063cc}
+:root[data-theme="light"] .rb-link-input:focus{box-shadow:0 0 0 3px rgba(15,23,32,0.064)}
+:root[data-theme="light"] .rb-status-row b{color:#141b22}
+:root[data-theme="light"] .rb-summary-card{background:#f3f8f6;border:1px solid rgba(105,200,81,0.35)}
+:root[data-theme="light"] .rb-summary-card small,:root[data-theme="light"] .rb-summary-card span{color:#284332}
+:root[data-theme="light"] .rb-confirm-form select,:root[data-theme="light"] .rb-confirm-form input{background:#f2f5f7;border:1px solid #ecf0f4;color:#141b22}
+:root[data-theme="light"] .rb-confirm-form select:focus,:root[data-theme="light"] .rb-confirm-form input:focus{box-shadow:0 0 0 3px rgba(15,23,32,0.064)}
+:root[data-theme="light"] .rb-under-row{color:#b57a17}
+:root[data-theme="light"] .rb-under-row select{background:#f2f5f7;border:1px solid #869eb6;color:#141b22}
 :root[data-theme="light"]{color-scheme:light}
 :root[data-theme="light"] body{background:#f3f5f8!important;color:#142130}
 :root[data-theme="light"] .panel,:root[data-theme="light"] .metric,:root[data-theme="light"] .budget-card2,:root[data-theme="light"] .proj-card,:root[data-theme="light"] .cat-card{background:#ffffff!important;border-color:#dde3ea!important;box-shadow:0 1px 2px rgba(15,23,32,.06)!important}

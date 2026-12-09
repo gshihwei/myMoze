@@ -41,15 +41,19 @@ test('常用帳戶：用得多的在前，封存的不列出', () => {
   const { J } = bundle({ accounts: [{ id: 'a' }, { id: 'b' }, { id: 'c', archived: true }], categories: [], transactions: [{ account: 'b' }, { account: 'a', toAccount: 'b' }, { account: 'c' }] });
   assert.deepEqual(J('entryAccountsByUse(state).map(a=>a.id)'), ['b', 'a']);
 });
-test('應收／應付：寫入借還款與帳戶餘額，信用卡不可用', () => {
+test('應收／應付：寫入借還款與帳戶餘額，信用卡不可用；應收可儲存商家並顯示於表單', () => {
   const { J, run } = bundle({ accounts: [{ id: 'bk', name: '玉山', type: 'bank', balance: 1000 }, { id: 'cc', name: '卡', type: 'card', balance: 0 }], categories: [], transactions: [], loans: [] });
-  assert.ok(J("entryPostLoan(state,{direction:'receivable',amount:300,account:'bk',date:'2026-11-25',person:'小明',label:'代付'})").loan);
+  assert.ok(J("entryPostLoan(state,{direction:'receivable',amount:300,account:'bk',date:'2026-11-25',person:'小明',merchant:'高鐵',label:'報帳'})").loan);
   assert.equal(run('state.accounts[0].balance'), 700);
-  assert.equal(run('state.loans[0].label'), '代付'); assert.equal(run('state.loans[0].direction'), 'receivable'); assert.equal(run("state.transactions[0].kind"), 'loan');
+  assert.equal(run('state.loans[0].label'), '報帳'); assert.equal(run('state.loans[0].merchant'), '高鐵'); assert.equal(run('state.transactions[0].merchant'), '高鐵'); assert.equal(run('state.loans[0].direction'), 'receivable'); assert.equal(run("state.transactions[0].kind"), 'loan');
   assert.ok(J("entryPostLoan(state,{direction:'payable',amount:200,account:'bk',date:'2026-11-25',person:''})").loan);
   assert.equal(run('state.accounts[0].balance'), 900); assert.equal(run('state.loans[1].person'), '未指定對象');
   assert.ok(J("entryPostLoan(state,{direction:'payable',amount:5,account:'cc'})").error);
   assert.ok(J("entryPostLoan(state,{direction:'payable',amount:0,account:'bk'})").error);
+  const html = fs2.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const css = fs2.readFileSync(path.join(root, 'css', 'app.css'), 'utf8');
+  assert.ok(html.includes('rec-merchant'), '商家欄標記 rec-merchant');
+  assert.ok(css.includes(':not(.rec-merchant)'), '應收款項顯示商家欄');
 });
 test('系統分類：找得到就沿用，沒有才建立', () => {
   const { J, run } = bundle({ accounts: [], categories: [{ id: 'fee', name: '手續費', kind: 'expense' }], transactions: [] });

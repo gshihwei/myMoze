@@ -37,8 +37,8 @@ async function backupShare() {
 }
 // ---- deep links / shortcuts: index.html?add=expense&amount=120&name=… (fills the form; nothing is saved without you) ----
 function deepParse(q) {
-  const p = new URLSearchParams(q || ''), o = {}; for (const k of ['add', 'tpl', 'notify', 'text', 'title', 'say', 'go']) if (p.get(k)) o[k] = String(p.get(k)).slice(0, 2000);
-  if (!o.add && !o.tpl && !o.notify && !o.text && !o.title && !o.say && !o.go) return null;
+  const p = new URLSearchParams(q || ''), o = {}; for (const k of ['add', 'tpl', 'notify', 'text', 'title', 'say', 'go', 'reimburse']) if (p.get(k)) o[k] = String(p.get(k)).slice(0, 2000);
+  if (!o.add && !o.tpl && !o.notify && !o.text && !o.title && !o.say && !o.go && !o.reimburse) return null;
   for (const k of ['amount', 'name', 'merchant', 'note', 'tags', 'date', 'time', 'category', 'account', 'to', 'project', 'person', 'cur']) if (p.get(k)) o[k] = String(p.get(k)).slice(0, 300);
   return o;
 }
@@ -50,7 +50,8 @@ function deepTx(o) {
   if (c) t.category = c.id; if (a) t.account = a.id; if (p) t.project = p.id; if (b && kind === 'transfer') t.toAccount = b.id; return t;
 }
 function deepRun(o) {
-  if (!o || !state) return; if (o.go) { nav(o.go); return; }
+  if (!o || !state) return; if (o.reimburse) { if (typeof openReimbursePayout === 'function') openReimbursePayout(o.reimburse); return; }
+  if (o.go) { nav(o.go); return; }
   if (o.notify || o.text || o.title) { if (typeof draftAdd === 'function') { const d = draftAdd([o.title, o.notify || o.text].filter(Boolean).join(' ')); openDrafts(); if (d.error) alert(d.error); } return; }
   if (o.say) { if (typeof sayOpen === 'function') sayOpen(o.say); return; }
   if (o.tpl) { const x = tplList().find(y => y.name === o.tpl) || tplList().find(y => y.name.includes(o.tpl)); if (x) window.openTx(x.data.kind, { ...JSON.parse(JSON.stringify(x.data)), date: isoDate(new Date()), time: nowTime() }); else alert(`找不到範本「${o.tpl}」`); return; }

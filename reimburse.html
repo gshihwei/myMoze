@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://hdgmxjhbxcvqrazerdzt.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f8fafc">
+<title>報帳審核與撥款 · 帳小簿</title>
+<link rel="icon" type="image/png" href="./icons/icon-192-v2.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Huninn&display=swap" crossorigin="anonymous">
+<link rel="stylesheet" href="./css/reimburse-portal.css">
+</head>
+<body>
+<div class="rp-shell">
+  <header class="rp-header">
+    <div class="rp-brand">
+      <img src="./icons/icon-192-v2.png" alt="" width="38" height="38">
+      <div>
+        <div class="rp-eyebrow">帳小簿 · 報帳審核網頁</div>
+        <h1 id="rpTitle">報帳審核清單</h1>
+      </div>
+    </div>
+    <div class="rp-head-actions no-print">
+      <button type="button" class="rp-btn rp-btn-ghost" id="rpRefresh">重新整理</button>
+      <button type="button" class="rp-btn rp-btn-ghost" id="rpExportCsv">匯出 CSV</button>
+      <button type="button" class="rp-btn rp-btn-ghost" id="rpPrint">列印</button>
+    </div>
+  </header>
+
+  <div id="rpBanner" class="rp-banner" hidden></div>
+
+  <section id="rpErrorBox" class="rp-empty-card" hidden>
+    <div class="rp-empty-ico">🔒</div>
+    <h2 id="rpErrorTitle">無法開啟報帳清單</h2>
+    <p id="rpErrorMsg">請使用報帳人提供的完整私密連結開啟此網頁。</p>
+  </section>
+
+  <main id="rpMain" hidden>
+    <section class="rp-kpis" id="rpKpis"></section>
+
+    <div class="rp-tabs no-print" role="tablist">
+      <button type="button" class="rp-tab active" data-rp-tab="pending" role="tab">待撥款 <span id="rpPendingBadge">0</span></button>
+      <button type="button" class="rp-tab" data-rp-tab="history" role="tab">已撥款紀錄 <span id="rpHistoryBadge">0</span></button>
+    </div>
+
+    <section id="rpPendingPane">
+      <div class="rp-toolbar no-print">
+        <div class="rp-filters">
+          <select id="rpFilterMonth" aria-label="篩選月份"><option value="">全部月份</option></select>
+          <select id="rpFilterPerson" aria-label="篩選對象"><option value="">全部對象</option></select>
+          <input id="rpFilterQuery" type="search" placeholder="搜尋品項、店名、發票號碼、備註…" aria-label="搜尋">
+        </div>
+        <div class="rp-select-actions">
+          <button type="button" class="rp-btn rp-btn-ghost" id="rpSelectAll">全選目前顯示</button>
+          <button type="button" class="rp-btn rp-btn-ghost" id="rpSelectNone">取消全選</button>
+        </div>
+      </div>
+
+      <div id="rpPendingList" class="rp-list"></div>
+    </section>
+
+    <section id="rpHistoryPane" hidden>
+      <div id="rpHistoryList" class="rp-history-list"></div>
+    </section>
+  </main>
+</div>
+
+<div id="rpPayoutBar" class="rp-payout-bar no-print" hidden>
+  <div class="rp-payout-inner">
+    <div class="rp-payout-sum">
+      <small>已勾選 <b id="rpSelCount">0</b> 筆</small>
+      <strong id="rpSelTotal">NT$0</strong>
+    </div>
+    <div class="rp-payout-inputs">
+      <label><span>撥款日期</span><input id="rpPaidDate" type="date"></label>
+      <label><span>審核人（選填）</span><input id="rpReviewerName" type="text" maxlength="60" placeholder="例如：會計部"></label>
+      <label><span>匯款備註（選填）</span><input id="rpTransferNote" type="text" maxlength="200" placeholder="例如：國泰轉帳後五碼 12345"></label>
+    </div>
+    <button type="button" class="rp-btn rp-btn-primary rp-payout-submit" id="rpOpenConfirm" disabled>確認已撥款</button>
+  </div>
+</div>
+
+<div id="rpConfirmBg" class="rp-modal-bg" hidden role="dialog" aria-modal="true" aria-labelledby="rpConfirmTitle">
+  <div class="rp-modal">
+    <div class="rp-modal-head">
+      <h2 id="rpConfirmTitle">確認撥款並通知帳小簿</h2>
+      <button type="button" class="rp-icon-btn" id="rpConfirmClose" aria-label="關閉">×</button>
+    </div>
+    <div id="rpConfirmBody" class="rp-modal-body"></div>
+    <div class="rp-modal-foot">
+      <button type="button" class="rp-btn rp-btn-ghost" id="rpConfirmCancel">返回修改</button>
+      <button type="button" class="rp-btn rp-btn-primary" id="rpConfirmSubmit">確定已撥款並通知</button>
+    </div>
+  </div>
+</div>
+
+<div id="rpLightbox" class="rp-lightbox" hidden>
+  <img id="rpLightboxImg" src="" alt="憑證附件">
+</div>
+
+<script src="./js/sync-config.js"></script>
+<script src="./js/reimburse-portal.js"></script>
+</body>
+</html>

@@ -28,13 +28,15 @@ export function exportBankAgent(targetDir) {
   fs.writeFileSync(path.join(out, 'sync-config.json'), JSON.stringify({ url: cfg.url, key: cfg.key }, null, 2) + '\n');
   fs.writeFileSync(path.join(out, '.gitignore'), 'node_modules/\noutput/\n*.tmp\nworker/.dev.vars\nworker/.wrangler/\n');
 
-  // Adapt .github/workflows/bank-sync.yml to run from repo root
-  const wfSrc = path.join(ROOT, '.github', 'workflows', 'bank-sync.yml');
-  if (fs.existsSync(wfSrc)) {
-    const wfOutDir = path.join(out, '.github', 'workflows');
-    fs.mkdirSync(wfOutDir, { recursive: true });
-    const wf = fs.readFileSync(wfSrc, 'utf8').replace(/^\s*working-directory:\s*bank-agent\r?\n/gm, '');
-    fs.writeFileSync(path.join(wfOutDir, 'bank-sync.yml'), wf);
+  // Adapt .github/workflows/*.yml to run from repo root
+  for (const name of ['bank-sync.yml', 'baozhang-sync.yml']) {
+    const wfSrc = path.join(ROOT, '.github', 'workflows', name);
+    if (fs.existsSync(wfSrc)) {
+      const wfOutDir = path.join(out, '.github', 'workflows');
+      fs.mkdirSync(wfOutDir, { recursive: true });
+      const wf = fs.readFileSync(wfSrc, 'utf8').replace(/^\s*working-directory:\s*bank-agent\r?\n/gm, '');
+      fs.writeFileSync(path.join(wfOutDir, name), wf);
+    }
   }
   return out;
 }

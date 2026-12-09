@@ -3,7 +3,7 @@
 // ledgerEffects, isUnappliedPending, render, renderCalendar). Function declarations / var only.
 
 // ---------- app version (V<MAJOR>.<MINOR>.<PATCH>: MINOR for features, PATCH for fixes; keep in step with sw.js, index.html, manifest.json) ----------
-function appVersion() { return 'V27.6.1'; }
+function appVersion() { return 'V27.7.0'; }
 function appReleaseDate() { return '2026-12-09'; }
 function appVersionLabel() { const [y, m, d] = appReleaseDate().split('-').map(Number); return { version: appVersion(), date: `${y}.${String(m).padStart(2, '0')}.${String(d).padStart(2, '0')}` }; }
 // newest app shell cache ('moze-v26.26-shell-v1' → 'V26.26'), compared numerically so V26.26 beats V26.9
@@ -94,6 +94,7 @@ function settingsInit() {
   renderModes();
   renderCarrier();
   renderPrefPlus(); applyPrefPlus(); applyAccent(); appBadge(); renderQuickAccess(); searchHistFill(); renderOffline(); renderPrefSync();
+  if (typeof renderReimburseSettings === 'function') renderReimburseSettings();
   const pb = document.getElementById('privacyBtn'); if (pb) pb.textContent = privacyOn() ? '🙈' : '👁';
   lockSettingsRender();
   if (lockEnabled()) lockShow(); else delete document.documentElement.dataset.locked;
