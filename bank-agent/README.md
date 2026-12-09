@@ -129,9 +129,9 @@
 - 台北富邦部分查詢有每日次數上限；銀行回覆已達上限時會停止同步，請隔天再試。
 - **每天自動同步（`schedule` 設定的 `sync --auto`）會略過聯邦、台新、永豐、台北富邦與國泰世華**，不會登入、不會覆蓋雲端資料，也不算失敗；記得偶爾手動執行 `node cli.mjs sync ubot`／`node cli.mjs sync taishin`／`node cli.mjs sync sinopac`／`node cli.mjs sync fubon`／`node cli.mjs sync cathay`。`node cli.mjs status` 會標示「手動驗證碼」。
 
-## 用 GitHub Actions 每週自動同步（免開電腦）
+## 用 GitHub Actions 同步（手動觸發）
 
-專案已內建 `.github/workflows/bank-sync.yml`（每週日台灣時間 09:00 自動在 `windows-latest` 執行 `sync --auto`，亦可於 Actions 頁面手動觸發），可自動同步**玉山、中信、星展**。
+專案已內建 `.github/workflows/bank-sync.yml`（沒有排程，只能於 Actions 頁面手動觸發，在 `windows-latest` 執行 `sync --auto`），可同步**玉山、中信、星展**。
 
 > **安全建議**：公開 repo 的 Actions log 會對外可見，若 `myMoze` 本身開著 GitHub Pages（需維持 Public），請在根目錄執行：
 > ```

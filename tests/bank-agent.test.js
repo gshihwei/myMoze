@@ -1452,7 +1452,8 @@ test('GitHub Actions / 環境變數模式：支援 ZXB_* 讀取銀行帳密且 Z
   }
   const wf = fs.readFileSync(path.join(root, '.github', 'workflows', 'bank-sync.yml'), 'utf8');
   assert.match(wf, /runs-on:\s*windows-latest/);
-  assert.match(wf, /cron:\s*'0 1 \* \* 0'/);
+  assert.match(wf, /workflow_dispatch:/);
+  assert.doesNotMatch(wf, /schedule:|cron:/); // 改為手動同步，不排程
   assert.match(wf, /ZXB_EMAIL/);
 });
 test('一鍵匯出獨立版 bank-agent：不需 js/sync-config.js 也能讀到 Supabase 設定與 workflow', async () => {

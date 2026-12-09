@@ -1,9 +1,6 @@
-name: 銀行每週自動同步
+name: 銀行同步（手動觸發）
 
 on:
-  schedule:
-    # 每週日台灣時間 09:00（UTC 01:00）
-    - cron: '0 1 * * 0'
   workflow_dispatch:
     inputs:
       bank:
