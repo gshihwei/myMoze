@@ -23,6 +23,31 @@ function bankCardCodes(f, b) {
 function bankFeedMapped(f, b) { return !!bankLinked(b.id) || bankCardCodes(f, b).some(c => bankLinked(`${b.id}:${c}`)); }
 // Feed values come from the cloud: only plain currency codes reach the page.
 function bankCur(c) { return /^[A-Z]{3}$/.test(String(c || '')) ? c : 'TWD'; }
+// A card's bill as the bank shows it; only plain numbers and dates reach the page. → { amount, min, due, closing, period, paid } | null
+function bankBillClean(x) {
+  if (!x || typeof x !== 'object') return null;
+  const n = v => v != null && v !== '' && Number.isFinite(Number(v)) ? Math.abs(Number(v)) : undefined, d = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : undefined;
+  const r = { amount: n(x.amount), min: n(x.min), due: d(x.due), closing: d(x.closing), period: /^\d{4}-\d{2}$/.test(String(x.period || '')) ? String(x.period) : undefined, paid: typeof x.paid === 'boolean' ? x.paid : undefined };
+  return r.amount != null || r.due ? r : null;
+}
+// The bank's latest bill for a 帳小簿 card. A bill several cards share (mapped by 末四碼) belongs to the card mapped as a
+// whole, else to the first open card mapped to it, so it is counted once. → { f, b, bill } | null
+function bankBillOf(card) {
+  if (!card || card.type !== 'card') return null;
+  for (const f of bankFeeds()) for (const b of f.accounts || []) {
+    if (b?.type !== 'card' || bankCur(b.currency) !== acctCur(card)) continue; const bill = bankBillClean(b.bill); if (!bill) continue;
+    const l = (state.accounts || []).filter(a => a.type === 'card' && !a.archived && String(a.bankLink || '').replace(/:\d{4}$/, '') === String(b.id));
+    const owner = l.find(a => String(a.bankLink) === String(b.id)) || l[0];
+    if (owner && String(owner.id) === String(card.id)) return { f, b, bill };
+  }
+  return null;
+}
+// The balance the bank last reported for a cash / bank account mapped as a whole, in its own currency; null if none.
+function bankBalanceOf(a) {
+  if (!a || a.type === 'card') return null;
+  for (const f of bankFeeds()) for (const b of f.accounts || []) if (b?.type !== 'card' && String(b.id) === String(a.bankLink || '') && b.balance != null && Number.isFinite(Number(b.balance)) && bankCur(b.currency) === acctCur(a)) return Number(b.balance);
+  return null;
+}
 function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null, bank: '' }); }
 function bankDayDiff(a, b) { const x = invDayNum(a), y = invDayNum(b); return x === null || y === null ? null : x - y; }
 // Each record's effect on each account (the same numbers the balances use), indexed by account.
@@ -499,7 +524,8 @@ function bankAcctHTML(f, b, fut) {
   const a = bankLinked(b.id), opts = bankMapOpts(b), n = (f.tx || []).filter(x => x.acct === b.id).length;
   const codes = bankCardCodes(f, b), subs = codes.map(c => bankLinked(`${b.id}:${c}`)).filter(Boolean);
   const uncarded = codes.length ? (f.tx || []).filter(x => x.acct === b.id && !/^\d{4}$/.test(String(x.card || ''))).length : 0;
-  const bill = b.bill && b.bill.amount != null ? `　本期帳單 ${money(b.bill.amount)}${b.bill.due ? `，${esc(fmtDate(b.bill.due))} 前繳` : ''}${b.bill.paid ? '（已繳）' : ''}` : '';
+  const bl = bankBillClean(b.bill), bm = v => acctMoney(v, { currency: bankCur(b.currency) });
+  const bill = bl && bl.amount != null ? `　本期帳單 ${bm(bl.amount)}${bl.min != null ? `（最低應繳 ${bm(bl.min)}）` : ''}${bl.closing ? `，${esc(fmtDate(bl.closing))} 結帳` : ''}${bl.due ? `，${esc(fmtDate(bl.due))} 前繳` : ''}${bl.paid ? '（已繳）' : ''}` : '';
   let cmp = '';
   if (subs.length) cmp = bankSumCmpHTML(b, [...new Set([a, ...subs].filter(Boolean))], fut);
   else if (a && b.balance != null) {

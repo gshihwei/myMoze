@@ -10,19 +10,46 @@ function sheetHead(title, right) { return `<div class="recon-head"><button type=
 
 // ---- notification center ----
 // Closed statements (last 3) that still owe money: { card, period, offset, owed, due, days, reconDone, key }.
+// When 銀行同步 brought the card's bill, that statement uses the bank's amount (less payments recorded here) and due date
+// ({ src: 'bank', min, calc: what 帳小簿 worked out }); a bill the bank shows as paid gives no notice, and older statements
+// are left out because the bank's amount carries them.
 function billNotices(today) { return withTxIndex(() => billNoticesRun(today)); }
+// Which of the computed statements the bank's bill is: by closing month, else due month, else billing month.
+function billBankMatch(card, bill, sts) {
+  const m = s => String(s || '').slice(0, 7);
+  return (bill.closing && sts.find(x => m(x.st.period.end) === m(bill.closing))) || (!bill.closing && bill.due && sts.find(x => m(isoDate(cardStatementDueDate(card, x.st.period))) === m(bill.due)))
+    || (!bill.closing && bill.period && sts.find(x => m(x.st.period.end) === bill.period)) || null;
+}
 function billNoticesRun(today) {
   const base = today ? new Date(today) : new Date(), mid = new Date(base.getFullYear(), base.getMonth(), base.getDate()), gone = new Set(prefs().billDismissed || []), out = [];
   for (const card of (state.accounts || [])) {
     if (card.type !== 'card' || card.archived) continue;
-    for (const offset of [-2, -1, 0]) {
-      const st = creditStmt(card, mid, offset), key = creditStatementKey(card, st.period);
-      if (!(st.owed > 0) || st.period.end >= isoDate(mid) || gone.has(key)) continue;
-      const due = cardStatementDueDate(card, st.period), items = reconItems(card, st.period, 'asc');
-      out.push({ card, period: st.period, offset, owed: st.owed, due: isoDate(due), days: Math.round((due - mid) / 864e5), reconDone: items.length > 0 && items.every(t => t.recon), key });
+    const sts = [-2, -1, 0].map(offset => ({ offset, st: creditStmt(card, mid, offset) })), bk = typeof bankBillOf === 'function' ? bankBillOf(card) : null, hit = bk ? billBankMatch(card, bk.bill, sts) : null;
+    for (const { offset, st } of sts) {
+      const key = creditStatementKey(card, st.period); if (st.period.end >= isoDate(mid) || gone.has(key) || (hit && offset < hit.offset)) continue;
+      const bank = hit && offset === hit.offset ? bk.bill : null; if (bank?.paid === true) continue;
+      const owed = bank && bank.amount != null ? Math.max(0, Math.round((bank.amount - st.paid) * 100) / 100) : st.owed; if (!(owed > 0)) continue;
+      const due = bank?.due ? new Date(bank.due + 'T00:00:00') : cardStatementDueDate(card, st.period), items = reconItems(card, st.period, 'asc');
+      out.push({ card, period: st.period, offset, owed, due: isoDate(due), days: Math.round((due - mid) / 864e5), reconDone: items.length > 0 && items.every(t => t.recon), key,
+        ...(bank ? { src: 'bank', bank: bk.f.name || '', min: bank.min, closing: bank.closing, calc: st.owed } : {}) });
     }
   }
   return out.sort((a, b) => a.due.localeCompare(b.due));
+}
+// The card's pay-from account when it holds less than the bill: the lower of 帳小簿's and the bank's last balance.
+// → { account, balance } | null
+function billFundShort(b, fut) {
+  const f = b?.card?.payFrom != null && b.card.payFrom !== '' ? (state.accounts || []).find(a => String(a.id) === String(b.card.payFrom) && a.type !== 'card') : null;
+  if (!f || acctCur(f) !== acctCur(b.card)) return null;
+  const own = typeof acctNow === 'function' ? acctNow(f, fut || (typeof acctFuture === 'function' ? acctFuture() : new Map())) : Number(f.balance || 0), bk = typeof bankBalanceOf === 'function' ? bankBalanceOf(f) : null;
+  const balance = bk != null ? Math.min(own, bk) : own; return balance < b.owed ? { account: f, balance } : null;
+}
+// Extra lines for a bill: the bank's minimum payment, 帳小簿's own figure when it differs, and a short pay-from account.
+function billExtraHTML(b, fut) {
+  const m = v => acctMoney(v, b.card), s = billFundShort(b, fut), l = [];
+  if (b.src === 'bank') l.push(`🏦 ${esc(b.bank || '銀行')}帳單${b.min != null ? ` · 最低應繳 ${m(b.min)}` : ''}${b.closing ? ` · ${esc(fmtDate(b.closing))} 結帳` : ''}${Math.abs((b.calc || 0) - b.owed) >= 1 ? ` · 帳小簿推算 ${m(b.calc || 0)}` : ''}`);
+  if (s) l.push(`<span class="expense-text">⚠ ${esc(s.account.name)} 餘額 ${acctMoney(s.balance, s.account)}，不夠繳這期卡費</span>`);
+  return l.map(x => `<small>${x}</small>`).join('');
 }
 function pendingNotices() { return (state.transactions || []).filter(pendingVisible).sort((a, b) => (a.dateTbd ? 1 : 0) - (b.dateTbd ? 1 : 0) || String(a.date).localeCompare(String(b.date))); }
 // Recurring rules and future instalments due within `days` days.
@@ -36,7 +63,8 @@ function upcomingNotices(today, days) {
 function noticeCount() { return (typeof reimburseNoticeList === 'function' ? reimburseNoticeList().length : 0) + (typeof bankNoticeList === 'function' ? bankNoticeList().length : 0) + (typeof payShortList === 'function' ? payShortList().length : 0) + billNotices().length + pendingNotices().filter(t => t.dateTbd || t.date <= isoDate(new Date())).length + draftDb().list.length; }
 function noticeSt() { return window.__notice || (window.__notice = { tab: 'all' }); }
 function noticeBillsHTML(l) {
-  return (l.length ? `<div class="notice-total">${l.length} 筆 · 合計 −${money(l.reduce((s, b) => s + (txTWD(b.owed, b.card.id) ?? b.owed), 0))}</div>` : '') + l.map(b => `<div class="notice-row${b.days < 0 ? ' overdue' : ''}"><div class="notice-ico">${svgForAccount(b.card)}</div><div class="day-main"><b>${esc(b.card.name)}</b><small>${b.period.start} ～ ${b.period.end}</small><small>繳款期限 ${b.due}（${reminderDayText(b.days)}）· ${esc(b.card.autoPay && b.card.payFrom ? `自動扣繳${(w => w && w !== 'paid' ? `（${w}）` : '')(autoPayReason(b.card, b.offset, isoDate(new Date())))}` : '手動繳納')} · ${b.reconDone ? '已對帳' : '未對帳'}</small></div><div class="day-side"><b class="expense-text">${acctMoney(b.owed, b.card)}</b><span class="notice-act"><button type="button" class="ghost" data-bill-recon="${esc(b.card.id)}" data-off="${b.offset}">對帳</button><button type="button" class="primary" data-bill-pay="${esc(b.card.id)}" data-off="${b.offset}">繳費</button><button type="button" class="ghost" data-bill-dismiss="${esc(b.key)}" aria-label="移除這筆通知">×</button></span></div></div>`).join('');
+  const fut = typeof acctFuture === 'function' ? acctFuture() : new Map();
+  return (l.length ? `<div class="notice-total">${l.length} 筆 · 合計 −${money(l.reduce((s, b) => s + (txTWD(b.owed, b.card.id) ?? b.owed), 0))}</div>` : '') + l.map(b => `<div class="notice-row${b.days < 0 ? ' overdue' : ''}"><div class="notice-ico">${svgForAccount(b.card)}</div><div class="day-main"><b>${esc(b.card.name)}</b><small>${b.period.start} ～ ${b.period.end}</small><small>繳款期限 ${b.due}（${reminderDayText(b.days)}）· ${esc(b.card.autoPay && b.card.payFrom ? `自動扣繳${(w => w && w !== 'paid' ? `（${w}）` : '')(autoPayReason(b.card, b.offset, isoDate(new Date())))}` : '手動繳納')} · ${b.reconDone ? '已對帳' : '未對帳'}</small>${billExtraHTML(b, fut)}</div><div class="day-side"><b class="expense-text">${acctMoney(b.owed, b.card)}</b><span class="notice-act"><button type="button" class="ghost" data-bill-recon="${esc(b.card.id)}" data-off="${b.offset}">對帳</button><button type="button" class="primary" data-bill-pay="${esc(b.card.id)}" data-off="${b.offset}">繳費</button><button type="button" class="ghost" data-bill-dismiss="${esc(b.key)}" aria-label="移除這筆通知">×</button></span></div></div>`).join('');
 }
 function noticePendingHTML(l) { return l.map(pendingRow).join(''); }
 function noticeLoansHTML() { return loanGroups().map(g => `<button type="button" class="notice-row" data-loan-id="${esc(g.firstId)}"><div class="notice-ico">👤</div><div class="day-main"><b>${esc(g.person)}</b><small>${[g.receivable ? `${g.receivable} 筆應收` : '', g.payable ? `${g.payable} 筆應付` : ''].filter(Boolean).join(' · ')}</small></div><div class="day-side"><b class="${g.net < 0 ? 'expense-text' : 'income-text'}">${g.net < 0 ? '應付 ' : '應收 '}${money(Math.abs(g.net))}</b></div></button>`).join(''); }
