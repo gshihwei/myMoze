@@ -461,7 +461,6 @@ function bankMap(bankId, value, feed) {
 
 // ---- page ----
 function bankAge(iso) { const t = Date.parse(iso || ''); if (!Number.isFinite(t)) return ''; const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
-function bankStale(f) { const t = Date.parse(f.okAt || ''); return !Number.isFinite(t) ? 99 : Math.floor((Date.now() - t) / 864e5); }
 // Which cloud account this device reads: the computer program must sign in to the same one.
 function bankWhereHTML() {
   const m = window.MozeSync, who = m?.account?.() || '', at = m?.lastSyncAt?.() || '';
@@ -656,7 +655,7 @@ function bankViewHTML(s) {
   const all = byBank(allRaw), todo = byBank(bankTodo(allRaw)), done = byBank(allRaw.filter(i => i.t)), skip = byBank(allRaw.filter(i => i.skip && !i.t)), unmapped = all.filter(i => !i.a).length;
   const opened = bankOpened(), heads = feeds.map(f => { const shut = !opened.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
     return `<div class="bank-feed${shut ? ' shut' : ''}"><button type="button" class="bank-head" data-bank-fold="${esc(f.source)}" aria-expanded="${!shut}"><span class="bank-caret" aria-hidden="true"></span><b>${esc(f.name)}</b><small>${f.ok ? `${bankAge(f.at)} 同步` : `上次成功 ${bankAge(f.okAt) || '—'}`}</small></button>
-    ${f.ok ? '' : `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}</div>`}${f.ok && bankStale(f) >= 3 ? `<div class="bank-err">已經 ${bankStale(f)} 天沒有同步，請確認電腦上的同步程式有在執行。</div>` : ''}
+    ${f.ok ? '' : `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}</div>`}
     ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`; }).join('');
   const list = bankNewest(s.tab === 'done' ? done : s.tab === 'skip' ? skip : s.tab === 'all' ? all : todo);
   const tabs = `<div class="entry-tabs">${[['todo', `待處理 ${todo.length || ''}`], ['done', `已對應 ${done.length || ''}`], ['skip', `已略過 ${skip.length || ''}`], ['all', `全部明細 ${all.length || ''}`]].map(([k, l]) => `<button type="button" data-bank-tab="${k}" class="${k === s.tab ? 'active' : ''}">${l}</button>`).join('')}</div>`;
@@ -687,7 +686,7 @@ async function openBank() {
 // 通知中心: failed syncs and rows still to record.
 function bankNoticeList() {
   const out = [], feeds = bankFeeds(); if (!feeds.length) return out;
-  for (const f of feeds) { if (!f.ok) out.push({ f, text: `${f.name}${f.need ? '需要你處理' : '同步失敗'}`, sub: f.error || '' }); else if (bankStale(f) >= 3) out.push({ f, text: `${f.name}已經 ${bankStale(f)} 天沒有同步`, sub: '請確認電腦上的同步程式' }); }
+  for (const f of feeds) { if (!f.ok) out.push({ f, text: `${f.name}${f.need ? '需要你處理' : '同步失敗'}`, sub: f.error || '' }); }
   const ix = bankIndex(), n = bankTodo(bankItems(ix)).length - bankAutoPairs(ix).length; if (n > 0) out.push({ text: `${n} 筆銀行明細還沒記帳`, sub: '打開「銀行同步」記帳、連結或略過' });
   return out;
 }

@@ -1487,7 +1487,7 @@ test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗�
   assert.doesNotMatch(esunSrc, /from 'node:fs'|from 'node:path'|import\('puppeteer-core'\)/, '玉山不再自己開本機 Edge');
   const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8'), idx = fs.readFileSync(path.join(w, 'src', 'index.mjs'), 'utf8');
   assert.match(cfg, /"workers_dev": false/); assert.match(cfg, /"browser": \{ "binding": "BROWSER" \}/); assert.match(cfg, /"puppeteer-core": "\.\/src\/no-local-browser\.mjs"/);
-  assert.match(cfg, /"ZXB_BANKS": "esun,dbs,ctbc"/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
+  assert.match(cfg, /"ZXB_BANKS": ""/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
   assert.match(idx, /launch: browserRunLauncher\(env\)/); assert.match(idx, /buildFeed\(prev, \{ source: bank/); assert.match(idx, /LOGIN_REJECTED = new Set\(\['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN', 'CTBC_LOGIN_FAILED'\]\)/); assert.match(idx, /onDevice: async d =>/, '中信的裝置代碼存在 KV'); assert.match(idx, /approve \? \{ interact: approver\(env, bank\) \} : \{\}/, '只有手動核准時才等待使用者');
   assert.match(idx, /if \(!\(await authorized\(request, env\)\)\) return new Response\('Not found', \{ status: 404 \}\)/);
   const gi = fs.readFileSync(path.join(root, '.gitignore'), 'utf8'); assert.match(gi, /^\/bank-agent\/worker\/\.dev\.vars$/m); assert.match(gi, /^\/bank-agent\/worker\/\.wrangler\/$/m);
