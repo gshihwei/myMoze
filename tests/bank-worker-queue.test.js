@@ -374,3 +374,36 @@ test('Worker 手動驗證碼登入等待 SPA 顯示：初次元素為 0x0 隱藏
   assert.equal(evals, 2);
   assert.match(seenImg, /^data:image\/png;base64,/);
 });
+
+test('Worker 台北富邦 CDP Fetch 代發通道：只代發網銀同源必要資源與驗證碼圖，中止第三方與非驗證碼圖片，保留多筆 Set-Cookie', async () => {
+  const egress = await import(pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'fubon-egress.mjs')).href);
+  assert.equal(egress.classifyFubonRequest('https://ebank.taipeifubon.com.tw/B2C/cmfqu/cmfqu021/CMFQU021_Home.faces', 'document', 'GET'), 'proxy');
+  assert.equal(egress.classifyFubonRequest('https://ebank.taipeifubon.com.tw/B2C/captchaImage?t=1', 'image', 'GET'), 'proxy');
+  assert.equal(egress.classifyFubonRequest('https://ebank.taipeifubon.com.tw/B2C/img/banner.png', 'image', 'GET'), 'abort');
+  assert.equal(egress.classifyFubonRequest('https://analytics.example.com/a.js', 'script', 'GET'), 'abort');
+  assert.equal(egress.classifyFubonRequest('https://ebank.taipeifubon.com.tw/B2C/B2CLoginServlet', 'xhr', 'POST'), 'proxy');
+  assert.equal(egress.isFubonClickTracking('https://ebank.taipeifubon.com.tw/B2C/click', 'POST'), true);
+  assert.equal(egress.isStaticCacheable('https://ebank.taipeifubon.com.tw/B2C/js/app.js', 'script', 'GET'), true);
+  assert.equal(egress.isStaticCacheable('https://ebank.taipeifubon.com.tw/B2C/B2CLoginServlet', 'xhr', 'POST'), false);
+
+  const fwd = egress.buildForwardHeaders({ Host: 'ebank.taipeifubon.com.tw', 'Accept-Encoding': 'gzip', 'User-Agent': 'UA' }, 'a=1; b=2');
+  assert.equal(fwd.get('host'), null);
+  assert.equal(fwd.get('accept-encoding'), null);
+  assert.equal(fwd.get('cookie'), 'a=1; b=2');
+  assert.equal(fwd.get('user-agent'), 'UA');
+
+  assert.equal(
+    egress.cookieHeader([{ name: 'root', value: '1', path: '/' }, { name: 'b2c', value: '2', path: '/B2C' }]),
+    'b2c=2; root=1',
+  );
+
+  const res = new Response('ok', { status: 200, headers: { 'content-type': 'text/html', 'content-encoding': 'gzip' } });
+  res.headers.append('set-cookie', 'JSESSIONID=abc; Path=/B2C');
+  res.headers.append('set-cookie', 'BIGip=xyz; Path=/');
+  const outHeaders = egress.buildBrowserResponseHeaders(res);
+  assert.equal(outHeaders.some(h => h.name === 'content-encoding'), false);
+  assert.deepEqual(
+    outHeaders.filter(h => h.name === 'set-cookie').map(h => h.value),
+    ['JSESSIONID=abc; Path=/B2C', 'BIGip=xyz; Path=/'],
+  );
+});

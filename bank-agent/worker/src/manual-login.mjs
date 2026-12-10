@@ -23,7 +23,7 @@ const CHALLENGE_TTL_S = 240;
 export const MANUAL_SPECS = {
   sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', button: '#MMA_Login', hint: '6 位數字' },
   taishin: { name: '台新銀行', image: 'img._field_item__verify-code', button: 'input.js-btn-submit, #loginBtn', buttonText: '登入網銀', hint: '數字' },
-  fubon: { name: '台北富邦銀行', input: '#m1_userCaptcha', hint: '6 位數字' },
+  fubon: { name: '台北富邦銀行', image: '#m1_captchaImage', input: '#m1_userCaptcha', button: '#tab1 a[onclick*="doLogin"], #tab1 button[onclick*="doLogin"], #tab1 input[onclick*="doLogin"], #tab1 .login_btn', hint: '6 位數字' },
   ubot: { name: '聯邦銀行', input: '#CAPTCHA', hint: '4 到 6 碼英數' },
   cathay: { name: '國泰世華銀行', captcha: false, button: '.js-login', hint: '' },
 };
@@ -411,7 +411,11 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
   return async ({ page, target = page, check, filled = true }) => {
     if (!filled) throw stop(spec, '找不到完整的登入欄位');
     const dialogs = [];
-    const onDialog = d => { dialogs.push(d.message()); d.accept().catch(() => undefined); };
+    const onDialog = d => {
+      dialogs.push(d.message());
+      const action = bank === 'fubon' && d.type?.() !== 'alert' ? d.dismiss() : d.accept();
+      Promise.resolve(action).catch(() => undefined);
+    };
     page.on?.('dialog', onDialog);
     try {
       let submits = 0, refreshes = 0, lastError = '';
@@ -474,7 +478,14 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           if (reply.action === 'refresh') {
             refreshes++;
             lastError = '';
-            await picture.click().catch(() => undefined);
+            if (bank === 'fubon') {
+              await activeTarget.evaluate(() => {
+                const img = document.querySelector('#m1_captchaImage');
+                if (img) img.src = `/B2C/captchaImage?timestamp=${Date.now()}`;
+              }).catch(() => undefined);
+            } else {
+              await picture.click().catch(() => undefined);
+            }
             await sleep(1500);
             continue;
           }
@@ -501,6 +512,24 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           }).catch(() => false);
           if (!invoked) {
             const btn = (await activeTarget.$('[data-zxb="button"]')) || (await page.$('.js-login'));
+            if (!btn) throw stop(spec, '找不到登入按鈕');
+            await btn.click();
+          }
+        } else if (bank === 'fubon') {
+          const invoked = await activeTarget.evaluate(() => {
+            if (typeof window.doLogin !== 'function') return false;
+            if (window.fuboncsaCelebrusApi) window.fuboncsaCelebrusApi = undefined;
+            if (typeof window.trackClick === 'function' && !window.trackClick.__zxbSafe) {
+              const orig = window.trackClick;
+              const wrapped = function (...args) { try { return orig.apply(this, args); } catch { return true; } };
+              wrapped.__zxbSafe = true;
+              window.trackClick = wrapped;
+            }
+            window.doLogin();
+            return true;
+          }).catch(() => false);
+          if (!invoked) {
+            const btn = await activeTarget.$('[data-zxb="button"]');
             if (!btn) throw stop(spec, '找不到登入按鈕');
             await btn.click();
           }
