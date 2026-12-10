@@ -1,0 +1,268 @@
+// V27.9.0 銀行同步一鍵同步（Cloudflare Worker + Queues + App UI）測試
+'use strict';
+const { bundle, test, assert, fs, path, root } = require('./_bundle.js');
+const { pathToFileURL } = require('node:url');
+
+const workerMod = () => import(pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'index.mjs')).href);
+
+function fakeKV() {
+  const m = new Map();
+  return {
+    map: m,
+    get: async k => (m.has(k) ? m.get(k) : null),
+    put: async (k, v) => { m.set(k, String(v)); },
+    delete: async k => { m.delete(k); },
+  };
+}
+function fakeQueue() {
+  const sent = [];
+  return {
+    sent,
+    send: async (body, opts) => { sent.push({ body, opts }); },
+  };
+}
+function allEightSecrets() {
+  return {
+    ZXB_EMAIL: 'owner@example.com',
+    ZXB_PASSWORD: 'pw',
+    ZXB_SUPABASE_URL: 'https://demo.supabase.co',
+    ZXB_SUPABASE_KEY: 'key',
+    ZXB_ESUN_USERID: 'A1', ZXB_ESUN_ACCOUNT: 'u', ZXB_ESUN_PASSWORD: 'p',
+    ZXB_DBS_ACCOUNT: 'u', ZXB_DBS_PASSWORD: 'p',
+    ZXB_CTBC_USERID: 'A1', ZXB_CTBC_ACCOUNT: 'u', ZXB_CTBC_PASSWORD: 'p',
+    ZXB_SINOPAC_USERID: 'A1', ZXB_SINOPAC_ACCOUNT: 'u', ZXB_SINOPAC_PASSWORD: 'p',
+    ZXB_TAISHIN_USERID: 'A1', ZXB_TAISHIN_ACCOUNT: 'u', ZXB_TAISHIN_PASSWORD: 'p',
+    ZXB_FUBON_USERID: 'A1', ZXB_FUBON_ACCOUNT: 'u', ZXB_FUBON_PASSWORD: 'p',
+    ZXB_UBOT_USERID: 'A1', ZXB_UBOT_ACCOUNT: 'u', ZXB_UBOT_PASSWORD: 'p',
+    ZXB_CATHAY_USERID: 'A1', ZXB_CATHAY_ACCOUNT: 'u', ZXB_CATHAY_PASSWORD: 'p',
+  };
+}
+
+test('Worker CORS 與銀行自動偵測：允許官方站台與 localhost，ZXB_BANKS 留空自動偵測全部 8 家已設 Secrets 的銀行', async () => {
+  const { allowOrigin, configuredBanks, ALL_BANK_IDS } = await workerMod();
+  assert.equal(allowOrigin('https://gshihwei.github.io'), 'https://gshihwei.github.io');
+  assert.equal(allowOrigin('http://localhost:5600'), 'http://localhost:5600');
+  assert.equal(allowOrigin('https://evil.example'), '');
+  assert.equal(allowOrigin('https://my.site', 'https://my.site, https://b.site'), 'https://my.site');
+  assert.deepEqual(ALL_BANK_IDS, ['esun', 'dbs', 'ctbc', 'sinopac', 'taishin', 'fubon', 'ubot', 'cathay']);
+  assert.deepEqual(configuredBanks({ ZXB_BANKS: '', ...allEightSecrets() }), ALL_BANK_IDS);
+  assert.deepEqual(configuredBanks({ ZXB_BANKS: '', ZXB_DBS_ACCOUNT: 'u', ZXB_DBS_PASSWORD: 'p', ZXB_UBOT_USERID: 'A1', ZXB_UBOT_ACCOUNT: 'u', ZXB_UBOT_PASSWORD: 'p' }), ['dbs', 'ubot']);
+  assert.deepEqual(configuredBanks({ ZXB_BANKS: 'ubot, esun, nope, ubot', ...allEightSecrets() }), ['ubot', 'esun']);
+});
+
+test('Worker 驗證與 CORS：支援 Supabase JWT 驗證擁有者與靜態 Token；未授權來源回 403、無 Origin 未驗證回 404', async () => {
+  const { createWorker } = await workerMod();
+  const env = { STATE: fakeKV(), SYNC_QUEUE: fakeQueue(), ZXB_SYNC_TOKEN: '0123456789abcdef0123456789abcdef', ZXB_BANKS: 'esun', ...allEightSecrets() };
+  const w = createWorker({ verifyJwt: async tok => tok === 'valid-supa-jwt' });
+
+  // Disallowed origin → 403
+  const r403 = await w.fetch(new Request('https://w.workers.dev/status', { headers: { origin: 'https://evil.example' } }), env);
+  assert.equal(r403.status, 403);
+
+  // Preflight OPTIONS → 204 with CORS
+  const rOpt = await w.fetch(new Request('https://w.workers.dev/sync', { method: 'OPTIONS', headers: { origin: 'https://gshihwei.github.io' } }), env);
+  assert.equal(rOpt.status, 204);
+  assert.equal(rOpt.headers.get('access-control-allow-origin'), 'https://gshihwei.github.io');
+
+  // Unauthenticated without Origin → 404 stealth; with allowed Origin → 401 + CORS
+  assert.equal((await w.fetch(new Request('https://w.workers.dev/status'), env)).status, 404);
+  const r401 = await w.fetch(new Request('https://w.workers.dev/status', { headers: { origin: 'https://gshihwei.github.io' } }), env);
+  assert.equal(r401.status, 401);
+  assert.equal(r401.headers.get('access-control-allow-origin'), 'https://gshihwei.github.io');
+
+  // Valid Supabase JWT → 200
+  const rJwt = await w.fetch(new Request('https://w.workers.dev/status', { headers: { origin: 'https://gshihwei.github.io', authorization: 'Bearer valid-supa-jwt' } }), env);
+  assert.equal(rJwt.status, 200);
+  const st = await rJwt.json();
+  assert.deepEqual(st.configured, ['esun']);
+
+  // Valid static ZXB_SYNC_TOKEN → 200
+  const rTok = await w.fetch(new Request('https://w.workers.dev/status', { headers: { authorization: `Bearer ${env.ZXB_SYNC_TOKEN}` } }), env);
+  assert.equal(rTok.status, 200);
+});
+
+test('Worker Cloudflare Queues 串接流程：202 排入、去重、瀏覽器間隔 20 秒、API 間隔 2 秒、429 容量重試、一律 ack', async () => {
+  const { createWorker, BROWSER_CHAIN_DELAY_S, API_CHAIN_DELAY_S, CAPACITY_RETRY_DELAY_S } = await workerMod();
+  const state = fakeKV(), queue = fakeQueue();
+  const env = { STATE: state, SYNC_QUEUE: queue, ZXB_BANKS: 'esun,ctbc,ubot', ...allEightSecrets() };
+  let clock = Date.parse('2026-12-10T01:00:00Z'), ubotCalls = 0;
+  const ran = [];
+  const w = createWorker({
+    verifyJwt: async tok => tok === 'jwt',
+    cloud: async () => ({ update: async () => ({}) }),
+    now: () => clock,
+    syncBank: async (_env, _supa, bank, { onPhase }) => {
+      ran.push(bank);
+      await onPhase?.('login');
+      if (bank === 'ubot' && ++ubotCalls === 1) {
+        return { bank, at: new Date(clock).toISOString(), ok: false, error: 'Browser Run 429', errorCode: 'BROWSER_BUSY', needUser: false, paused: false, accounts: 0, tx: 0 };
+      }
+      await onPhase?.('saving');
+      return { bank, at: new Date(clock).toISOString(), ok: true, error: '', errorCode: '', needUser: false, paused: false, accounts: 2, tx: 5 };
+    },
+  });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+
+  // 1) POST /sync → 202 queued, only first bank enqueued
+  const r1 = await w.fetch(new Request('https://w.workers.dev/sync', { method: 'POST', headers: auth }), env);
+  assert.equal(r1.status, 202);
+  const d1 = await r1.json();
+  assert.equal(d1.queued, true);
+  assert.deepEqual(d1.run.banks, ['esun', 'ctbc', 'ubot']);
+  assert.equal(queue.sent.length, 1);
+  assert.equal(queue.sent[0].body.bank, 'esun');
+  assert.equal(queue.sent[0].opts, undefined);
+
+  // 2) Duplicate POST /sync while active → 200 alreadyRunning, no extra enqueue
+  const rDup = await w.fetch(new Request('https://w.workers.dev/sync', { method: 'POST', headers: auth }), env);
+  assert.equal(rDup.status, 200);
+  assert.equal((await rDup.json()).alreadyRunning, true);
+  assert.equal(queue.sent.length, 1);
+
+  const deliver = async idx => {
+    let acked = 0;
+    clock += 5000;
+    await w.queue({ messages: [{ body: queue.sent[idx].body, ack: () => { acked++; } }] }, env);
+    assert.equal(acked, 1, '每則 Queue 訊息一律 ack，不讓平台盲目重試登入');
+  };
+
+  // 3) Process esun (browser) → chains ctbc with 20s delay
+  await deliver(0);
+  assert.equal(queue.sent.length, 2);
+  assert.equal(queue.sent[1].body.bank, 'ctbc');
+  assert.equal(queue.sent[1].opts.delaySeconds, BROWSER_CHAIN_DELAY_S);
+
+  // 4) Process ctbc (API) → chains ubot with 2s delay
+  await deliver(1);
+  assert.equal(queue.sent.length, 3);
+  assert.equal(queue.sent[2].body.bank, 'ubot');
+  assert.equal(queue.sent[2].opts.delaySeconds, API_CHAIN_DELAY_S);
+
+  // 5) Process ubot → hits BROWSER_BUSY (429) → re-enqueues ubot (attempt 1, delay 30s)
+  await deliver(2);
+  assert.equal(queue.sent.length, 4);
+  assert.equal(queue.sent[3].body.bank, 'ubot');
+  assert.equal(queue.sent[3].body.attempt, 1);
+  assert.equal(queue.sent[3].opts.delaySeconds, CAPACITY_RETRY_DELAY_S);
+  const mid = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  assert.equal(mid.run.items.ubot.phase, 'waiting_quota');
+  assert.equal(mid.run.finishedAt, null);
+
+  // 6) Retry ubot succeeds → run finishes
+  await deliver(3);
+  assert.equal(queue.sent.length, 4);
+  assert.deepEqual(ran, ['esun', 'ctbc', 'ubot', 'ubot']);
+  const fin = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  assert.ok(fin.run.finishedAt);
+  assert.deepEqual(['esun', 'ctbc', 'ubot'].map(k => fin.run.items[k].state), ['done', 'done', 'done']);
+});
+
+test('Worker 取消同步與全部解除暫停：POST /cancel 阻止後續佇列執行、POST /resume?bank=all 清空暫停', async () => {
+  const { createWorker } = await workerMod();
+  const state = fakeKV(), queue = fakeQueue();
+  const env = { STATE: state, SYNC_QUEUE: queue, ZXB_BANKS: 'esun,dbs', ...allEightSecrets() };
+  await state.put('paused:esun', '2026-12-10T00:00:00Z');
+  await state.put('paused:ubot', '2026-12-10T00:00:00Z');
+  let called = 0;
+  const w = createWorker({
+    verifyJwt: async () => true,
+    cloud: async () => ({}),
+    syncBank: async () => { called++; return { ok: true }; },
+  });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+
+  const rRes = await w.fetch(new Request('https://w.workers.dev/resume?bank=all', { method: 'POST', headers: auth }), env);
+  assert.equal(rRes.status, 200);
+  assert.equal(await state.get('paused:esun'), null);
+  assert.equal(await state.get('paused:ubot'), null);
+
+  await w.fetch(new Request('https://w.workers.dev/sync', { method: 'POST', headers: auth }), env);
+  const rCan = await w.fetch(new Request('https://w.workers.dev/cancel', { method: 'POST', headers: auth }), env);
+  assert.equal(rCan.status, 200);
+  assert.equal((await rCan.json()).run.cancelled, true);
+
+  let acked = 0;
+  await w.queue({ messages: [{ body: queue.sent[0].body, ack: () => { acked++; } }] }, env);
+  assert.equal(acked, 1);
+  assert.equal(called, 0, '取消後不再登入銀行');
+});
+
+test('App 前端銀行同步頁：顯示一鍵同步按鈕、即時 Queue 進度列、單家同步與中信裝置核准介面', () => {
+  const b = bundle({
+    accounts: [], projects: [], budgets: [], loans: [], recurring: [], transactions: [],
+    categories: [{
+      id: '__bank_ctbc__', kind: 'prefs', hidden: true,
+      bank: { source: 'ctbc', name: '中國信託', ok: false, need: true, error: '需核准', accounts: [{ id: 'ctbc:dep:1234', name: '中信活存', type: 'bank', currency: 'TWD', balance: 1000 }], tx: [] },
+    }],
+  });
+  b.run(`
+    window.MozeSync = { isLoggedIn: () => true, account: () => 'me@x.tw', getAccessToken: async () => 'jwt' };
+    var __p = { bankWorkerUrl: 'https://zxb-bank-agent.me.workers.dev' };
+    prefs = () => __p;
+    setPref = (k, v) => { __p[k] = v; };
+  `);
+  assert.equal(b.run("bankWorkerUrlClean('https://zxb-bank-agent.me.workers.dev/')"), 'https://zxb-bank-agent.me.workers.dev');
+  assert.equal(b.run("bankWorkerUrlClean('javascript:alert(1)')"), null);
+  assert.equal(b.run("prefSyncKeys().includes('bankWorkerUrl')"), true);
+  assert.match(fs.readFileSync(path.join(root, 'js', 'sync.js'), 'utf8'), /getAccessToken:/);
+
+  b.run(`window.__bankWork = {
+    status: { configured: ['esun', 'ctbc'], banks: { esun: { name: '玉山銀行', configured: true, paused: false }, ctbc: { name: '中國信託', configured: true, paused: true } } },
+    run: {
+      id: 'r1', startedAt: '2026-12-10T01:00:00Z', updatedAt: '2026-12-10T01:00:10Z', finishedAt: null, cancelled: false,
+      banks: ['esun', 'ctbc'],
+      items: {
+        esun: { name: '玉山銀行', state: 'done', phase: 'done', accounts: 2, tx: 10, error: '' },
+        ctbc: { name: '中國信託', state: 'running', phase: 'login', accounts: 0, tx: 0, error: '' },
+      },
+    },
+    busy: false, error: '', timer: null, doneCount: 1, dismissedRunId: '', ctbcApprove: true, ctbcMsg: '請在手機中信 App 按確認',
+  }`);
+  const html = b.run("bankViewHTML({ tab: 'todo', link: null, bank: '', workerCfg: false })[1]");
+  assert.match(html, /data-bank-sync-all/);
+  assert.match(html, /同步中 1\/2/);
+  assert.match(html, /Cloudflare Queues 逐家執行/);
+  assert.match(html, /✓ 2 帳戶・10 筆/);
+  assert.match(html, /登入讀取中…/);
+  assert.match(html, /data-bank-cancel/);
+  assert.match(html, /data-bank-sync-one="ctbc"/);
+  assert.match(html, /data-bank-resume-sync="ctbc"/);
+  assert.match(html, /data-bank-ctbc-approve/);
+  assert.match(html, /data-bank-ctbc-otp/);
+
+  const cfgHtml = b.run("bankViewHTML({ tab: 'todo', link: null, bank: '', workerCfg: true })[1]");
+  assert.match(cfgHtml, /雲端一鍵同步設定/);
+  assert.match(cfgHtml, /npx wrangler queues create zxb-bank-sync/);
+  assert.match(cfgHtml, /玉山銀行、中國信託/);
+});
+
+test('Worker push-secrets.mjs：自動轉出全部 8 家銀行與 Supabase 設定、略過不完整銀行、支援解析 secret list', async () => {
+  const mod = await import(pathToFileURL(path.join(root, 'bank-agent', 'worker', 'push-secrets.mjs')).href);
+  const { payload, importedBanks } = mod.buildInitialPayload({
+    syncCfg: { url: 'https://demo.supabase.co', key: 'pub-key' },
+    localSecrets: {
+      supabase: { email: 'me@example.com' },
+      banks: {
+        esun: { userId: 'a123456789', account: 'u1', password: 'p1' },
+        dbs: { account: 'u2', password: 'p2' },
+        ubot: { userId: 'b123456789', account: 'u3', password: 'p3' },
+        cathay: { userId: 'c123456789', account: 'u4' }, // missing password -> skipped
+      },
+    },
+  });
+  assert.deepEqual(importedBanks, ['esun', 'dbs', 'ubot']);
+  assert.equal(payload.ZXB_SUPABASE_URL, 'https://demo.supabase.co');
+  assert.equal(payload.ZXB_SUPABASE_KEY, 'pub-key');
+  assert.equal(payload.ZXB_EMAIL, 'me@example.com');
+  assert.equal(payload.ZXB_ESUN_USERID, 'A123456789');
+  assert.equal(payload.ZXB_DBS_ACCOUNT, 'u2');
+  assert.equal(payload.ZXB_UBOT_USERID, 'B123456789');
+  assert.equal(payload.ZXB_CATHAY_USERID, undefined);
+
+  const keys = mod.parseSecretListOutput('[{"name":"ZXB_EMAIL","type":"secret_text"},{"name":"ZXB_PASSWORD","type":"secret_text"}]');
+  assert.deepEqual([...keys], ['ZXB_EMAIL', 'ZXB_PASSWORD']);
+
+  const src = fs.readFileSync(path.join(root, 'bank-agent', 'worker', 'push-secrets.mjs'), 'utf8');
+  assert.match(src, /runWrangler\(\['secret', 'bulk'\], \{ input: JSON\.stringify\(payload\) \}\)/);
+  assert.doesNotMatch(src, /writeFileSync/, '不把明文密碼寫成暫存檔');
+});

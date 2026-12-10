@@ -15,7 +15,7 @@ test('CSP：不准內嵌程式與 eval，資料只能送往自己的 Supabase �
   // every host the app fetches must be allowed, and nothing else
   const sync = read('js/sync-config.js').match(/https:\/\/[a-z0-9-]+\.supabase\.co/)[0];
   const fx = [...read('js/app.js').matchAll(/FX_URLS=\[([^\]]+)\]/g)][0][1].match(/https:\/\/[^/'"]+/g);
-  assert.deepEqual(c['connect-src'].slice().sort(), ["'self'", sync, ...new Set(fx)].sort());
+  assert.deepEqual(c['connect-src'].slice().sort(), ["'self'", sync, 'https://*.workers.dev', ...new Set(fx)].sort());
   assert.ok(c['img-src'].every(x => ["'self'", 'data:', 'blob:'].includes(x)), '圖片不能從外部網站載入（避免偷偷送出資料）');
 });
 test('沒有任何 JS 用到 eval、new Function、字串型 setTimeout', () => {

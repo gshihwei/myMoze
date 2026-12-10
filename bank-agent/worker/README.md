@@ -1,121 +1,130 @@
-# 帳小簿銀行同步：Cloudflare Worker 版（玉山、星展、中信）
+# 帳小簿銀行同步：Cloudflare Worker 版（一鍵同步・Cloudflare Queues）
 
-不用開電腦，每天由 Cloudflare 自動登入**玉山銀行**、**星展銀行**與**中國信託**，把近三個月的明細和餘額寫進你的帳小簿雲端資料。App 的「更多 → 銀行同步」和電腦版看到的一樣，App 本身不需要更新。
+不用開電腦，在帳小簿 App「更多 → 銀行同步」按一下 **「一鍵同步」**，由你自己的 Cloudflare Worker 透過 **Cloudflare Queues** 逐家登入網銀／行動銀行，把近三個月的明細和餘額寫進你的帳小簿雲端資料，頁面會即時顯示各銀行進度並自動刷新。
 
-已實測的是玉山、星展（中信需先核准裝置）；其他五家見下面「尚未實測」。任何銀行要求簡訊／Email 驗證時，請改用電腦版 `node cli.mjs sync <銀行>`。
+支援全部 8 家銀行：**玉山銀行（`esun`）**、**星展銀行（`dbs`）**、**中國信託（`ctbc`）**、**永豐銀行（`sinopac`）**、**台新銀行（`taishin`）**、**台北富邦銀行（`fubon`）**、**聯邦銀行（`ubot`，個人網銀 `www.ubot.com.tw`）**、**國泰世華銀行（`cathay`）**。
+
+預設只由 App 手動觸發（`crons: []` 不排程）；`ZXB_BANKS` 留空時，Worker 會自動偵測你在 Cloudflare Secrets 設定了哪幾家銀行，有設的都會在按「一鍵同步」時依序同步。
 
 ## 運作方式
 
 ```
-Cloudflare Cron（每天 08:30）
-   └─ Worker ──Browser Run（雲端 Chrome）──登入──> 玉山／星展網銀
-         └─ 寫入你自己的帳小簿雲端資料（Supabase，和 App 同一個帳號、同一套權限）
+帳小簿 App「銀行同步」→ 按「一鍵同步」（帶上帳小簿 Supabase 登入 JWT）
+   └─ Worker POST /sync → 寫入進度並排入 Cloudflare Queue（立即回傳 202）
+        └─ Queue Consumer（max_batch_size=1, max_concurrency=1）
+             ├─ 逐家執行：每家獨立配額、兩家瀏覽器型銀行間隔 20 秒、不自動重試失敗登入
+             ├─ 遇 Browser Run 429 容量不足：延遲自動重排（最多 3 次）
+             └─ 寫入你自己的帳小簿雲端（Supabase，和 App 同一個帳號與 RLS 權限）
 ```
 
-- 連線程式和電腦版是同一份（`bank-agent/lib/esun.mjs`、`dbs.mjs`），只是瀏覽器從本機 Edge 換成 Cloudflare Browser Run（`src/browser.mjs`）。
-- 每次同步都開一個全新的雲端瀏覽器，不保存 cookie，讀完就關掉。
-- 寫到雲端的內容和電腦版完全相同：日期、金額、說明和**帳號末四碼**。Worker 版**不會**另存銀行原始資料（沒有 `raw-*.json`）。
-- 帳號或密碼被銀行拒絕時，會**暫停**這家銀行的自動登入（避免網銀被鎖），App 的「銀行同步」會顯示原因。
+- 連線程式和電腦版是同一份（`bank-agent/lib/*.mjs`），只是瀏覽器從本機 Edge 換成 Cloudflare Browser Run（`src/browser.mjs`）；中信維持直接呼叫行動銀行 API。
+- 每次同步都開全新的雲端瀏覽器，不保存 cookie，讀完就關掉。
+- 寫到雲端的只有日期、金額、說明和**帳號末四碼**；Worker 版不會另存銀行原始資料（沒有 `raw-*.json`）。
+- 帳號或密碼被銀行拒絕或遇到未知驗證畫面時，會立即**暫停**該銀行（避免網銀被鎖），並在 App 顯示原因與「解除暫停並同步」按鈕。
 
 ## 安全須知（請先讀）
 
-- 銀行帳密會以 **Cloudflare Secrets** 加密存放在你的 Cloudflare 帳號裡，不再只留在你自己的電腦。能登入這個 Cloudflare 帳號的人都能部署程式讀到它們：請替 Cloudflare 帳號開啟兩步驟驗證。
-- 帳小簿雲端（Supabase）也用帳號密碼登入（`ZXB_EMAIL`／`ZXB_PASSWORD`），和 GitHub Actions 版相同。
-- Worker 預設**沒有公開網址**（`workers_dev: false`）。如果要用下面的 HTTP 指令，必須設定一組夠長的 `ZXB_SYNC_TOKEN`；沒帶 token 的請求一律回 404。
-- 從 Cloudflare 機房登入，銀行可能因為 IP 不在常用地點而要求簡訊／裝置驗證。`ZXB_BROWSER_LOCATION` 可以指定 Browser Run 開瀏覽器的地區（例如 `TW`），但需要 Cloudflare 帳號有 geoegress 權限，沒有權限會回 403，所以預設留空、由 Cloudflare 決定。星展遇到簡訊驗證時，會停下並提示改用電腦版處理。
+- 銀行帳密以 **Cloudflare Secrets** 加密存放在你自己的 Cloudflare 帳號裡，帳小簿前端不會儲存任何銀行密碼。請替 Cloudflare 帳號開啟兩步驟驗證。
+- Worker 啟用 `workers_dev: true` 供你的 App 呼叫，並受兩層保護：
+  1. **CORS 來源白名單**：預設僅允許 `https://gshihwei.github.io` 與 `localhost`（自架其他網域請設 `ZXB_ALLOWED_ORIGINS`）。
+  2. **身分驗證**：自動驗證帳小簿 App 帶上的 **Supabase Access Token（JWT）**，且登入 Email 必須完全符合 `ZXB_EMAIL`（只有你自己能觸發）；亦保留 `ZXB_SYNC_TOKEN` 供命令列使用。
+- 從 Cloudflare 機房登入，部分銀行可能因海外 IP 觸發簡訊／Email 驗證或擋連線。`ZXB_BROWSER_LOCATION` 可指定地區（如 `TW`），但需 Cloudflare 帳號具 geoegress 權限，否則會 403，故預設留空。
+- 永豐、台新、台北富邦、聯邦在 Worker 端使用 Workers AI（`src/auto-login.mjs`）處理圖形驗證碼；自動辨識驗證碼多半違反銀行使用條款，帳號仍有被鎖或停用風險，請自行評估。
 
-## 部署
+## 首次部署步驟
 
-需要 Node.js 22 以上與一個 Cloudflare 帳號（Browser Run 免費方案有每日使用時間上限，兩家銀行每天同步一次通常夠用）。
+需要 Node.js 22 以上與一個個人 Cloudflare 帳號（免費方案即包含 Workers、KV、Queues、Browser Run 與 Workers AI，每日有免費額度）。
 
+### 方式一：一鍵批次設定（推薦）
+
+`push-secrets.mjs` 會自動檢查並建立 Queue、完成首次部署、從 `js/sync-config.js` 與本機電腦版加密檔（`%APPDATA%\zhangxiaobu-bank\secrets.dat`）帶入已設定的銀行帳密，並透過 `wrangler secret bulk` 的 stdin **一次批次上傳**（不寫明文暫存檔、不印出任何密碼）：
+
+```bash
+cd bank-agent/worker
+npm install
+npx wrangler login
+npm run push-secrets
 ```
+
+### 方式二：手動逐一執行
+
+```bash
 cd bank-agent/worker
 npm install
 npx wrangler login
 
-# 帳小簿雲端：URL 與 publishableKey 和 js/sync-config.js（或 sync-config.json）裡的相同
+# 1. 建立 Cloudflare Queue（首次部署前必做一次）
+npx wrangler queues create zxb-bank-sync
+
+# 2. 先部署一次 Worker，讓 Cloudflare 建立 zxb-bank-agent 與 KV STATE
+#    （還沒設 Secrets 前沒有排程、也不會通過驗證，先部署是安全的；未先部署就跑 secret put 會出現 Worker not found）
+npx wrangler deploy
+
+# 3. 帳小簿雲端帳號（URL 與 publishableKey 同 js/sync-config.js）
 npx wrangler secret put ZXB_SUPABASE_URL
 npx wrangler secret put ZXB_SUPABASE_KEY
 npx wrangler secret put ZXB_EMAIL
 npx wrangler secret put ZXB_PASSWORD
 
-# 玉山（不用的銀行就從 wrangler.jsonc 的 ZXB_BANKS 拿掉）
-npx wrangler secret put ZXB_ESUN_USERID      # 身分證字號
-npx wrangler secret put ZXB_ESUN_ACCOUNT     # 使用者名稱
-npx wrangler secret put ZXB_ESUN_PASSWORD    # 網銀密碼
+# 4. 設定要同步的銀行帳密（支援全部 8 家；設了哪幾家就自動同步哪幾家）
+# 玉山
+npx wrangler secret put ZXB_ESUN_USERID
+npx wrangler secret put ZXB_ESUN_ACCOUNT
+npx wrangler secret put ZXB_ESUN_PASSWORD
 
 # 星展
-npx wrangler secret put ZXB_DBS_ACCOUNT      # 使用者名稱
-npx wrangler secret put ZXB_DBS_PASSWORD     # 網銀密碼
+npx wrangler secret put ZXB_DBS_ACCOUNT
+npx wrangler secret put ZXB_DBS_PASSWORD
 
 # 中信
-npx wrangler secret put ZXB_CTBC_USERID      # 身分證字號
-npx wrangler secret put ZXB_CTBC_ACCOUNT     # 使用者代號
-npx wrangler secret put ZXB_CTBC_PASSWORD    # 網銀密碼
+npx wrangler secret put ZXB_CTBC_USERID
+npx wrangler secret put ZXB_CTBC_ACCOUNT
+npx wrangler secret put ZXB_CTBC_PASSWORD
 
-npx wrangler deploy
+# 永豐／台新／台北富邦／聯邦／國泰世華（將 <BANK> 換成 SINOPAC、TAISHIN、FUBON、UBOT、CATHAY）
+npx wrangler secret put ZXB_<BANK>_USERID
+npx wrangler secret put ZXB_<BANK>_ACCOUNT
+npx wrangler secret put ZXB_<BANK>_PASSWORD
+
+# （備註：wrangler secret put 會自動生效，不需重複 deploy；若之後有改程式碼或 wrangler.jsonc 再跑 npx wrangler deploy）
 ```
 
-第一次部署會自動建立 KV（`STATE`，只存暫停狀態、上次結果、同步鎖和中信的裝置代碼，不含帳密和明細）。
+部署完成後，記下終端機顯示的網址（例如 `https://zxb-bank-agent.<你的子網域>.workers.dev`）。
 
-同步時間在 `wrangler.jsonc` 的 `triggers.crons`（UTC 時間；預設 `30 0 * * *` 是台灣時間 08:30）。
+## 在帳小簿 App 設定「一鍵同步」
 
-## 永豐、台新、台北富邦、聯邦、國泰世華（尚未實測）
-
-這五家的程式已經部署，但**沒有對真實銀行測試過**，預設不在 `ZXB_BANKS` 裡，排程不會登入它們。
-
-- 永豐、台新、台北富邦、聯邦：用 Workers AI（`@cf/google/gemma-4-26b-a4b-it`）辨識圖形驗證碼後自動送出。國泰世華沒有圖形驗證碼，只按一次登入。
-- 保護措施（`src/auto-login.mjs`）：辨識不出來就換一張、不送出；只有銀行明確說驗證碼錯誤才重送，最多送 2 次；其他任何結果（帳密錯誤、簡訊／Email 驗證、看不懂的畫面）都立刻停止並暫停該銀行。
-- 自動辨識驗證碼多半違反銀行的使用條款，帳號可能被鎖或停用網銀，請自行評估。
-- 啟用方式（一次一家）：用 `wrangler secret put` 設定 `ZXB_<銀行>_USERID`、`ZXB_<銀行>_ACCOUNT`、`ZXB_<銀行>_PASSWORD`（`<銀行>` 為 `SINOPAC`、`TAISHIN`、`FUBON`、`UBOT`、`CATHAY`），把銀行代號加進 `ZXB_BANKS`，部署後手動同步一次確認。
-- 已知風險：參考專案遇過台北富邦拒絕 Cloudflare 瀏覽器的連線；永豐登入後改由 Worker 讀資料，IP 和登入時不同，可能被拒絕。
-- Browser Run 免費方案每日時間有限，開太多家可能跑不完。
+1. 確認 App 已登入「設定 → 雲端同步」（與 Worker 的 `ZXB_EMAIL` 相同）。
+2. 打開「更多 → 銀行同步」，點右上角 **「一鍵同步」**（或 **「設定」**）。
+3. 貼上你的 Worker 網址（存取權杖欄位留空即可，自動使用帳小簿登入驗證），點 **「儲存並測試連線」**。
+4. 測試成功後，之後只要按一下 **「一鍵同步」**，Worker 就會透過 Cloudflare Queues 逐家同步所有銀行，頁面即時顯示進度並在每家完成時自動更新明細！
+   - 若有開啟「設定 → 偏好 → 偏好同步」，Worker 網址會自動同步到你的手機與其他裝置，不需重複貼上。
+   - 每家銀行卡片右上角也可單獨按 **「同步」**，節省 Browser Run 每日額度。
 
 ## 中信：核准 Worker 這個裝置（第一次）
 
-中信不開瀏覽器，直接呼叫行動銀行 API。Worker 對中信來說是一台固定的「手機」（裝置代碼存在 KV），第一次要由你核准：
+中信不開瀏覽器，直接呼叫行動銀行 API；首次登入時中信會要求核准這台虛擬裝置：
 
-1. `wrangler.jsonc` 的 `workers_dev` 設為 `true`、設定 `ZXB_SYNC_TOKEN`（同一個值也寫在本資料夾的 `.dev.vars`：`ZXB_SYNC_TOKEN=…`），然後 `npx wrangler deploy`。
-2. 執行 `node approve-ctbc.mjs https://<worker 網址>`，在中信 App 按「確認」；若中信寄 Email 驗證碼，直接在同一個視窗輸入。
-3. 成功後把 `workers_dev` 改回 `false` 再部署。
+- **直接在 App 內核准（推薦）**：在「銀行同步」的中信卡片或「連線設定」點 **「核准中信裝置」**，於手機中信 App 按「確認」；若收到 Email 四位數驗證碼，直接輸入畫面上的驗證碼欄位送出即可。
+- **或用命令列**：設定 `ZXB_SYNC_TOKEN` secret 與本資料夾 `.dev.vars` 後執行 `node approve-ctbc.mjs https://<worker 網址>`。
 
-排程不會等待核准：中信要求確認時會暫停中信，不會每天重送通知。
+## HTTP 路由一覽
 
-## 手動同步、查看狀態（選用）
+所有路由皆接受 Supabase JWT 或 `Authorization: Bearer <ZXB_SYNC_TOKEN>`：
 
-先設定 token（至少 24 個字元，例如用密碼產生器產生），並在 `wrangler.jsonc` 把 `workers_dev` 改成 `true` 後重新部署：
-
-```
-npx wrangler secret put ZXB_SYNC_TOKEN
-```
-
-| 指令 | 用途 |
+| 路由 | 用途 |
 |---|---|
-| `curl -X POST -H "Authorization: Bearer <token>" https://<worker 網址>/sync` | 立刻同步全部（回傳每家的帳戶數、明細數或錯誤，不含明細內容） |
-| `…/sync?bank=esun` | 只同步玉山（`dbs` 是星展） |
-| `…/sync?bank=esun&full=1` | 分批回查最久的紀錄（同電腦版 `--full`） |
-| `curl -X POST -H "…" …/resume?bank=esun` | 確認帳密正確、用 `wrangler secret put` 更新後，解除暫停 |
-| `curl -H "…" …/status` | 查看暫停狀態與上次結果 |
+| `POST /sync` | 排入 Cloudflare Queue 同步全部已設定銀行（回傳 `202` 與 `run` 狀態；若已有同步進行中回傳 `200` `alreadyRunning`） |
+| `POST /sync?bank=esun` | 只排入單家銀行（可搭配 `&full=1` 分批回查最久紀錄） |
+| `POST /sync?bank=ctbc&approve=1` | 即時等待中信 App 核准或 Email 驗證碼（不進 Queue） |
+| `POST /cancel` | 停止目前佇列中尚未執行的銀行 |
+| `POST /otp?bank=ctbc` | 傳入中信四位數 Email 驗證碼（純文字 body） |
+| `POST /resume?bank=<銀行\|all>` | 解除暫停狀態（支援單家或 `all`） |
+| `GET /status` | 回傳已設定銀行清單、各銀行暫停／上次結果與目前 Queue 執行進度 |
 
-執行記錄：`npx wrangler tail`，或 Cloudflare 儀表板 → Workers → zxb-bank-agent → Logs。
+## 本機開發與檢視記錄
 
-## 本機開發
-
+```bash
+npx wrangler tail               # 即時檢視線上 Worker 與 Queue 執行記錄
+npm run check                   # 打包檢查（--dry-run，不部署）
+npx wrangler dev --remote       # 本機遠端開發
 ```
-npx wrangler dev --remote      # Browser Run 只能用 --remote
-```
-
-本機用的 secrets 寫在 `bank-agent/worker/.dev.vars`（已列在 `.gitignore`）。`npm run check` 只打包不部署，可以確認程式能不能建置。
-
-## 和電腦版的差別
-
-| | 電腦版 `cli.mjs` | Worker 版 |
-|---|---|---|
-| 瀏覽器 | 本機 Edge（獨立設定檔） | Cloudflare Browser Run |
-| 帳密存放 | 本機 DPAPI 加密 | Cloudflare Secrets |
-| 排程 | Windows 工作排程器 | Cron Trigger |
-| 銀行 | 全部 8 家 | 玉山、星展 |
-| 本機輸出檔 | `output/feed-*.json`、`raw-*.json` | 無 |
-| 暫停後解除 | `node cli.mjs add <銀行>` | `wrangler secret put …` 後 `POST /resume` |
-
-兩邊**不要同時排程同一家銀行**：雲端資料會互相覆蓋（內容一樣，不會壞，但會重複登入，可能讓你正在用的網銀被登出）。改用 Worker 版後，可以把電腦版的 `schedule` 取消，或從電腦版移除玉山、星展。

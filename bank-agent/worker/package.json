@@ -5,7 +5,7 @@
   "description": "帳小簿銀行同步（Cloudflare Worker 版）：用 Browser Run 登入玉山、星展，寫進自己的帳小簿雲端資料",
   "type": "module",
   "license": "MIT",
-  "scripts": { "dev": "wrangler dev --remote", "deploy": "wrangler deploy", "check": "wrangler deploy --dry-run --outdir .wrangler/dry-run" },
+  "scripts": { "dev": "wrangler dev --remote", "deploy": "wrangler deploy", "check": "wrangler deploy --dry-run --outdir .wrangler/dry-run", "push-secrets": "node push-secrets.mjs" },
   "dependencies": { "@cloudflare/puppeteer": "2.0.1" },
   "devDependencies": { "wrangler": "4.171.0" }
 }

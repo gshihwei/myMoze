@@ -917,6 +917,21 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .bank-act .bank-apply{border:1px solid #4d8fd6;border-radius:14px;color:#8cc4ff;font-weight:600}
 .bank-filter{display:flex;gap:6px;flex-wrap:wrap;margin:6px 14px 2px}.bank-filter button{padding:4px 10px;border-radius:14px;border:1px solid var(--line);background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}.bank-filter button.active{border-color:#4d8fd6;background:rgba(77,143,214,.16);color:#8cc4ff;font-weight:600}
 .bank-inv-cands{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}.bank-inv-btn{padding:3px 9px;border-radius:12px;border:1px solid var(--line);font-size:12px;color:var(--muted);text-align:left}.bank-inv-btn.exact{border-color:#4d8fd6;color:#8cc4ff}
+.bank-head-acts{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}.bank-sync-all{padding:6px 12px;font-size:13px;border-radius:16px;white-space:nowrap}
+.bank-head-row{display:flex;align-items:center;gap:8px}.bank-head-row .bank-head{flex:1;min-width:0}.bank-one-btn{flex:none;padding:3px 10px;font-size:12px;border:1px solid var(--line);border-radius:14px;color:#8cc4ff}
+.bank-err-acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.bank-run{margin:8px 14px;padding:10px 12px;border-radius:12px;background:#142638;border:1px solid rgba(77,143,214,.35)}
+.bank-run-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.bank-run-head b{display:block;font-size:14px}.bank-run-head small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.bank-run-bar{height:5px;margin:8px 0;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}.bank-run-bar>span{display:block;height:100%;background:#4d8fd6;border-radius:99px;transition:width .25s ease}
+.bank-run-list{display:grid;gap:6px}.bank-run-row{padding-top:6px;border-top:1px solid var(--line)}.bank-run-row:first-child{padding-top:0;border-top:0}
+.bank-run-main{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+.bank-run-pill{padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap}
+.bank-run-pill.wait{background:rgba(255,255,255,.1);color:var(--muted)}.bank-run-pill.run{background:#1d3550;color:#8cc4ff}.bank-run-pill.ok{background:#1d3a2a;color:#a9cf89}.bank-run-pill.err{background:#3a1f26;color:#f3c1cb}
+.bank-run-err{display:block;margin-top:3px;color:#f3c1cb;font-size:12px;line-height:1.4;white-space:pre-line}
+.bank-worker-form{display:grid;gap:10px;margin:10px 0;padding:12px;border-radius:12px;background:#142638}
+.bank-wf{display:grid;gap:4px;font-size:13px;color:var(--muted)}.bank-wf input,.bank-otp-row input{background:#101f2e;border:1px solid #30485d;color:#eef4fa;border-radius:10px;padding:8px 12px;font:inherit;font-size:14px;outline:none;width:100%;box-sizing:border-box}.bank-wf input:focus,.bank-otp-row input:focus{border-color:var(--blue)}
+.bank-worker-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.bank-otp-row{display:flex;gap:8px;margin-top:8px;align-items:center}.bank-otp-row input{flex:1;min-width:0;letter-spacing:3px;text-align:center}
 /* V26.146 desktop sidebar: never squeeze the logo, nav or add button; tighten on short windows, scroll if still too short */
 .sidebar{overflow-y:auto;scrollbar-width:none}.sidebar::-webkit-scrollbar{display:none}
 .sidebar>.brand,.sidebar>.nav,.sidebar>.fab{flex-shrink:0}

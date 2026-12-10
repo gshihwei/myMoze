@@ -1472,7 +1472,7 @@ test('一鍵匯出獨立版 bank-agent：不需 js/sync-config.js 也能讀到 S
   assert.match(cfg.url, /^https:\/\/[a-z0-9-]+\.supabase\.co$/);
   assert.ok(cfg.key.length > 10);
 });
-test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗時一樣關閉；Worker 設定不公開、不打包 puppeteer-core', async () => {
+test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗時一樣關閉；Worker 啟用 Queues、不打包 puppeteer-core、不排程', async () => {
   const { createEsun } = await lib('esun.mjs'), { createDbs } = await lib('dbs.mjs');
   const fake = calls => async (name, opts) => {
     const page = { on() {}, goto: async () => { throw new Error('offline'); }, evaluate: async () => undefined, url: () => '' };
@@ -1487,10 +1487,11 @@ test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗�
   const esunSrc = fs.readFileSync(path.join(root, 'bank-agent', 'lib', 'esun.mjs'), 'utf8');
   assert.doesNotMatch(esunSrc, /from 'node:fs'|from 'node:path'|import\('puppeteer-core'\)/, '玉山不再自己開本機 Edge');
   const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8'), idx = fs.readFileSync(path.join(w, 'src', 'index.mjs'), 'utf8');
-  assert.match(cfg, /"workers_dev": false/); assert.match(cfg, /"browser": \{ "binding": "BROWSER" \}/); assert.match(cfg, /"puppeteer-core": "\.\/src\/no-local-browser\.mjs"/);
+  assert.match(cfg, /"workers_dev": true/); assert.match(cfg, /"crons": \[\]/); assert.match(cfg, /"binding": "SYNC_QUEUE"/); assert.match(cfg, /"max_batch_size": 1/); assert.match(cfg, /"max_concurrency": 1/); assert.match(cfg, /"max_retries": 0/);
+  assert.match(cfg, /"browser": \{ "binding": "BROWSER" \}/); assert.match(cfg, /"puppeteer-core": "\.\/src\/no-local-browser\.mjs"/);
   assert.match(cfg, /"ZXB_BANKS": ""/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
   assert.match(idx, /launch: browserRunLauncher\(env\)/); assert.match(idx, /buildFeed\(prev, \{ source: bank/); assert.match(idx, /LOGIN_REJECTED = new Set\(\['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN', 'CTBC_LOGIN_FAILED'\]\)/); assert.match(idx, /onDevice: async d =>/, '中信的裝置代碼存在 KV'); assert.match(idx, /approve \? \{ interact: approver\(env, bank\) \} : \{\}/, '只有手動核准時才等待使用者');
-  assert.match(idx, /if \(!\(await authorized\(request, env\)\)\) return new Response\('Not found', \{ status: 404 \}\)/);
+  assert.match(idx, /if \(!\(await authorized\(request, env, verifyJwt\)\)\)/);
   const gi = fs.readFileSync(path.join(root, '.gitignore'), 'utf8'); assert.match(gi, /^\/bank-agent\/worker\/\.dev\.vars$/m); assert.match(gi, /^\/bank-agent\/worker\/\.wrangler\/$/m);
 });
 test('Worker 自動登入：只有明確的「驗證碼錯誤」才重送，帳密或鎖定訊息一律停止；五家未實測銀行不在排程', async () => {

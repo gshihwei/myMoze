@@ -48,7 +48,213 @@ function bankBalanceOf(a) {
   for (const f of bankFeeds()) for (const b of f.accounts || []) if (b?.type !== 'card' && String(b.id) === String(a.bankLink || '') && b.balance != null && Number.isFinite(Number(b.balance)) && bankCur(b.currency) === acctCur(a)) return Number(b.balance);
   return null;
 }
-function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null, bank: '' }); }
+function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null, bank: '', workerCfg: false }); }
+// ---- Cloudflare Worker one-click sync (Option A: user's own Worker + Cloudflare Queues) ----
+function bankWork() { return window.__bankWork || (window.__bankWork = { status: null, run: null, busy: false, error: '', timer: null, doneCount: 0, dismissedRunId: '', ctbcApprove: false, ctbcMsg: '' }); }
+function bankWorkerUrlClean(v) {
+  const s = String(v || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  if (/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[^\s?#]*)?$/i.test(s)) return s;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?(?:\/[^\s?#]*)?$/i.test(s)) return s;
+  return null;
+}
+function bankWorkerUrl() { return bankWorkerUrlClean(typeof prefs === 'function' ? prefs().bankWorkerUrl : '') || ''; }
+function bankWorkerUrlSave(v) {
+  const clean = bankWorkerUrlClean(v);
+  if (clean === null) throw new Error('Worker 網址必須是 https:// 開頭的正確網址');
+  if (typeof setPref === 'function') setPref('bankWorkerUrl', clean);
+  return clean;
+}
+function bankWorkerOwner() { return typeof prefSyncUser === 'function' ? prefSyncUser() : ''; }
+function bankWorkerToken() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('moze-bank-worker-token-v1') || 'null');
+    return raw && String(raw.owner || '') === bankWorkerOwner() ? String(raw.token || '') : '';
+  } catch { return ''; }
+}
+function bankWorkerTokenSave(tok) {
+  const t = String(tok || '').trim();
+  try {
+    if (!t) localStorage.removeItem('moze-bank-worker-token-v1');
+    else localStorage.setItem('moze-bank-worker-token-v1', JSON.stringify({ owner: bankWorkerOwner(), token: t }));
+  } catch { /* private mode */ }
+}
+async function bankWorkerCall(path, { method = 'GET', body, contentType } = {}) {
+  const base = bankWorkerUrl();
+  if (!base) throw new Error('尚未設定 Cloudflare Worker 網址');
+  const token = bankWorkerToken() || (await window.MozeSync?.getAccessToken?.()) || '';
+  if (!token) throw new Error('請先登入帳小簿雲端同步，或在連線設定填入存取權杖');
+  const headers = { authorization: `Bearer ${token}`, ...(contentType ? { 'content-type': contentType } : {}) };
+  let r;
+  try { r = await fetch(base + path, { method, headers, ...(body !== undefined ? { body } : {}) }); }
+  catch (e) { throw new Error(`無法連線到 Worker（請確認網址正確、已開啟 workers_dev 且允許目前網域）：${e?.message || e}`); }
+  const text = await r.text();
+  let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  if (!r.ok) throw new Error(data?.error || (r.status === 404 ? 'Worker 回應 404（請確認網址與驗證設定）' : `Worker 回應錯誤（HTTP ${r.status}）`));
+  return data || {};
+}
+function bankRunActive(run) {
+  return !!run && !run.finishedAt && !run.cancelled && (run.banks || []).some(k => {
+    const st = run.items?.[k]?.state;
+    return st === 'queued' || st === 'running';
+  });
+}
+function bankRunCounts(run) {
+  const banks = run?.banks || [];
+  let done = 0, failed = 0, paused = 0, active = 0, cancelled = 0;
+  for (const k of banks) {
+    const st = run.items?.[k]?.state;
+    if (st === 'done') done++;
+    else if (st === 'paused') paused++;
+    else if (st === 'error') failed++;
+    else if (st === 'cancelled') cancelled++;
+    else if (st === 'queued' || st === 'running') active++;
+  }
+  return { total: banks.length, done, failed, paused, active, cancelled, finished: done + failed + paused + cancelled };
+}
+function bankPhaseLabel(it) {
+  if (!it) return '';
+  if (it.state === 'queued') return it.phase === 'waiting_quota' ? `等待額度（重試 ${it.retries || 1}）` : '排隊中';
+  if (it.state === 'running') return it.phase === 'saving' ? '寫入雲端…' : '登入讀取中…';
+  if (it.state === 'done') return `✓ ${it.accounts || 0} 帳戶・${it.tx || 0} 筆`;
+  if (it.state === 'paused') return '已暫停';
+  if (it.state === 'cancelled') return '已取消';
+  return '失敗';
+}
+function bankWorkerPollStop() {
+  const w = bankWork();
+  if (w.timer) { clearInterval(w.timer); w.timer = null; }
+}
+function bankWorkerPollStart() {
+  const w = bankWork();
+  bankWorkerPollStop();
+  w.timer = setInterval(() => {
+    const bg = document.getElementById('bankBg');
+    if (!bg || bg.hidden) { bankWorkerPollStop(); return; }
+    bankWorkerFetchStatus({ quiet: true, fromPoll: true });
+  }, 3000);
+}
+async function bankWorkerFetchStatus({ quiet = false, fromPoll = false } = {}) {
+  if (!bankWorkerUrl()) return null;
+  const w = bankWork();
+  try {
+    const data = await bankWorkerCall('/status');
+    const prevActive = bankRunActive(w.run), prevDone = w.doneCount || 0;
+    w.status = data;
+    w.run = data.run || null;
+    w.error = '';
+    const c = bankRunCounts(w.run);
+    w.doneCount = c.done;
+    const nowActive = bankRunActive(w.run);
+    if (nowActive) {
+      w.dismissedRunId = '';
+      if (!w.timer) bankWorkerPollStart();
+      if (fromPoll && c.done > prevDone) await bankPull(false);
+    } else if (fromPoll || prevActive) {
+      bankWorkerPollStop();
+      if (prevActive && w.run) {
+        await bankPull(false);
+        const parts = [];
+        if (c.done) parts.push(`${c.done} 家成功`);
+        if (c.paused) parts.push(`${c.paused} 家已暫停`);
+        if (c.failed) parts.push(`${c.failed} 家失敗`);
+        if (c.cancelled) parts.push(`${c.cancelled} 家已取消`);
+        if (parts.length) toast(`銀行同步完成：${parts.join('、')}`);
+      }
+    }
+    renderBank();
+    return data;
+  } catch (e) {
+    if (!quiet) { w.error = e?.message || String(e); renderBank(); }
+    if (fromPoll) bankWorkerPollStop();
+    return null;
+  }
+}
+async function bankWorkerSync(bank = '') {
+  const w = bankWork();
+  if (w.busy) return;
+  w.busy = true; w.error = ''; renderBank();
+  try {
+    const q = bank ? `?bank=${encodeURIComponent(bank)}` : '';
+    const res = await bankWorkerCall(`/sync${q}`, { method: 'POST' });
+    w.run = res.run || null;
+    w.dismissedRunId = '';
+    w.doneCount = bankRunCounts(w.run).done;
+    if (res.alreadyRunning) toast('已有銀行同步正在進行中');
+    else toast(bank ? `已排入同步：${w.run?.items?.[bank]?.name || bank}` : `已排入一鍵同步（${w.run?.banks?.length || 0} 家銀行）`);
+    if (bankRunActive(w.run)) bankWorkerPollStart();
+  } catch (e) {
+    w.error = e?.message || String(e);
+    toast(w.error);
+  } finally {
+    w.busy = false;
+    renderBank();
+  }
+}
+async function bankWorkerCancel() {
+  const w = bankWork();
+  try {
+    const res = await bankWorkerCall('/cancel', { method: 'POST' });
+    if (res.run) w.run = res.run;
+    if (!bankRunActive(w.run)) bankWorkerPollStop();
+    toast('已送出停止同步');
+  } catch (e) {
+    w.error = e?.message || String(e);
+    toast(w.error);
+  }
+  renderBank();
+}
+async function bankWorkerResume(bank, andSync) {
+  const w = bankWork();
+  try {
+    await bankWorkerCall(`/resume?bank=${encodeURIComponent(bank)}`, { method: 'POST' });
+    toast(bank === 'all' ? '已解除所有銀行暫停' : '已解除暫停');
+    await bankWorkerFetchStatus({ quiet: true });
+    if (andSync) await bankWorkerSync(bank === 'all' ? '' : bank);
+  } catch (e) {
+    w.error = e?.message || String(e);
+    toast(w.error);
+    renderBank();
+  }
+}
+async function bankCtbcApproveStart() {
+  const w = bankWork();
+  if (w.ctbcApprove) return;
+  w.ctbcApprove = true; w.error = '';
+  w.ctbcMsg = '正在連線中國信託…請在手機中信 App 按「確認」（約 2 分半）；若收到 Email 驗證碼，請在下方輸入四位數字。';
+  renderBank();
+  try {
+    const res = await bankWorkerCall('/sync?bank=ctbc&approve=1', { method: 'POST' });
+    const item = res?.results?.[0];
+    w.ctbcApprove = false; w.ctbcMsg = '';
+    if (item?.ok) {
+      await bankPull(false);
+      await bankWorkerFetchStatus({ quiet: true });
+      toast(`中國信託核准並同步完成（${item.accounts} 個帳戶、${item.tx} 筆明細）`);
+    } else {
+      w.error = item?.error || '中國信託核准未成功，請稍後再試';
+      toast(w.error);
+    }
+  } catch (e) {
+    w.ctbcApprove = false; w.ctbcMsg = '';
+    w.error = e?.message || String(e);
+    toast(w.error);
+  }
+  renderBank();
+}
+async function bankCtbcSendOtp(code) {
+  const clean = String(code || '').trim();
+  if (!/^\d{4}$/.test(clean)) { toast('請輸入四位數 Email 驗證碼'); return; }
+  const w = bankWork();
+  try {
+    await bankWorkerCall('/otp?bank=ctbc', { method: 'POST', body: clean, contentType: 'text/plain; charset=utf-8' });
+    w.ctbcMsg = '已送出四位數驗證碼，等待中國信託回應…';
+    toast('已送出驗證碼');
+  } catch (e) {
+    toast(e?.message || String(e));
+  }
+  renderBank();
+}
 function bankDayDiff(a, b) { const x = invDayNum(a), y = invDayNum(b); return x === null || y === null ? null : x - y; }
 // Each record's effect on each account (the same numbers the balances use), indexed by account.
 function bankIndex() {
@@ -495,9 +701,61 @@ function bankWhereHTML() {
   <p class="hint">如果電腦已經同步成功，這裡還是沒有資料：請在電腦執行 <code>node cli.mjs status</code>，看「雲端帳號」是否跟上面一樣。不一樣的話，執行 <code>node cli.mjs login</code> 改登入這個帳號，再執行 <code>node cli.mjs sync</code>。</p></div>`;
 }
 function bankSetupHTML() {
-  return `<div class="bank-setup"><b>還沒有銀行資料</b>${bankWhereHTML()}<p>銀行同步要在你的 Windows 電腦上執行一支小程式：它在電腦上登入銀行，讀取最近三個月的明細和餘額，再寫進你的帳小簿雲端，這一頁就會出現。銀行密碼只用 Windows 加密存在那台電腦，不會上傳。</p>
+  const hasW = !!bankWorkerUrl();
+  const workerBox = window.MozeSync?.isLoggedIn?.()
+    ? `<div class="bank-where"><b>雲端一鍵同步（Cloudflare Worker + Queues）</b><p class="hint">${hasW ? '已連結你的 Cloudflare Worker，按一下就能排程佇列逐家登入網銀同步全部 8 家銀行。' : '部署你自己的 Cloudflare Worker（<code>bank-agent/worker</code>）後，在手機或電腦上按一下就能自動登入銀行同步明細。'}</p><div class="bank-worker-btns">${hasW ? '<button type="button" class="primary bank-auto-btn" data-bank-sync-all>立即一鍵同步所有銀行</button><button type="button" class="ghost bank-adj" data-bank-worker-cfg>連線設定</button>' : '<button type="button" class="primary bank-auto-btn" data-bank-worker-cfg>設定雲端一鍵同步</button>'}</div></div>`
+    : '';
+  return `<div class="bank-setup"><b>還沒有銀行資料</b>${bankWhereHTML()}${workerBox}<p>銀行同步要在你的 Windows 電腦上執行一支小程式：它在電腦上登入銀行，讀取最近三個月的明細和餘額，再寫進你的帳小簿雲端，這一頁就會出現。銀行密碼只用 Windows 加密存在那台電腦，不會上傳。</p>
   <ol><li>安裝 Node.js 22 以上（nodejs.org）</li><li>下載帳小簿程式碼，在 <code>bank-agent</code> 資料夾執行 <code>npm install</code></li><li>執行 <code>node cli.mjs setup</code>，依提示登入雲端、輸入銀行帳密</li><li>執行 <code>node cli.mjs schedule</code> 設定每天自動同步</li></ol>
   <p class="hint">目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行、星展銀行（聯邦、台新、永豐、台北富邦、國泰世華需在電腦上手動完成登入驗證，不會每天自動同步）。詳細說明在 <a href="https://github.com/gshihwei/myMoze/blob/main/bank-agent/README.md" target="_blank" rel="noopener noreferrer">bank-agent/README.md</a>。</p></div>`;
+}
+// Live Cloudflare Queues progress panel + CTBC inline approval panel.
+function bankRunHTML() {
+  const w = bankWork(), run = w.run, active = bankRunActive(run);
+  const showRun = !!run && (active || run.id !== w.dismissedRunId);
+  const ctbcBox = w.ctbcApprove
+    ? `<div class="bank-run bank-ctbc-box"><div class="bank-run-head"><b>中國信託裝置核准</b></div><p class="hint">${esc(w.ctbcMsg)}</p><div class="bank-otp-row"><input id="bankCtbcOtp" type="text" inputmode="numeric" maxlength="4" placeholder="Email 四位數驗證碼" aria-label="Email 四位數驗證碼"><button type="button" class="primary bank-auto-btn" data-bank-ctbc-otp>送出驗證碼</button></div></div>`
+    : '';
+  const errBox = w.error ? `<div class="bank-run"><div class="bank-err">${esc(w.error)}</div></div>` : '';
+  if (!showRun) return ctbcBox + errBox;
+  const c = bankRunCounts(run), pct = c.total ? Math.round((c.finished / c.total) * 100) : 0;
+  const rows = (run.banks || []).map(k => {
+    const it = run.items?.[k] || { name: k, state: 'queued', phase: 'queued' };
+    const stCls = it.state === 'done' ? 'ok' : it.state === 'running' ? 'run' : it.state === 'paused' || it.state === 'error' ? 'err' : 'wait';
+    const note = (it.state === 'error' || it.state === 'paused' || it.phase === 'waiting_quota') && it.error ? `<small class="bank-run-err">${esc(it.error)}</small>` : '';
+    return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(it.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(bankPhaseLabel(it))}</span></div>${note}</div>`;
+  }).join('');
+  const actBtn = active
+    ? '<button type="button" class="ghost bank-adj" data-bank-cancel>停止</button>'
+    : '<button type="button" class="ghost" data-bank-run-dismiss aria-label="關閉進度">關閉</button>';
+  return `${ctbcBox}${errBox}<div class="bank-run"><div class="bank-run-head"><div><b>${active ? '正在同步銀行…' : '最近一次同步結果'}</b><small>進度 ${c.finished}/${c.total}（Cloudflare Queues 逐家執行）</small></div>${actBtn}</div><div class="bank-run-bar"><span style="width:${pct}%"></span></div><div class="bank-run-list">${rows}</div></div>`;
+}
+function bankWorkerSetupHTML() {
+  const w = bankWork(), url = bankWorkerUrl(), tok = bankWorkerToken(), st = w.status;
+  const configured = Array.isArray(st?.configured) ? st.configured : [];
+  const bankMap = st?.banks || {};
+  const pausedList = Object.entries(bankMap).filter(([, v]) => v?.paused);
+  const statusCard = st
+    ? `<div class="bank-where"><b>已連線到 Worker</b><small>已設定銀行（${configured.length} 家）：${configured.length ? esc(configured.map(k => bankMap[k]?.name || k).join('、')) : '尚未設定任何銀行 Secrets'}</small>${pausedList.length ? `<div class="bank-err">目前暫停：${esc(pausedList.map(([, v]) => v.name).join('、'))} <button type="button" class="ghost bank-adj" data-bank-resume="all">全部解除暫停</button></div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-sync-all${!configured.length || bankRunActive(w.run) ? ' disabled' : ''}>立即一鍵同步全部</button>${bankMap.ctbc?.configured ? '<button type="button" class="ghost bank-adj" data-bank-ctbc-approve>核准中信裝置</button>' : ''}</div></div>`
+    : '';
+  return `<div class="recon-sheet">${sheetHead('雲端一鍵同步設定', '<button type="button" class="ghost" data-bank-worker-back>返回</button>')}<div class="recon-list notice-list"><div class="bank-setup">
+    <p class="hint">連結你自己部署的 Cloudflare Worker（<code>bank-agent/worker</code>）。銀行帳密只存在你自己的 Cloudflare Secrets，帳小簿不會儲存銀行密碼。網址會隨「偏好同步」同步到你的手機與電腦。</p>
+    ${w.error ? `<div class="bank-err">${esc(w.error)}</div>` : ''}
+    ${statusCard}
+    <div class="bank-worker-form">
+      <label class="bank-wf"><span>Worker 網址</span><input id="bankWorkerUrlIn" type="url" placeholder="https://zxb-bank-agent.你的子網域.workers.dev" value="${esc(url)}"></label>
+      <label class="bank-wf"><span>存取權杖（選填）</span><input id="bankWorkerTokIn" type="password" autocomplete="off" placeholder="留空則自動使用帳小簿雲端登入驗證" value="${esc(tok)}"></label>
+      <div class="bank-worker-btns">
+        <button type="button" class="primary bank-auto-btn" data-bank-worker-save>儲存並測試連線</button>
+        ${url ? '<button type="button" class="ghost" data-bank-worker-clear>清除設定</button>' : ''}
+      </div>
+    </div>
+    <div class="bank-where"><b>首次部署步驟（個人 Cloudflare 免費方案）</b><ol>
+      <li>在 <code>bank-agent/worker</code> 執行 <code>npx wrangler queues create zxb-bank-sync</code></li>
+      <li>用 <code>wrangler secret put</code> 設定帳小簿雲端帳號與各銀行帳密（支援全部 8 家，設幾家就自動同步幾家）</li>
+      <li>執行 <code>npx wrangler deploy</code>，將產生的 <code>https://….workers.dev</code> 網址貼在上方</li>
+    </ol><p class="hint">詳細說明見 <a href="https://github.com/gshihwei/myMoze/blob/main/bank-agent/worker/README.md" target="_blank" rel="noopener noreferrer">bank-agent/worker/README.md</a>。</p></div>
+  </div></div></div>`;
 }
 // 「對應到…」 button for an unmapped bank account (or one of its cards).
 function bankSugHTML(f, b) {
@@ -670,25 +928,44 @@ function bankPut(el, s, view, html) {
   el.innerHTML = html; el.__bankHtml = html; el.__bankView = view; s.scroll = null;
   const next = el.querySelector?.('.recon-list'); if (next) next.scrollTop = top;
 }
+function bankHeadRightHTML() {
+  if (!window.MozeSync?.isLoggedIn?.()) return '';
+  const hasW = !!bankWorkerUrl(), w = bankWork(), active = bankRunActive(w.run), c = bankRunCounts(w.run);
+  if (!hasW) return '<span class="bank-head-acts"><button type="button" class="ghost bank-adj" data-bank-worker-cfg>一鍵同步</button><button type="button" class="ghost" data-bank-refresh>重新整理</button></span>';
+  const label = w.busy ? '排隊中…' : active ? `同步中 ${c.finished}/${c.total}` : '一鍵同步';
+  return `<span class="bank-head-acts"><button type="button" class="primary bank-sync-all" data-bank-sync-all${w.busy || active ? ' disabled' : ''}>${label}</button><button type="button" class="ghost" data-bank-worker-cfg title="雲端一鍵同步設定">設定</button><button type="button" class="ghost" data-bank-refresh>重新整理</button></span>`;
+}
 function bankViewHTML(s) {
   const feeds = bankFeeds(), ix = bankIndex();
+  if (s.workerCfg) return ['worker-cfg', bankWorkerSetupHTML()];
   if (s.link) { const i = bankItemById(s.link); if (i?.a) return ['link:' + s.link, bankLinkHTML(i, ix)]; s.link = null; }
-  const head = sheetHead('銀行同步', window.MozeSync?.isLoggedIn?.() ? '<button type="button" class="ghost" data-bank-refresh>重新整理</button>' : '');
-  if (!feeds.length) return ['setup', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${bankSetupHTML()}</div></div>`];
-  const fut = acctFuture(), allRaw = bankItems(ix);
+  const head = sheetHead('銀行同步', bankHeadRightHTML()), runHtml = bankRunHTML();
+  if (!feeds.length) return ['setup', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${runHtml}${bankSetupHTML()}</div></div>`];
+  const fut = acctFuture(), allRaw = bankItems(ix), hasW = !!bankWorkerUrl(), w = bankWork(), running = bankRunActive(w.run) || w.busy;
   if (s.bank && !feeds.some(f => f.source === s.bank)) s.bank = '';
   const byBank = l => (s.bank ? l.filter(i => i.f.source === s.bank) : l);
   const all = byBank(allRaw), todo = byBank(bankTodo(allRaw)), done = byBank(allRaw.filter(i => i.t)), skip = byBank(allRaw.filter(i => i.skip && !i.t)), unmapped = all.filter(i => !i.a).length;
-  const opened = bankOpened(), heads = feeds.map(f => { const shut = !opened.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
-    return `<div class="bank-feed${shut ? ' shut' : ''}"><button type="button" class="bank-head" data-bank-fold="${esc(f.source)}" aria-expanded="${!shut}"><span class="bank-caret" aria-hidden="true"></span><b>${esc(f.name)}</b><small>${f.ok ? `${bankAge(f.at)} 同步` : `上次成功 ${bankAge(f.okAt) || '—'}`}</small></button>
-    ${f.ok ? '' : `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}</div>`}
-    ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`; }).join('');
+  const opened = bankOpened(), heads = feeds.map(f => {
+    const shut = !opened.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
+    const wst = w.status?.banks?.[f.source], isPaused = !!wst?.paused;
+    const oneBtn = hasW ? `<button type="button" class="ghost bank-one-btn" data-bank-sync-one="${esc(f.source)}"${running ? ' disabled' : ''} title="只同步${esc(f.name)}">同步</button>` : '';
+    const errActs = hasW ? [
+      isPaused ? `<button type="button" class="ghost bank-adj" data-bank-resume-sync="${esc(f.source)}">解除暫停並同步</button>` : '',
+      f.source === 'ctbc' && (f.need || isPaused) ? '<button type="button" class="ghost bank-adj" data-bank-ctbc-approve>核准中信裝置</button>' : '',
+    ].filter(Boolean).join(' ') : '';
+    const errHtml = !f.ok
+      ? `<div class="bank-err">${f.need ? '需要你處理：' : '同步失敗：'}${esc(f.error || '')}${errActs ? `<div class="bank-err-acts">${errActs}</div>` : ''}</div>`
+      : isPaused ? `<div class="bank-err">Worker 已暫停自動登入此銀行。${errActs ? `<div class="bank-err-acts">${errActs}</div>` : ''}</div>` : '';
+    return `<div class="bank-feed${shut ? ' shut' : ''}"><div class="bank-head-row"><button type="button" class="bank-head" data-bank-fold="${esc(f.source)}" aria-expanded="${!shut}"><span class="bank-caret" aria-hidden="true"></span><b>${esc(f.name)}</b><small>${f.ok ? `${bankAge(f.at)} 同步` : `上次成功 ${bankAge(f.okAt) || '—'}`}</small></button>${oneBtn}</div>
+    ${errHtml}
+    ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`;
+  }).join('');
   const list = bankNewest(s.tab === 'done' ? done : s.tab === 'skip' ? skip : s.tab === 'all' ? all : todo);
   const tabs = `<div class="entry-tabs">${[['todo', `待處理 ${todo.length || ''}`], ['done', `已對應 ${done.length || ''}`], ['skip', `已略過 ${skip.length || ''}`], ['all', `全部明細 ${all.length || ''}`]].map(([k, l]) => `<button type="button" data-bank-tab="${k}" class="${k === s.tab ? 'active' : ''}">${l}</button>`).join('')}</div>`;
   const bankBar = feeds.length > 1 ? `<div class="bank-filter">${[['', '全部銀行'], ...feeds.map(f => [f.source, f.name])].map(([k, l]) => `<button type="button" data-bank-src-filter="${esc(k)}" class="${(s.bank || '') === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>` : '';
   const ready = s.tab === 'todo' ? todo.filter(i => bankClassify(i, ix).ready) : [];
   const hint = s.tab === 'todo' ? `<p class="hint">同一個帳戶、金額相同、前後 3 天內只有一筆的記錄，會自動對應。${unmapped ? `還有 ${unmapped} 筆明細的帳戶沒有對應，請先在上面選擇帳小簿帳戶。` : ''}</p>${ready.length ? `<div class="bank-auto-bar"><span>已辨識 <b>${ready.length}</b> 筆可一鍵入帳</span><button type="button" class="primary bank-auto-btn" data-bank-apply-all>全部一鍵入帳</button></div>` : ''}` : '';
-  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${heads}${tabs}${bankBar}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
+  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${runHtml}${heads}${tabs}${bankBar}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
 }
 function bankListTop() { return document.querySelector?.('#bankBg .recon-list')?.scrollTop || 0; }
 // Banks expanded on this device (default collapsed), kept in localStorage only.
@@ -703,10 +980,11 @@ async function bankPull(manual) {
   return true;
 }
 async function openBank() {
-  const bg = sheetEl('bankBg'); bg.hidden = false; bg.__bankView = null; const s = bankSt(); s.link = null; s.scroll = null; s.listScroll = null; if (!s.picked) s.tab = bankAnyMapped() ? 'todo' : 'all';
+  const bg = sheetEl('bankBg'); bg.hidden = false; bg.__bankView = null; const s = bankSt(); s.link = null; s.workerCfg = false; s.scroll = null; s.listScroll = null; if (!s.picked) s.tab = bankAnyMapped() ? 'todo' : 'all';
   const n = bankAutoMatch(); if (n) { await save(); render(); toast(`已自動對應 ${n} 筆銀行明細`); }
   renderBank();
-  // fetch what the computer program wrote since the last sync
+  if (bankWorkerUrl() && window.MozeSync?.isLoggedIn?.()) bankWorkerFetchStatus({ quiet: true });
+  // fetch what the computer program or worker wrote since the last sync
   if (await bankPull(false)) { if (!s.picked) s.tab = bankAnyMapped() ? 'todo' : 'all'; renderBank(); }
 }
 // 通知中心: failed syncs and rows still to record.
@@ -726,6 +1004,33 @@ document.addEventListener('click', async e => {
   if ((b = c('[data-bank-tab]'))) { s.tab = b.dataset.bankTab; s.picked = true; s.scroll = null; s.listScroll = null; renderBank(); return; }
   if ((b = c('[data-bank-src-filter]'))) { s.bank = b.dataset.bankSrcFilter || ''; s.scroll = null; s.listScroll = null; renderBank(); return; }
   if ((b = c('[data-bank-refresh]'))) { const label = b.textContent; b.disabled = true; b.textContent = '更新中…'; try { if (await bankPull(true)) toast('已更新銀行資料'); } finally { b.disabled = false; b.textContent = label; } renderBank(); return; }
+  if (c('[data-bank-worker-cfg]')) { s.workerCfg = true; s.link = null; bankWork().error = ''; renderBank(); if (bankWorkerUrl()) bankWorkerFetchStatus({ quiet: false }); return; }
+  if (c('[data-bank-worker-back]')) { s.workerCfg = false; renderBank(); return; }
+  if (c('[data-bank-worker-save]')) {
+    const u = document.getElementById('bankWorkerUrlIn')?.value || '', t = document.getElementById('bankWorkerTokIn')?.value || '';
+    try {
+      const clean = bankWorkerUrlSave(u); bankWorkerTokenSave(t);
+      bankWork().error = '';
+      if (clean) {
+        const st = await bankWorkerFetchStatus({ quiet: false });
+        if (st) toast(`已連線到 Worker（${st.configured?.length || 0} 家銀行可用）`);
+      } else { bankWork().status = null; bankWork().run = null; bankWorkerPollStop(); toast('已清除 Worker 設定'); }
+    } catch (err) { bankWork().error = err?.message || String(err); toast(bankWork().error); }
+    renderBank(); return;
+  }
+  if (c('[data-bank-worker-clear]')) {
+    bankWorkerUrlSave(''); bankWorkerTokenSave(''); bankWorkerPollStop();
+    Object.assign(bankWork(), { status: null, run: null, error: '', dismissedRunId: '' });
+    toast('已清除 Worker 設定'); renderBank(); return;
+  }
+  if (c('[data-bank-sync-all]')) { s.workerCfg = false; await bankWorkerSync(''); return; }
+  if ((b = c('[data-bank-sync-one]'))) { await bankWorkerSync(b.dataset.bankSyncOne); return; }
+  if (c('[data-bank-cancel]')) { await bankWorkerCancel(); return; }
+  if (c('[data-bank-run-dismiss]')) { const w = bankWork(); w.dismissedRunId = w.run?.id || ''; w.error = ''; renderBank(); return; }
+  if ((b = c('[data-bank-resume]'))) { await bankWorkerResume(b.dataset.bankResume, false); return; }
+  if ((b = c('[data-bank-resume-sync]'))) { await bankWorkerResume(b.dataset.bankResumeSync, true); return; }
+  if (c('[data-bank-ctbc-approve]')) { s.workerCfg = false; await bankCtbcApproveStart(); return; }
+  if (c('[data-bank-ctbc-otp]')) { await bankCtbcSendOtp(document.getElementById('bankCtbcOtp')?.value || ''); return; }
   if ((b = c('[data-bank-sug]'))) { const f = bankFeeds().find(x => x.source === b.dataset.bankSrc); if (f && acct(b.dataset.bankTo)) { bankMap(b.dataset.bankSug, b.dataset.bankTo, f); const n = bankAutoMatch(); await save(); render(); toast(n ? `已對應，並自動對應 ${n} 筆明細` : '已對應'); } renderBank(); return; }
   if ((b = c('[data-bank-adj]'))) {
     const f = bankFeeds().find(x => x.source === b.dataset.bankSrc), bk = f?.accounts.find(x => x.id === b.dataset.bankAdj), a = bk && bankLinked(bk.id), d = a ? bankDiff(a, bk) : null;

@@ -729,6 +729,17 @@ html[data-theme="light"][data-framed] body::before{color:#171f26}
 :root[data-theme="light"] .bank-act .bank-apply{border:1px solid #4d8fd6;color:#0063cc}
 :root[data-theme="light"] .bank-filter button.active{border-color:#4d8fd6;background:rgba(68,138,212,0.16);color:#0063cc}
 :root[data-theme="light"] .bank-inv-btn.exact{border-color:#4d8fd6;color:#0063cc}
+:root[data-theme="light"] .bank-one-btn{color:#0063cc}
+:root[data-theme="light"] .bank-run{background:#f2f5f7;border:1px solid rgba(68,138,212,0.35)}
+:root[data-theme="light"] .bank-run-bar{background:rgba(15,23,32,0.12)}
+:root[data-theme="light"] .bank-run-bar>span{background:#4d8fd6}
+:root[data-theme="light"] .bank-run-pill.wait{background:rgba(15,23,32,0.12)}
+:root[data-theme="light"] .bank-run-pill.run{background:#eef1f5;color:#0063cc}
+:root[data-theme="light"] .bank-run-pill.ok{background:#f1f7f3;color:#62913b}
+:root[data-theme="light"] .bank-run-pill.err{background:#f6f1f2;color:#352024}
+:root[data-theme="light"] .bank-run-err{color:#352024}
+:root[data-theme="light"] .bank-worker-form{background:#f2f5f7}
+:root[data-theme="light"] .bank-wf input,:root[data-theme="light"] .bank-otp-row input{background:#f4f6f8;border:1px solid #eaeff3;color:#141b22}
 :root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color]){background:#f4f6f8;border:1px solid #eaeff3;color:#141b22}
 :root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color])::placeholder{color:#72889b}
 :root[data-theme="light"] .setting input:not([type=checkbox]):not([type=radio]):not([type=color]):hover{border-color:#466580}

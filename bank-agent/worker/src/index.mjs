@@ -1,19 +1,18 @@
-// 帳小簿銀行同步（Cloudflare Worker 版）— the cron counterpart of `node cli.mjs sync --auto` for the banks that log in
-// (玉山 esun, 星展 dbs, 中信 ctbc, and — not yet tried against the real banks — 永豐 sinopac, 台新 taishin, 台北富邦
-// fubon, 聯邦 ubot, 國泰世華 cathay, see auto-login.mjs). The web banks log in through Cloudflare Browser Run, 中信 calls
-// its mobile-banking API directly; all use the same connectors as the computer version (bank-agent/lib), and writes the same hidden feed record (categories/__bank_<bank>__) into the
-// user's own 帳小簿 cloud data, so the app's 「銀行同步」 page needs no change.
+// 帳小簿銀行同步（Cloudflare Worker 版）— 由帳小簿 App「銀行同步」頁面一鍵觸發，透過 Cloudflare Queues 逐家同步
+// 全部 8 家銀行（玉山 esun、星展 dbs、中信 ctbc、永豐 sinopac、台新 taishin、台北富邦 fubon、聯邦 ubot、國泰世華 cathay）。
+// 網銀透過 Cloudflare Browser Run 登入，中信直接呼叫行動銀行 API；全部沿用電腦版連接器（bank-agent/lib），
+// 並將結果寫回同一份帳小簿雲端資料（categories/__bank_<bank>__）。
 //
-//   cron (wrangler.jsonc)          sync every bank in ZXB_BANKS
-//   POST /sync[?bank=esun][&full=1] sync now and answer with a summary (no transactions)      ┐ need
-//   POST /sync?bank=ctbc&approve=1  also wait for 中信's App approval or e-mail code (node approve-ctbc.mjs does this)
-//   POST /otp?bank=ctbc             body: the four-digit e-mail code the waiting sync needs
-//   POST /resume?bank=esun          clear the pause set after the bank refused the password     │ Authorization:
-//   GET  /status                    paused banks and the last result of each                    ┘ Bearer <ZXB_SYNC_TOKEN>
+//   POST /sync[?bank=esun][&full=1]  排入 Cloudflare Queue 背景逐家同步（回傳 202 與 run 進度）  ┐ 支援兩種驗證：
+//   POST /sync?bank=ctbc&approve=1   即時等待中信 App 核准或 Email 四位數驗證碼（不進 Queue）    │ 1) 帳小簿 Supabase JWT（自動核對 ZXB_EMAIL）
+//   POST /cancel                     取消進行中的 Queue 同步（剩餘排隊中的銀行不再執行）         │ 2) Authorization: Bearer <ZXB_SYNC_TOKEN>
+//   POST /otp?bank=ctbc              body：等待中的中信同步所需的四位數 Email 驗證碼              │
+//   POST /resume?bank=<銀行|all>     解除因帳密被拒或需確認而設的暫停狀態                         │
+//   GET  /status                     已設定銀行、暫停狀態、上次結果與目前 Queue 同步進度          ┘
 //
-// Secrets (wrangler secret put): ZXB_EMAIL, ZXB_PASSWORD, ZXB_SUPABASE_URL, ZXB_SUPABASE_KEY, ZXB_ESUN_USERID,
-// ZXB_ESUN_ACCOUNT, ZXB_ESUN_PASSWORD, ZXB_DBS_ACCOUNT, ZXB_DBS_PASSWORD, ZXB_CTBC_USERID, ZXB_CTBC_ACCOUNT,
-// ZXB_CTBC_PASSWORD and, for the HTTP routes, ZXB_SYNC_TOKEN.
+// Secrets（wrangler secret put）：ZXB_EMAIL、ZXB_PASSWORD、ZXB_SUPABASE_URL、ZXB_SUPABASE_KEY、各銀行帳密
+// （ZXB_<銀行>_USERID / ACCOUNT / PASSWORD），以及選用的 ZXB_SYNC_TOKEN（供命令列／approve-ctbc.mjs 使用）。
+import { timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { createCathay } from '../../lib/cathay.mjs';
 import { createCtbc } from '../../lib/ctbc.mjs';
 import { createDbs } from '../../lib/dbs.mjs';
@@ -31,32 +30,67 @@ import { browserRunLauncher } from './browser.mjs';
 function threeFields(bank) {
   return [['userId', `ZXB_${bank}_USERID`], ['account', `ZXB_${bank}_ACCOUNT`], ['password', `ZXB_${bank}_PASSWORD`]];
 }
-const BANKS = {
+export const BANKS = {
   esun: { name: '玉山銀行', fields: [['userId', 'ZXB_ESUN_USERID'], ['account', 'ZXB_ESUN_ACCOUNT'], ['password', 'ZXB_ESUN_PASSWORD']], create: createEsun },
   dbs: { name: '星展銀行', fields: [['account', 'ZXB_DBS_ACCOUNT'], ['password', 'ZXB_DBS_PASSWORD']], create: createDbs },
   ctbc: { name: '中國信託', fields: [['userId', 'ZXB_CTBC_USERID'], ['account', 'ZXB_CTBC_ACCOUNT'], ['password', 'ZXB_CTBC_PASSWORD']], create: createCtbc },
-  // These need a picture code or a confirmed click: auto-login.mjs does it with Workers AI.
+  // 需處理圖形驗證碼或確認登入的 5 家網銀（沿用現有 auto-login.mjs 掛點）
   sinopac: { name: '永豐銀行', fields: threeFields('SINOPAC'), create: createSinopac },
   taishin: { name: '台新銀行', fields: threeFields('TAISHIN'), create: createTaishin },
   fubon: { name: '台北富邦銀行', fields: threeFields('FUBON'), create: createFubon },
   ubot: { name: '聯邦銀行', fields: threeFields('UBOT'), create: createUbot },
   cathay: { name: '國泰世華銀行', fields: threeFields('CATHAY'), create: createCathay },
 };
-// Error codes that mean the bank refused the id or password (as in cli.mjs): stop logging in until /resume.
+export const ALL_BANK_IDS = Object.keys(BANKS);
+
+// 比照 all-set-tw：兩家瀏覽器型銀行之間間隔 20 秒，避免撞上 Browser Run 啟動頻率或並發上限；純 API 銀行間隔 2 秒。
+export const BROWSER_CHAIN_DELAY_S = 20;
+export const API_CHAIN_DELAY_S = 2;
+export const CAPACITY_RETRY_DELAY_S = 30;
+export const MAX_CAPACITY_RETRIES = 3;
+export const STALE_RUN_MS = 15 * 60_000;
+const RUN_KEY = 'run:current';
+const RUN_TTL_S = 60 * 60;
+
+// 預設允許帳小簿官方站台與本機開發呼叫，額外網域透過 ZXB_ALLOWED_ORIGINS（逗號分隔）加入。
+export const DEFAULT_ORIGINS = ['https://gshihwei.github.io'];
+export function allowOrigin(origin, extra = '') {
+  const o = String(origin || '').trim();
+  if (!o) return '';
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(o)) return o;
+  const list = [...DEFAULT_ORIGINS, ...String(extra || '').split(',').map(x => x.trim()).filter(Boolean)];
+  return list.includes(o) ? o : '';
+}
+
+// 帳密被銀行拒絕的錯誤代碼：立即暫停該銀行，避免網銀被鎖住，直到呼叫 POST /resume。
 const LOGIN_REJECTED = new Set(['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN', 'CTBC_LOGIN_FAILED']);
-// auto-login.mjs could not tell what the bank answered: never send the password again until the user has checked.
 const UNKNOWN_LOGIN = 'AUTO_LOGIN_UNKNOWN';
-// 中信 asks for something only the user can do (approve in the App, e-mail code, new password): stop as well, so the
-// cron does not send a new approval request to the phone every day.
+// 中信需要使用者核准或改密碼：同樣暫停，避免重複觸發通知。
 const NEEDS_USER_FIRST = new Set(['CTBC_TWO_STAGE', 'CTBC_VERIFY_IN_APP', 'CTBC_PASSWORD_CHANGE', 'CTBC_VERIFICATION_EXPIRED']);
-const LOCK_KEY = 'lock', LOCK_TTL_S = 30 * 60;
-const pausedKey = bank => `paused:${bank}`, statusKey = bank => `status:${bank}`;
+const pausedKey = bank => `paused:${bank}`;
+const statusKey = bank => `status:${bank}`;
+const otpKey = bank => `otp:${bank}`;
 
 const log = line => console.log(line);
 
-function configuredBanks(env) {
-  return String(env.ZXB_BANKS || '').split(',').map(s => s.trim()).filter(k => BANKS[k]);
+export function hasBankSecrets(env, bank) {
+  const b = BANKS[bank];
+  return !!b && b.fields.every(([, key]) => !!String(env?.[key] || '').trim());
 }
+
+// ZXB_BANKS 留空或填 "all" 時，自動偵測所有已設定完整 Secrets 的銀行（最多全部 8 家）；
+// 有明確填寫清單時則依指定順序同步。
+export function configuredBanks(env) {
+  const raw = String(env?.ZXB_BANKS || '').trim();
+  if (!raw || raw.toLowerCase() === 'all') return ALL_BANK_IDS.filter(k => hasBankSecrets(env, k));
+  const out = [];
+  for (const s of raw.split(',')) {
+    const k = s.trim();
+    if (BANKS[k] && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
 function bankConfig(env, bank) {
   const cfg = {};
   for (const [k, key] of BANKS[bank].fields) {
@@ -67,19 +101,26 @@ function bankConfig(env, bank) {
   return cfg;
 }
 
-// 中信 knows the Worker as one phone: the made-up device code and the bank's seed must be the same on every run, so they
-// are kept in KV (one per login; changing the account starts a new device, as `cli.mjs add ctbc` does).
+// 中信將 Worker 視為一台固定裝置：deviceCode 與 seed 存在 KV（依帳號雜湊區分）。
 async function bankDevice(env, bank, cfg) {
   if (bank !== 'ctbc') return { cfg, options: {} };
   const key = `device:${bank}:${sha256Hex(`${cfg.userId}\n${cfg.account}`).slice(0, 16)}`;
   let device = JSON.parse((await env.STATE.get(key)) || '{}');
-  return { cfg: { ...cfg, ...device }, options: { onDevice: async d => { device = { ...device, ...d }; await env.STATE.put(key, JSON.stringify(device)); } } };
+  return {
+    cfg: { ...cfg, ...device },
+    options: {
+      onDevice: async d => {
+        device = { ...device, ...d };
+        await env.STATE.put(key, JSON.stringify(device));
+      },
+    },
+  };
 }
 
-// 中信 asks a new device to be approved once. Only a manual /sync?approve=1 waits for it (the cron has no one to ask):
-// App approval is polled every APPROVE_POLL_MS (the connector asks up to 8 times); an e-mail code arrives through /otp.
-const APPROVE_POLL_MS = 20_000, OTP_WAIT_MS = 180_000, OTP_POLL_MS = 3_000;
-const otpKey = bank => `otp:${bank}`;
+// 中信新裝置一次性核准：僅在手動 POST /sync?bank=ctbc&approve=1 時等待 App 確認或 /otp 傳入的四位數驗證碼。
+const APPROVE_POLL_MS = 20_000;
+const OTP_WAIT_MS = 180_000;
+const OTP_POLL_MS = 3_000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function approver(env, bank) {
   return {
@@ -91,12 +132,12 @@ function approver(env, bank) {
         if (code) { await env.STATE.delete(otpKey(bank)); return code; }
         await sleep(OTP_POLL_MS);
       }
-      throw new NeedUserError('沒有收到中國信託的 Email 驗證碼，請重新執行 node approve-ctbc.mjs。', 'CTBC_VERIFICATION_EXPIRED');
+      throw new NeedUserError('沒有收到中國信託的 Email 驗證碼，請重新執行核准流程。', 'CTBC_VERIFICATION_EXPIRED');
     },
   };
 }
 
-async function cloud(env) {
+async function defaultCloud(env) {
   const url = String(env.ZXB_SUPABASE_URL || ''), key = String(env.ZXB_SUPABASE_KEY || '');
   if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url) || !key) throw new Error('ZXB_SUPABASE_URL／ZXB_SUPABASE_KEY 沒有設定或格式不對（和 js/sync-config.js 的 url、publishableKey 相同）');
   if (!env.ZXB_EMAIL || !env.ZXB_PASSWORD) throw new Error('還沒設定帳小簿雲端帳號：請執行 wrangler secret put ZXB_EMAIL 與 ZXB_PASSWORD');
@@ -105,92 +146,436 @@ async function cloud(env) {
   return supa;
 }
 
-async function syncBank(env, supa, bank, { full = false, approve = false } = {}) {
+// 驗證帳小簿 App 帶上來的 Supabase Access Token（JWT），並確認登入者就是此 Worker 專屬的 ZXB_EMAIL。
+async function defaultVerifySupabaseJwt(token, env) {
+  const url = String(env.ZXB_SUPABASE_URL || ''), key = String(env.ZXB_SUPABASE_KEY || ''), owner = String(env.ZXB_EMAIL || '').trim().toLowerCase();
+  if (!token || !owner || !/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url) || !key) return false;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10_000);
+  try {
+    const r = await fetch(`${url}/auth/v1/user`, {
+      headers: { apikey: key, authorization: `Bearer ${token}` },
+      signal: ctl.signal,
+    });
+    if (!r.ok) return false;
+    const data = await r.json().catch(() => null);
+    return typeof data?.email === 'string' && data.email.trim().toLowerCase() === owner;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 常數時間比對靜態 ZXB_SYNC_TOKEN，不符時再驗證 Supabase JWT。
+async function authorized(request, env, verifyJwt) {
+  const got = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  if (!got) return false;
+  const want = String(env.ZXB_SYNC_TOKEN || '');
+  if (want.length >= 24) {
+    const enc = new TextEncoder();
+    const [a, b] = await Promise.all([got, want].map(s => crypto.subtle.digest('SHA-256', enc.encode(s))));
+    const eq = typeof crypto.subtle?.timingSafeEqual === 'function'
+      ? crypto.subtle.timingSafeEqual(a, b)
+      : nodeTimingSafeEqual(new Uint8Array(a), new Uint8Array(b));
+    if (eq) return true;
+  }
+  return verifyJwt(got, env);
+}
+
+async function defaultSyncBank(env, supa, bank, { full = false, approve = false, onPhase } = {}) {
   const b = BANKS[bank];
-  // asking to approve is the user saying they are ready: lift the pause and drop any old code
   if (approve) await Promise.all([env.STATE.delete(pausedKey(bank)), env.STATE.delete(otpKey(bank))]);
-  let result, error, needUser = false;
+  let result, error = '', errorCode = '', needUser = false, paused = false;
   if (await env.STATE.get(pausedKey(bank))) {
-    // Banks lock online banking after a few wrong passwords: one refusal stops the cron until the user says it is fixed.
-    error = `${b.name}上次登入被銀行拒絕或需要你先處理，為了避免網銀被鎖住，已暫停自動登入。確認可以登入後（密碼改過要用 wrangler secret put 更新），再呼叫 POST /resume?bank=${bank}。`;
-    needUser = true; log(`${b.name}：已暫停`);
+    error = `${b.name}上次登入被銀行拒絕或需要你先處理，為了避免網銀被鎖住，已暫停自動登入。確認可以登入後再解除暫停重試。`;
+    needUser = true;
+    paused = true;
+    log(`${b.name}：已暫停`);
   } else {
     log(`${b.name}：開始同步${full ? '（分批回查最久紀錄）' : ''}`);
+    await onPhase?.('login');
     try {
       const { cfg, options } = await bankDevice(env, bank, bankConfig(env, bank));
-      const connector = b.create({ log, full, launch: browserRunLauncher(env), onRaw: raw => { if (raw?.diag) log(`${b.name} 診斷：${JSON.stringify(raw.diag)}`); }, ...options, ...(LOGIN_SPECS[bank] ? { autoLogin: autoLogin(env, bank) } : {}), ...(approve ? { interact: approver(env, bank) } : {}) });
+      const connector = b.create({
+        log,
+        full,
+        launch: browserRunLauncher(env),
+        onRaw: raw => { if (raw?.diag) log(`${b.name} 診斷：${JSON.stringify(raw.diag)}`); },
+        ...options,
+        ...(LOGIN_SPECS[bank] ? { autoLogin: autoLogin(env, bank) } : {}),
+        ...(approve ? { interact: approver(env, bank) } : {}),
+      });
       result = await connector.sync(cfg);
     } catch (e) {
-      error = e?.message || String(e); needUser = !!e?.needUser;
-      // the computer version's advice (approve from the terminal) cannot help here: the Worker is its own device
-      if (e?.code === 'CTBC_TWO_STAGE') error = '中國信託要求在 App 或 Email 確認 Worker 這個登入裝置：請在 bank-agent/worker 執行 node approve-ctbc.mjs。';
+      error = e?.message || String(e);
+      errorCode = String(e?.code || '');
+      needUser = !!e?.needUser;
+      if (e?.code === 'CTBC_TWO_STAGE') error = '中國信託要求在 App 或 Email 確認 Worker 這個登入裝置：請在銀行同步頁點「核准中信裝置」，或在電腦執行 node approve-ctbc.mjs。';
       if (LOGIN_REJECTED.has(e?.code) || NEEDS_USER_FIRST.has(e?.code) || e?.code === UNKNOWN_LOGIN) {
         await env.STATE.put(pausedKey(bank), new Date().toISOString());
-        error += `\n為了避免網銀被鎖住，Worker 之後不會再自動登入${b.name}，直到呼叫 POST /resume?bank=${bank}。`;
+        paused = true;
+        error += `\n為了避免網銀被鎖住，Worker 之後不會再自動登入${b.name}，直到解除暫停。`;
       }
     }
   }
-  // update() may call the builder again after a version conflict: buildFeed is pure, so that is safe.
-  await supa.update('categories', feedId(bank), prev => buildFeed(prev, { source: bank, name: b.name, result, error, needUser, full }));
-  const status = { at: new Date().toISOString(), ok: !!result, error: error || '', needUser, accounts: result?.accounts.length ?? 0, tx: result?.tx.length ?? 0 };
+  // Browser Run 暫時額度不足（429）且尚未重試完時，不在這裡蓋掉上次成功的雲端狀態，留給 Queue 重試。
+  if (errorCode !== 'BROWSER_BUSY') {
+    await onPhase?.('saving');
+    await supa.update('categories', feedId(bank), prev => buildFeed(prev, { source: bank, name: b.name, result, error, needUser, full }));
+  }
+  const status = {
+    at: new Date().toISOString(),
+    ok: !!result,
+    error,
+    errorCode,
+    needUser,
+    paused,
+    accounts: result?.accounts.length ?? 0,
+    tx: result?.tx.length ?? 0,
+  };
   await env.STATE.put(statusKey(bank), JSON.stringify(status));
   log(result ? `${b.name}：完成，${status.accounts} 個帳戶、${status.tx} 筆明細` : `${b.name}：${needUser ? '需要你處理' : '失敗'}：${error}`);
   return { bank, ...status };
 }
 
-// One sync at a time (cron and /sync may overlap). KV is eventually consistent, so this is a best-effort guard.
-async function runSync(env, banks, opts) {
-  if (await env.STATE.get(LOCK_KEY)) { log('另一個同步正在執行，略過'); return { skipped: 'busy', results: [] }; }
-  await env.STATE.put(LOCK_KEY, new Date().toISOString(), { expirationTtl: LOCK_TTL_S });
-  try {
-    if (!banks.length) return { results: [] };
-    const supa = await cloud(env), results = [];
-    for (const bank of banks) results.push(await syncBank(env, supa, bank, opts));
-    return { results };
-  } finally { await env.STATE.delete(LOCK_KEY); }
+// ---- Cloudflare Queues 手動同步批次狀態（存在 KV run:current） ----
+async function loadRun(env) {
+  const raw = await env.STATE.get(RUN_KEY);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+async function saveRun(env, run) {
+  await env.STATE.put(RUN_KEY, JSON.stringify(run), { expirationTtl: RUN_TTL_S });
+}
+function hasPendingItems(run) {
+  return !!run && (run.banks || []).some(k => {
+    const s = run.items?.[k]?.state;
+    return s === 'queued' || s === 'running';
+  });
+}
+function isRunActive(run, now = Date.now()) {
+  if (!run || run.finishedAt || run.cancelled || !hasPendingItems(run)) return false;
+  const last = Date.parse(run.updatedAt || run.startedAt || '');
+  return Number.isFinite(last) && now - last <= STALE_RUN_MS;
+}
+async function resolveStaleRun(env, run, now = Date.now()) {
+  if (!run || run.finishedAt || !hasPendingItems(run)) return run;
+  const last = Date.parse(run.updatedAt || run.startedAt || '');
+  if (Number.isFinite(last) && now - last <= STALE_RUN_MS) return run;
+  const iso = new Date(now).toISOString();
+  for (const k of run.banks || []) {
+    const it = run.items?.[k];
+    if (it && (it.state === 'queued' || it.state === 'running')) {
+      it.state = 'error';
+      it.phase = 'timeout';
+      it.error = it.error || '同步逾時未回應，請重新觸發同步。';
+      it.updatedAt = iso;
+    }
+  }
+  run.finishedAt = iso;
+  run.updatedAt = iso;
+  await saveRun(env, run);
+  return run;
 }
 
-// Constant-time token check (hash first, so the lengths always match).
-async function authorized(request, env) {
-  const want = String(env.ZXB_SYNC_TOKEN || ''); if (want.length < 24) return false;
-  const got = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  const enc = new TextEncoder(), [a, b] = await Promise.all([got, want].map(s => crypto.subtle.digest('SHA-256', enc.encode(s))));
-  return crypto.subtle.timingSafeEqual(a, b);
+function newRun(banks, full, nowIso) {
+  return {
+    id: crypto.randomUUID(),
+    startedAt: nowIso,
+    updatedAt: nowIso,
+    finishedAt: null,
+    cancelled: false,
+    full: !!full,
+    banks: [...banks],
+    items: Object.fromEntries(banks.map(k => [k, {
+      name: BANKS[k].name,
+      state: 'queued',
+      phase: 'queued',
+      updatedAt: nowIso,
+      accounts: 0,
+      tx: 0,
+      error: '',
+      needUser: false,
+      retries: 0,
+    }])),
+  };
 }
-const json = (data, status = 200) => new Response(JSON.stringify(data, null, 1), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
-export default {
-  async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runSync(env, configuredBanks(env), { full: false }).catch(e => log(`錯誤：${e?.message || e}`)));
-  },
+function corsHeaders(allowed) {
+  return {
+    Vary: 'Origin',
+    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Max-Age': '86400',
+    ...(allowed ? { 'Access-Control-Allow-Origin': allowed } : {}),
+  };
+}
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data, null, 1), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders },
+  });
+}
 
-  async fetch(request, env) {
-    // Without a token (or with a wrong one) the Worker looks like it has no routes at all.
-    if (!(await authorized(request, env))) return new Response('Not found', { status: 404 });
-    const url = new URL(request.url), bank = url.searchParams.get('bank');
-    if (bank && !configuredBanks(env).includes(bank)) return json({ error: `ZXB_BANKS 裡沒有這家銀行：${bank}` }, 400);
-    if (request.method === 'POST' && url.pathname === '/sync') {
-      const approve = url.searchParams.get('approve') === '1';
-      if (approve && bank !== 'ctbc') return json({ error: 'approve=1 只用於 ?bank=ctbc' }, 400);
-      try { return json(await runSync(env, bank ? [bank] : configuredBanks(env), { full: url.searchParams.get('full') === '1', approve })); } catch (e) { return json({ error: String(e?.message || e) }, 500); }
-    }
-    if (request.method === 'POST' && url.pathname === '/otp') {
-      const code = (await request.text()).trim();
-      if (bank !== 'ctbc' || !/^\d{4}$/.test(code)) return json({ error: '要用 ?bank=ctbc，內容是四位數驗證碼' }, 400);
-      await env.STATE.put(otpKey(bank), code, { expirationTtl: 300 }); return json({ received: true });
-    }
-    if (request.method === 'POST' && url.pathname === '/resume') {
-      if (!bank) return json({ error: '要指定 ?bank=' }, 400);
-      await env.STATE.delete(pausedKey(bank)); return json({ resumed: bank });
-    }
-    if (request.method === 'GET' && url.pathname === '/status') {
-      const out = {};
-      for (const k of configuredBanks(env)) {
-        const [paused, st] = await Promise.all([env.STATE.get(pausedKey(k)), env.STATE.get(statusKey(k))]);
-        out[k] = { name: BANKS[k].name, paused: !!paused, last: st ? JSON.parse(st) : null };
+export function createWorker({
+  cloud = defaultCloud,
+  syncBank = defaultSyncBank,
+  verifyJwt = defaultVerifySupabaseJwt,
+  now = () => Date.now(),
+} = {}) {
+  async function startQueuedRun(env, banks, { full = false } = {}) {
+    if (!banks.length) return { error: '尚未設定任何銀行的帳密 Secrets（請用 wrangler secret put 設定，見 bank-agent/worker/README.md）', status: 400 };
+    if (!env.SYNC_QUEUE?.send) return { error: '尚未綁定 Cloudflare Queue（SYNC_QUEUE），請先執行 npx wrangler queues create zxb-bank-sync 再重新部署。', status: 500 };
+    const existing = await resolveStaleRun(env, await loadRun(env), now());
+    if (isRunActive(existing, now())) return { alreadyRunning: true, run: existing, status: 200 };
+    const iso = new Date(now()).toISOString();
+    const run = newRun(banks, full, iso);
+    await saveRun(env, run);
+    try {
+      await env.SYNC_QUEUE.send({ type: 'sync-bank', runId: run.id, index: 0, bank: banks[0], full: !!full, attempt: 0 });
+    } catch (e) {
+      const err = `無法排入同步佇列：${e?.message || e}`;
+      for (const k of banks) {
+        run.items[k].state = 'error';
+        run.items[k].phase = 'error';
+        run.items[k].error = err;
+        run.items[k].updatedAt = iso;
       }
-      return json(out);
+      run.finishedAt = iso;
+      await saveRun(env, run);
+      return { error: err, status: 500 };
     }
-    return new Response('Not found', { status: 404 });
-  },
-};
+    return { queued: true, run, status: 202 };
+  }
+
+  async function processQueueMessage(msg, env) {
+    if (!msg || msg.type !== 'sync-bank' || !BANKS[msg.bank]) return;
+    const bank = msg.bank;
+    const run = await loadRun(env);
+    if (!run || run.id !== msg.runId || run.finishedAt) return;
+    const item = run.items?.[bank];
+    if (!item || (item.state !== 'queued' && item.state !== 'running')) return;
+    if (run.cancelled) {
+      const iso = new Date(now()).toISOString();
+      for (const k of run.banks || []) {
+        if (run.items[k]?.state === 'queued') {
+          run.items[k].state = 'cancelled';
+          run.items[k].phase = 'cancelled';
+          run.items[k].updatedAt = iso;
+        }
+      }
+      run.finishedAt = iso;
+      run.updatedAt = iso;
+      await saveRun(env, run);
+      return;
+    }
+
+    const touchPhase = async phase => {
+      const latest = await loadRun(env);
+      if (!latest || latest.id !== msg.runId || !latest.items?.[bank]) return;
+      const t = new Date(now()).toISOString();
+      latest.items[bank].state = 'running';
+      latest.items[bank].phase = phase;
+      latest.items[bank].updatedAt = t;
+      latest.updatedAt = t;
+      await saveRun(env, latest);
+    };
+
+    await touchPhase('login');
+
+    let res;
+    try {
+      const supa = await cloud(env);
+      res = await syncBank(env, supa, bank, { full: !!msg.full, onPhase: touchPhase });
+    } catch (e) {
+      res = {
+        bank,
+        at: new Date(now()).toISOString(),
+        ok: false,
+        error: e?.message || String(e),
+        errorCode: String(e?.code || ''),
+        needUser: !!e?.needUser,
+        paused: false,
+        accounts: 0,
+        tx: 0,
+      };
+      log(`${BANKS[bank].name}：佇列執行失敗：${res.error}`);
+    }
+
+    const latest = await loadRun(env);
+    if (!latest || latest.id !== msg.runId || !latest.items?.[bank]) return;
+    const t = new Date(now()).toISOString();
+    const curItem = latest.items[bank];
+
+    // Browser Run 暫時容量不足（429）：比照 all-set-tw 延遲重排（最多 3 次），不推進到下一家。
+    const attempt = Number(msg.attempt) || 0;
+    if (!res.ok && res.errorCode === 'BROWSER_BUSY' && attempt < MAX_CAPACITY_RETRIES && !latest.cancelled) {
+      const nextAttempt = attempt + 1;
+      const delaySeconds = CAPACITY_RETRY_DELAY_S * nextAttempt;
+      curItem.state = 'queued';
+      curItem.phase = 'waiting_quota';
+      curItem.retries = nextAttempt;
+      curItem.error = res.error || 'Cloudflare Browser Run 用量已滿，稍後自動重試。';
+      curItem.updatedAt = t;
+      latest.updatedAt = t;
+      await saveRun(env, latest);
+      await env.SYNC_QUEUE.send({ ...msg, attempt: nextAttempt }, { delaySeconds });
+      return;
+    }
+
+    // 重試 3 次仍遇 429：記錄失敗至雲端與狀態
+    if (!res.ok && res.errorCode === 'BROWSER_BUSY') {
+      try {
+        const supa = await cloud(env);
+        await supa.update('categories', feedId(bank), prev => buildFeed(prev, { source: bank, name: BANKS[bank].name, error: res.error, needUser: false, full: !!msg.full }));
+      } catch { /* ignore secondary cloud write error */ }
+    }
+
+    curItem.state = res.ok ? 'done' : res.paused ? 'paused' : 'error';
+    curItem.phase = curItem.state;
+    curItem.accounts = res.accounts || 0;
+    curItem.tx = res.tx || 0;
+    curItem.error = res.error || '';
+    curItem.needUser = !!res.needUser;
+    curItem.updatedAt = t;
+    latest.updatedAt = t;
+
+    const nextIndex = Number(msg.index) + 1;
+    if (!latest.cancelled && nextIndex < latest.banks.length) {
+      const nextBank = latest.banks[nextIndex];
+      const delaySeconds = bank === 'ctbc' || res.paused ? API_CHAIN_DELAY_S : BROWSER_CHAIN_DELAY_S;
+      await saveRun(env, latest);
+      await env.SYNC_QUEUE.send(
+        { type: 'sync-bank', runId: latest.id, index: nextIndex, bank: nextBank, full: !!msg.full, attempt: 0 },
+        { delaySeconds },
+      );
+      return;
+    }
+
+    if (latest.cancelled) {
+      for (const k of latest.banks || []) {
+        if (latest.items[k]?.state === 'queued') {
+          latest.items[k].state = 'cancelled';
+          latest.items[k].phase = 'cancelled';
+          latest.items[k].updatedAt = t;
+        }
+      }
+    }
+    latest.finishedAt = t;
+    await saveRun(env, latest);
+  }
+
+  return {
+    async scheduled(controller, env, ctx) {
+      ctx.waitUntil(
+        startQueuedRun(env, configuredBanks(env), { full: false })
+          .catch(e => log(`排程錯誤：${e?.message || e}`)),
+      );
+    },
+
+    async queue(batch, env) {
+      for (const message of batch.messages) {
+        try {
+          await processQueueMessage(message.body, env);
+        } catch (e) {
+          log(`Queue 處理異常：${e?.message || e}`);
+        } finally {
+          // 一律 ack，避免 Cloudflare Queue 自動重試銀行登入導致網銀被鎖。
+          message.ack();
+        }
+      }
+    },
+
+    async fetch(request, env) {
+      const origin = request.headers.get('origin') || '';
+      const allowed = allowOrigin(origin, env.ZXB_ALLOWED_ORIGINS || '');
+      if (origin && !allowed) return json({ error: '不允許的來源網站' }, 403);
+      const cors = corsHeaders(allowed);
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+      if (!(await authorized(request, env, verifyJwt))) {
+        return allowed
+          ? json({ error: '驗證失敗：請確認已登入與 Worker 相同的帳小簿雲端帳號，或檢查存取權杖。' }, 401, cors)
+          : new Response('Not found', { status: 404 });
+      }
+
+      const url = new URL(request.url);
+      const bank = url.searchParams.get('bank');
+      const configured = configuredBanks(env);
+
+      if (request.method === 'POST' && url.pathname === '/sync') {
+        if (bank && !BANKS[bank]) return json({ error: `不支援的銀行代碼：${bank}` }, 400, cors);
+        if (bank && !configured.includes(bank)) return json({ error: `${BANKS[bank].name}尚未在 Worker 設定帳密 Secrets（或不在 ZXB_BANKS 清單內）。` }, 400, cors);
+        const full = url.searchParams.get('full') === '1';
+        const approve = url.searchParams.get('approve') === '1';
+        if (approve) {
+          if (bank !== 'ctbc') return json({ error: 'approve=1 只用於 ?bank=ctbc' }, 400, cors);
+          try {
+            const supa = await cloud(env);
+            const result = await syncBank(env, supa, 'ctbc', { full, approve: true });
+            return json({ results: [result] }, 200, cors);
+          } catch (e) {
+            return json({ error: String(e?.message || e) }, 500, cors);
+          }
+        }
+        const out = await startQueuedRun(env, bank ? [bank] : configured, { full });
+        return json(out.error ? { error: out.error } : { queued: !!out.queued, alreadyRunning: !!out.alreadyRunning, run: out.run }, out.status, cors);
+      }
+
+      if (request.method === 'POST' && url.pathname === '/cancel') {
+        const run = await resolveStaleRun(env, await loadRun(env), now());
+        if (run && !run.finishedAt) {
+          const iso = new Date(now()).toISOString();
+          run.cancelled = true;
+          let stillRunning = false;
+          for (const k of run.banks || []) {
+            const it = run.items?.[k];
+            if (!it) continue;
+            if (it.state === 'queued') { it.state = 'cancelled'; it.phase = 'cancelled'; it.updatedAt = iso; }
+            else if (it.state === 'running') stillRunning = true;
+          }
+          if (!stillRunning) run.finishedAt = iso;
+          run.updatedAt = iso;
+          await saveRun(env, run);
+        }
+        return json({ cancelled: true, run }, 200, cors);
+      }
+
+      if (request.method === 'POST' && url.pathname === '/otp') {
+        const code = (await request.text()).trim();
+        if (bank !== 'ctbc' || !/^\d{4}$/.test(code)) return json({ error: '要用 ?bank=ctbc，內容是四位數驗證碼' }, 400, cors);
+        await env.STATE.put(otpKey(bank), code, { expirationTtl: 300 });
+        return json({ received: true }, 200, cors);
+      }
+
+      if (request.method === 'POST' && url.pathname === '/resume') {
+        if (!bank) return json({ error: '要指定 ?bank=（或 ?bank=all）' }, 400, cors);
+        if (bank === 'all') {
+          await Promise.all(ALL_BANK_IDS.map(k => env.STATE.delete(pausedKey(k))));
+          return json({ resumed: 'all' }, 200, cors);
+        }
+        if (!BANKS[bank]) return json({ error: `不支援的銀行代碼：${bank}` }, 400, cors);
+        await env.STATE.delete(pausedKey(bank));
+        return json({ resumed: bank }, 200, cors);
+      }
+
+      if (request.method === 'GET' && url.pathname === '/status') {
+        const banks = {};
+        await Promise.all(ALL_BANK_IDS.map(async k => {
+          const isCfg = configured.includes(k);
+          const [paused, st] = await Promise.all([env.STATE.get(pausedKey(k)), env.STATE.get(statusKey(k))]);
+          if (isCfg || paused || st) {
+            banks[k] = { name: BANKS[k].name, configured: isCfg, paused: !!paused, last: st ? JSON.parse(st) : null };
+          }
+        }));
+        const run = await resolveStaleRun(env, await loadRun(env), now());
+        return json({ configured, banks, run }, 200, cors);
+      }
+
+      return new Response('Not found', { status: 404, headers: cors });
+    },
+  };
+}
+
+export default createWorker();

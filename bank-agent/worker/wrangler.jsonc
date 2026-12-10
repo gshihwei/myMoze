@@ -1,29 +1,68 @@
-// 帳小簿銀行同步（Cloudflare Worker 版）— 每天用 Browser Run 登入玉山、星展，把明細與餘額寫進自己的帳小簿雲端資料。
-// 帳密與帳小簿雲端帳號都用 `wrangler secret put` 設定（見 README.md），不寫在這個檔案裡。
+// 帳小簿銀行同步（Cloudflare Worker 版）— 由帳小簿 App「銀行同步」頁面一鍵觸發，透過 Cloudflare Queues 逐家登入網銀／App，
+// 把近三個月的明細與餘額寫進你自己的帳小簿雲端資料。帳密都用 `wrangler secret put` 設定（見 README.md），不寫在這個檔案裡。
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "zxb-bank-agent",
-  "main": "src/index.mjs",
-  "compatibility_date": "2026-11-01",
-  // node:crypto（各銀行算 id 用）與 bank-agent/lib 裡只有電腦版才會呼叫的 node:fs 等模組
-  "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": false,
-  "preview_urls": false,
-  "browser": { "binding": "BROWSER" },
-  // 圖形驗證碼辨識（只有永豐、台新、台北富邦、聯邦會用到）
-  "ai": { "binding": "AI" },
-  // 暫停（帳密被拒）、上次結果與同步鎖。部署時自動建立。
-  "kv_namespaces": [{ "binding": "STATE" }],
-  // 雲端同步已停用：crons 要留空陣列（整行刪掉的話，線上原有的排程不會被移除）。
-  // 要恢復時填 ["30 0 * * *"]（台灣時間每天 08:30）並在 ZXB_BANKS 填回銀行。Browser Run 的每日用量以 UTC 日期計算，排在 UTC 午夜之後才不會吃到前一天已用完的額度。
-  "triggers": { "crons": [] },
-  "vars": {
-    // 要同步的銀行（逗號分隔）。支援 esun、dbs、ctbc；sinopac、taishin、fubon、ubot、cathay 已寫好但還沒對真實銀行測過，設好 secrets 後再自行加進來。
-    "ZXB_BANKS": "",
-    // 指定 Browser Run 開瀏覽器的地區（例如 "TW"）。需要 Cloudflare 帳號有 geoegress 權限，否則會 403，所以預設留空。
-    "ZXB_BROWSER_LOCATION": ""
-  },
-  // 電腦版的 puppeteer-core 不會在 Worker 裡用到，換成會直接報錯的替身，避免被打包進來。
-  "alias": { "puppeteer-core": "./src/no-local-browser.mjs" },
-  "observability": { "enabled": true }
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "zxb-bank-agent",
+	"main": "src/index.mjs",
+	"compatibility_date": "2026-11-01",
+	// node:crypto（各銀行算 id 用）與 bank-agent/lib 裡只有電腦版才會呼叫的 node:fs 等模組
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"workers_dev": true,
+	"preview_urls": false,
+	"browser": {
+		"binding": "BROWSER"
+	},
+	// 圖形驗證碼辨識（永豐、台新、台北富邦、聯邦會用到）
+	"ai": {
+		"binding": "AI"
+	},
+	// 暫停狀態、手動同步進度、上次結果與中信裝置代碼。部署時自動建立。
+	"kv_namespaces": [
+		{
+			"binding": "STATE",
+			"id": "cf89aad69d9b45eda2413e3cf8aef6ad"
+		}
+	],
+	// Cloudflare Queues：每次只執行一家銀行（max_batch_size=1、max_concurrency=1），
+	// 獨立配額並間隔 20 秒開啟下一個瀏覽器，不自動重試失敗登入（避免鎖網銀）。
+	// 首次部署前請先建立 Queue：npx wrangler queues create zxb-bank-sync
+	"queues": {
+		"producers": [
+			{
+				"binding": "SYNC_QUEUE",
+				"queue": "zxb-bank-sync"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "zxb-bank-sync",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_concurrency": 1,
+				"max_retries": 0
+			}
+		]
+	},
+	// 預設只由 App 手動一鍵觸發，不啟用排程。若想改成每日排程，可填 ["30 0 * * *"]（台灣時間 08:30）。
+	"triggers": {
+		"crons": []
+	},
+	"vars": {
+		// 留空（""）代表自動偵測已設定 Secrets 的銀行（支援全部 8 家：esun、dbs、ctbc、sinopac、taishin、fubon、ubot、cathay）；
+		// 也可自行填逗號分隔清單限定要同步的銀行。
+		"ZXB_BANKS": "",
+		// 允許從瀏覽器呼叫的帳小簿網域（逗號分隔）；預設已允許 https://gshihwei.github.io 與 localhost。
+		"ZXB_ALLOWED_ORIGINS": "",
+		// 指定 Browser Run 開瀏覽器的地區（例如 "TW"）。需要 Cloudflare 帳號有 geoegress 權限，否則會 403，所以預設留空。
+		"ZXB_BROWSER_LOCATION": ""
+	},
+	// 電腦版的 puppeteer-core 不會在 Worker 裡用到，換成會直接報錯的替身，避免被打包進來。
+	"alias": {
+		"puppeteer-core": "./src/no-local-browser.mjs"
+	},
+	"observability": {
+		"enabled": true
+	}
 }
