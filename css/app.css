@@ -161,6 +161,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .credit-status-unpaid{color:#cbbfff;background:rgba(184,166,255,.11);border-color:rgba(184,166,255,.24)}
 .credit-status-partial{color:#f0c47b;background:rgba(240,196,123,.10);border-color:rgba(240,196,123,.22)}
 .credit-status-overdue{color:#ff8998;background:rgba(255,113,136,.10);border-color:rgba(255,113,136,.22)}
+.cv-bank{padding:10px 14px;margin:0 0 12px;border-radius:12px;background:#102131;border:1px solid #263f53}.cv-bank-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;font-size:13px}.cv-bank .credit-status{font-size:11px}.cv-bank .info-row{border:0;padding:4px 2px}
 @media(max-width:560px){.credit-cycle-status{align-items:flex-start;flex-direction:column}}
 
 /* V21: general account detail */

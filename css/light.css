@@ -183,6 +183,7 @@ html[data-theme="light"],:root[data-theme="light"] body{background:#f7f8fa !impo
 :root[data-theme="light"] .credit-status-unpaid{color:#2600cc;background:rgba(72,26,255,0.11);border-color:rgba(72,26,255,0.24)}
 :root[data-theme="light"] .credit-status-partial{color:#b77a15;background:rgba(232,163,49,0.1);border-color:rgba(232,163,49,0.22)}
 :root[data-theme="light"] .credit-status-overdue{color:#cc001a;background:rgba(255,26,63,0.1);border-color:rgba(255,26,63,0.22)}
+:root[data-theme="light"] .cv-bank{background:#f4f6f8;border:1px solid #edf1f4}
 :root[data-theme="light"] .account-detail-icon{background:#ebf0f3}
 :root[data-theme="light"] .account-summary-box{background:#f2f5f7}
 :root[data-theme="light"] .account-detail-row{background:#f1f4f7}

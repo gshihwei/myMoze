@@ -36,3 +36,10 @@ test('銀行同步頁顯示最低應繳與結帳日', () => {
   const { J } = bundle(base(BILL)), h = J("bankAcctHTML(bankFeeds()[0], bankFeeds()[0].accounts[0], new Map())");
   assert.ok(h.includes('本期帳單') && h.includes('最低應繳') && h.includes('結帳') && h.includes('前繳'));
 });
+test('信用卡明細頁：同一期顯示銀行帳單區塊，其他期不顯示', () => {
+  const { J } = bundle(base(BILL));
+  assert.ok(J("!!cardViewBank(acct('c'),{start:'2026-10-16',end:'2026-11-15'})")); assert.ok(!J("!!cardViewBank(acct('c'),{start:'2026-11-16',end:'2026-12-15'})"));
+  const h = J("cardViewBankHTML(acct('c'),cardViewBank(acct('c'),{start:'2026-10-16',end:'2026-11-15'}),{paid:1000,payable:500})");
+  assert.ok(h.includes('玉山帳單') && h.includes('最低應繳') && h.includes('結帳日') && h.includes('繳款截止') && h.includes('扣掉已繳還要繳') && h.includes('帳小簿推算應繳') && h.includes('部分繳款'));
+  assert.ok(bundle(base({ ...BILL, paid: true })).J("cardViewBankHTML(acct('c'),cardViewBank(acct('c'),{start:'2026-10-16',end:'2026-11-15'}),{paid:0,payable:3000})").includes('已繳清'));
+});
