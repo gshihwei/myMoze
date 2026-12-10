@@ -723,7 +723,12 @@ function bankRunHTML() {
     const it = run.items?.[k] || { name: k, state: 'queued', phase: 'queued' };
     const stCls = it.state === 'done' ? 'ok' : it.state === 'running' ? 'run' : it.state === 'paused' || it.state === 'error' ? 'err' : 'wait';
     const note = (it.state === 'error' || it.state === 'paused' || it.phase === 'waiting_quota') && it.error ? `<small class="bank-run-err">${esc(it.error)}</small>` : '';
-    return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(it.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(bankPhaseLabel(it))}</span></div>${note}</div>`;
+    const isPaused = it.state === 'paused' || !!w.status?.banks?.[k]?.paused;
+    const rowActs = !active && !w.busy ? [
+      isPaused ? `<button type="button" class="ghost bank-adj" data-bank-resume-sync="${esc(k)}">解除暫停並同步</button>` : `<button type="button" class="ghost bank-one-btn" data-bank-sync-one="${esc(k)}">單獨同步</button>`,
+      k === 'ctbc' && (isPaused || it.needUser) ? '<button type="button" class="ghost bank-adj" data-bank-ctbc-approve>核准中信裝置</button>' : '',
+    ].filter(Boolean).join(' ') : '';
+    return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(it.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(bankPhaseLabel(it))}</span></div>${note}${rowActs ? `<div class="bank-err-acts">${rowActs}</div>` : ''}</div>`;
   }).join('');
   const actBtn = active
     ? '<button type="button" class="ghost bank-adj" data-bank-cancel>停止</button>'
@@ -735,8 +740,22 @@ function bankWorkerSetupHTML() {
   const configured = Array.isArray(st?.configured) ? st.configured : [];
   const bankMap = st?.banks || {};
   const pausedList = Object.entries(bankMap).filter(([, v]) => v?.paused);
+  const running = bankRunActive(w.run) || w.busy;
+  const bankRows = configured.map(k => {
+    const info = bankMap[k] || { name: k };
+    const isPaused = !!info.paused, last = info.last;
+    const stCls = isPaused ? 'err' : last ? (last.ok ? 'ok' : 'err') : 'wait';
+    const stTxt = isPaused ? '已暫停' : last ? (last.ok ? `✓ ${last.accounts || 0} 帳戶・${last.tx || 0} 筆` : '上次失敗') : '尚未同步';
+    const acts = [
+      isPaused
+        ? `<button type="button" class="ghost bank-adj" data-bank-resume-sync="${esc(k)}"${running ? ' disabled' : ''}>解除暫停並同步</button>`
+        : `<button type="button" class="ghost bank-one-btn" data-bank-sync-one="${esc(k)}"${running ? ' disabled' : ''}>單獨同步</button>`,
+      k === 'ctbc' ? `<button type="button" class="ghost bank-adj" data-bank-ctbc-approve${running || w.ctbcApprove ? ' disabled' : ''}>核准中信裝置</button>` : '',
+    ].filter(Boolean).join(' ');
+    return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(info.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(stTxt)}</span></div><div class="bank-err-acts">${acts}</div></div>`;
+  }).join('');
   const statusCard = st
-    ? `<div class="bank-where"><b>已連線到 Worker</b><small>已設定銀行（${configured.length} 家）：${configured.length ? esc(configured.map(k => bankMap[k]?.name || k).join('、')) : '尚未設定任何銀行 Secrets'}</small>${pausedList.length ? `<div class="bank-err">目前暫停：${esc(pausedList.map(([, v]) => v.name).join('、'))} <button type="button" class="ghost bank-adj" data-bank-resume="all">全部解除暫停</button></div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-sync-all${!configured.length || bankRunActive(w.run) ? ' disabled' : ''}>立即一鍵同步全部</button>${bankMap.ctbc?.configured ? '<button type="button" class="ghost bank-adj" data-bank-ctbc-approve>核准中信裝置</button>' : ''}</div></div>`
+    ? `<div class="bank-where"><b>已連線到 Worker</b><small>已設定銀行（${configured.length} 家）：${configured.length ? esc(configured.map(k => bankMap[k]?.name || k).join('、')) : '尚未設定任何銀行 Secrets'}</small>${pausedList.length ? `<div class="bank-err">目前暫停：${esc(pausedList.map(([, v]) => v.name).join('、'))} <button type="button" class="ghost bank-adj" data-bank-resume="all">全部解除暫停</button></div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-sync-all${!configured.length || running ? ' disabled' : ''}>立即一鍵同步全部</button></div>${bankRows ? `<div class="bank-run-list bank-cfg-banks">${bankRows}</div>` : ''}</div>`
     : '';
   return `<div class="recon-sheet">${sheetHead('雲端一鍵同步設定', '<button type="button" class="ghost" data-bank-worker-back>返回</button>')}<div class="recon-list notice-list"><div class="bank-setup">
     <p class="hint">連結你自己部署的 Cloudflare Worker（<code>bank-agent/worker</code>）。銀行帳密只存在你自己的 Cloudflare Secrets，帳小簿不會儲存銀行密碼。網址會隨「偏好同步」同步到你的手機與電腦。</p>
@@ -1024,11 +1043,11 @@ document.addEventListener('click', async e => {
     toast('已清除 Worker 設定'); renderBank(); return;
   }
   if (c('[data-bank-sync-all]')) { s.workerCfg = false; await bankWorkerSync(''); return; }
-  if ((b = c('[data-bank-sync-one]'))) { await bankWorkerSync(b.dataset.bankSyncOne); return; }
+  if ((b = c('[data-bank-sync-one]'))) { s.workerCfg = false; await bankWorkerSync(b.dataset.bankSyncOne); return; }
   if (c('[data-bank-cancel]')) { await bankWorkerCancel(); return; }
   if (c('[data-bank-run-dismiss]')) { const w = bankWork(); w.dismissedRunId = w.run?.id || ''; w.error = ''; renderBank(); return; }
   if ((b = c('[data-bank-resume]'))) { await bankWorkerResume(b.dataset.bankResume, false); return; }
-  if ((b = c('[data-bank-resume-sync]'))) { await bankWorkerResume(b.dataset.bankResumeSync, true); return; }
+  if ((b = c('[data-bank-resume-sync]'))) { s.workerCfg = false; await bankWorkerResume(b.dataset.bankResumeSync, true); return; }
   if (c('[data-bank-ctbc-approve]')) { s.workerCfg = false; await bankCtbcApproveStart(); return; }
   if (c('[data-bank-ctbc-otp]')) { await bankCtbcSendOtp(document.getElementById('bankCtbcOtp')?.value || ''); return; }
   if ((b = c('[data-bank-sug]'))) { const f = bankFeeds().find(x => x.source === b.dataset.bankSrc); if (f && acct(b.dataset.bankTo)) { bankMap(b.dataset.bankSug, b.dataset.bankTo, f); const n = bankAutoMatch(); await save(); render(); toast(n ? `已對應，並自動對應 ${n} 筆明細` : '已對應'); } renderBank(); return; }

@@ -931,6 +931,7 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .bank-worker-form{display:grid;gap:10px;margin:10px 0;padding:12px;border-radius:12px;background:#142638}
 .bank-wf{display:grid;gap:4px;font-size:13px;color:var(--muted)}.bank-wf input,.bank-otp-row input{background:#101f2e;border:1px solid #30485d;color:#eef4fa;border-radius:10px;padding:8px 12px;font:inherit;font-size:14px;outline:none;width:100%;box-sizing:border-box}.bank-wf input:focus,.bank-otp-row input:focus{border-color:var(--blue)}
 .bank-worker-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.bank-cfg-banks{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
 .bank-otp-row{display:flex;gap:8px;margin-top:8px;align-items:center}.bank-otp-row input{flex:1;min-width:0;letter-spacing:3px;text-align:center}
 /* V26.146 desktop sidebar: never squeeze the logo, nav or add button; tighten on short windows, scroll if still too short */
 .sidebar{overflow-y:auto;scrollbar-width:none}.sidebar::-webkit-scrollbar{display:none}

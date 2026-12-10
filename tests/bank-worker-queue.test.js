@@ -234,6 +234,16 @@ test('App 前端銀行同步頁：顯示一鍵同步按鈕、即時 Queue 進度
   assert.match(cfgHtml, /雲端一鍵同步設定/);
   assert.match(cfgHtml, /npx wrangler queues create zxb-bank-sync/);
   assert.match(cfgHtml, /玉山銀行、中國信託/);
+  assert.match(cfgHtml, /data-bank-sync-one="esun"/);
+  assert.match(cfgHtml, /data-bank-resume-sync="ctbc"/);
+  assert.match(cfgHtml, /data-bank-ctbc-approve/);
+
+  // Finished run panel also shows per-bank sync / resume / CTBC approve buttons
+  b.run(`window.__bankWork.run.finishedAt = '2026-12-10T01:02:00Z'; window.__bankWork.run.items.ctbc.state = 'paused';`);
+  const finHtml = b.run("bankRunHTML()");
+  assert.match(finHtml, /data-bank-sync-one="esun"/);
+  assert.match(finHtml, /data-bank-resume-sync="ctbc"/);
+  assert.match(finHtml, /data-bank-ctbc-approve/);
 });
 
 test('Worker push-secrets.mjs：自動轉出全部 8 家銀行與 Supabase 設定、略過不完整銀行、支援解析 secret list', async () => {
