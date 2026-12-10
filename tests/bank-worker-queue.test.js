@@ -344,3 +344,33 @@ test('Worker 手動驗證碼流程：POST /challenge 接收使用者輸入、換
   assert.match(otpHtml, /國泰世華銀行・請輸入雙重驗證碼/);
   assert.match(otpHtml, /id="bankCapIn"/);
 });
+
+test('Worker 手動驗證碼登入等待 SPA 顯示：初次元素為 0x0 隱藏時會持續輪詢直到按鈕與驗證碼圖顯示', async () => {
+  const { createManualLogin, CHALLENGE_KEY, challengeReplyKey } = await import(
+    pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'manual-login.mjs')).href
+  );
+  const kv = fakeKV();
+  const origPut = kv.put;
+  let seenImg = '';
+  kv.put = async (k, v) => {
+    await origPut(k, v);
+    if (k === CHALLENGE_KEY) {
+      const ch = JSON.parse(v);
+      seenImg = ch.imageDataUrl;
+      await origPut(challengeReplyKey(ch.id), JSON.stringify({ action: 'skip' }));
+    }
+  };
+  let evals = 0;
+  const fakeFrame = {
+    evaluate: async () => (++evals < 2
+      ? { code: false, image: false, button: false, anchor: false, totalInputs: 9, visibleInputs: 0, labels: [] }
+      : { code: true, image: true, button: true, anchor: true, totalInputs: 9, visibleInputs: 5, labels: ['登入網銀'] }),
+    waitForFunction: async () => true,
+    $: async () => ({ screenshot: async () => Buffer.from('PNG') }),
+  };
+  const fakePage = { on: () => {}, off: () => {}, frames: () => [fakeFrame], url: () => 'https://my.taishinbank.com.tw/' };
+  const manual = createManualLogin({ STATE: kv }, 'taishin', { readyWaitMs: 2000, readyPollMs: 20, pollMs: 10 });
+  await assert.rejects(() => manual({ page: fakePage, target: fakeFrame, check: async () => false, filled: true }), /已略過台新銀行/);
+  assert.equal(evals, 2);
+  assert.match(seenImg, /^data:image\/png;base64,/);
+});

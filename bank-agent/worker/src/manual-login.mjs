@@ -13,6 +13,8 @@ const MAX_SUBMITS = 3;
 const MAX_REFRESHES = 8;
 const WAIT_USER_MS = 180_000;
 const USER_POLL_MS = 1_500;
+const READY_WAIT_MS = 15_000;
+const READY_POLL_MS = 400;
 const RESULT_WAIT_MS = 35_000;
 const RESULT_POLL_MS = 1_000;
 const CHALLENGE_TTL_S = 240;
@@ -20,7 +22,7 @@ const CHALLENGE_TTL_S = 240;
 // 各銀行驗證碼欄位、圖片與登入按鈕選擇器（未命中時退回以名稱與距離尋找）。
 export const MANUAL_SPECS = {
   sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', button: '#MMA_Login', hint: '6 位數字' },
-  taishin: { name: '台新銀行', image: 'img._field_item__verify-code', buttonText: '登入網銀', hint: '數字' },
+  taishin: { name: '台新銀行', image: 'img._field_item__verify-code', button: 'input.js-btn-submit, #loginBtn', buttonText: '登入網銀', hint: '數字' },
   fubon: { name: '台北富邦銀行', input: '#m1_userCaptcha', hint: '6 位數字' },
   ubot: { name: '聯邦銀行', input: '#CAPTCHA', hint: '4 到 6 碼英數' },
   cathay: { name: '國泰世華銀行', captcha: false, button: '.js-login', hint: '' },
@@ -59,19 +61,19 @@ function pageTagLogin({ image, input, button: buttonSel, buttonText, captcha }) 
     return Math.hypot(x - u, y - v);
   };
   document.querySelectorAll('[data-zxb]').forEach(e => e.removeAttribute('data-zxb'));
-  const inputs = [...document.querySelectorAll('input')].filter(i => visible(i) && !i.disabled && i.type !== 'hidden');
+  const allInputs = [...document.querySelectorAll('input')];
+  const inputs = allInputs.filter(i => visible(i) && !i.disabled && i.type !== 'hidden');
   const password = inputs.find(i => i.type === 'password') || inputs.find(i => /使用者密碼|password|passwd/i.test(names(i))) || null;
 
   let picture = null;
   if (captcha !== false) {
-    const pickImg = image && document.querySelector(image);
-    picture = visible(pickImg) ? pickImg : null;
+    picture = (image ? [...document.querySelectorAll(image)].find(visible) : null) || null;
   }
 
   let code = null;
   if (captcha !== false) {
-    const directCode = input && document.querySelector(input);
-    code = (visible(directCode) ? directCode : null)
+    const directCode = input ? [...document.querySelectorAll(input)].find(e => visible(e) && !e.disabled) : null;
+    code = directCode
       || inputs.find(i => i !== password && /驗證碼|captcha|validate|check.?code|verif/i.test(names(i)))
       || inputs.find(i => i !== password && i.maxLength >= 4 && i.maxLength <= 8 && (i.inputMode === 'numeric' || (i.pattern || '').includes('\\d')))
       || (picture ? inputs.filter(i => i !== password && ['', 'text', 'tel', 'number'].includes(i.type) && distance(i, picture) < 280).sort((a, b) => distance(a, picture) - distance(b, picture))[0] : null)
@@ -92,8 +94,8 @@ function pageTagLogin({ image, input, button: buttonSel, buttonText, captcha }) 
 
   const norm = v => String(v || '').replace(/\s+/g, '').trim();
   const label = e => norm(e.tagName === 'INPUT' ? e.value : (e.innerText || e.getAttribute('aria-label') || e.getAttribute('alt') || e.title || ''));
-  const directBtn = buttonSel && document.querySelector(buttonSel);
-  let button = visible(directBtn) && !directBtn.disabled ? directBtn : null;
+  const directBtns = buttonSel ? [...document.querySelectorAll(buttonSel)] : [];
+  let button = directBtns.find(e => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true') || null;
 
   // 若銀行指定精確按鈕文字（例如台新的「登入網銀」），比照 all-set-tw 直接在所有可見元素中找按鈕或最內層節點。
   if (!button && buttonText) {
@@ -131,6 +133,9 @@ function pageTagLogin({ image, input, button: buttonSel, buttonText, captcha }) 
     image: !!picture,
     button: !!button,
     anchor: !!anchor,
+    totalInputs: allInputs.length,
+    visibleInputs: inputs.length,
+    readyState: document.readyState,
     labels: btns.slice(0, 12).map(e => label(e).slice(0, 16)).filter(Boolean),
   };
 }
@@ -150,15 +155,19 @@ function sanitizeNotice(lines) {
 
 async function fillCode(box, code) {
   await box.evaluate((e, v) => {
+    const fireInput = val => {
+      try { e.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: val, inputType: 'insertText' })); }
+      catch { e.dispatchEvent(new Event('input', { bubbles: true })); }
+    };
     e.focus();
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
     if (setter) setter.call(e, '');
     e.value = '';
-    e.dispatchEvent(new Event('input', { bubbles: true }));
+    fireInput('');
     if (setter) setter.call(e, v);
     else e.value = v;
     if (e.value !== v) e.value = v;
-    e.dispatchEvent(new Event('input', { bubbles: true }));
+    fireInput(v);
     e.dispatchEvent(new Event('change', { bubbles: true }));
   }, code);
 }
@@ -367,7 +376,37 @@ async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancell
   return null;
 }
 
-export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, log, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
+// 許多網銀 SPA（例如台新）在 DOM 插入 <input> 後還需要 1～3 秒才會把表單與驗證碼圖顯示出來（rect.width > 0）；
+// 這裡最多等 readyWaitMs，同時在原本 frame 被重建或未就緒時也會掃描其他仍附著的 frame。
+async function waitForLoginElements(page, target, spec, bank, { readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS } = {}) {
+  const args = { image: spec.image, input: spec.input, button: spec.button, buttonText: spec.buttonText, captcha: spec.captcha };
+  const isReady = f => Boolean(f && (bank === 'cathay' || f.button) && (spec.captcha === false || (f.code && f.image)));
+  const deadline = Date.now() + Math.max(0, readyWaitMs);
+  let active = target;
+  let lastFound = null;
+  while (true) {
+    const candidates = [];
+    if (active && active.detached !== true) candidates.push(active);
+    for (const f of page.frames?.() || []) {
+      if (f && f !== active && f.detached !== true) candidates.push(f);
+    }
+    if (!candidates.length && active) candidates.push(active);
+    for (const frame of candidates) {
+      const f = await frame.evaluate(pageTagLogin, args).catch(() => null);
+      if (!f) continue;
+      if (isReady(f)) return { target: frame, found: f };
+      if (!lastFound || (f.visibleInputs || 0) > (lastFound.visibleInputs || 0) || (f.labels?.length || 0) > (lastFound.labels?.length || 0)) {
+        lastFound = f;
+        active = frame;
+      }
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) return { target: active, found: lastFound || { code: false, image: false, button: false, labels: [] } };
+    await sleep(Math.min(readyPollMs, left));
+  }
+}
+
+export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, log, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
   const spec = MANUAL_SPECS[bank];
   return async ({ page, target = page, check, filled = true }) => {
     if (!filled) throw stop(spec, '找不到完整的登入欄位');
@@ -376,22 +415,34 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
     page.on?.('dialog', onDialog);
     try {
       let submits = 0, refreshes = 0, lastError = '';
+      let activeTarget = target;
       while (submits < MAX_SUBMITS && refreshes <= MAX_REFRESHES) {
         if (bank === 'cathay') await dismissCathayPreLoginModal(page);
-        const found = await target.evaluate(pageTagLogin, { image: spec.image, input: spec.input, button: spec.button, buttonText: spec.buttonText, captcha: spec.captcha });
+        const ready = await waitForLoginElements(page, activeTarget, spec, bank, { readyWaitMs, readyPollMs });
+        activeTarget = ready.target || activeTarget;
+        const found = ready.found;
         if (!found.button && bank !== 'cathay') {
           if (found.labels?.length) log?.(`${spec.name}：畫面按鈕清單：${found.labels.join('、')}`);
-          const why = found.labels?.length ? `找不到登入按鈕（畫面按鈕：${found.labels.slice(0, 6).join('、')}）` : '找不到登入按鈕';
+          const detailParts = [
+            found.labels?.length ? `畫面按鈕：${found.labels.slice(0, 6).join('、')}` : '',
+            typeof found.visibleInputs === 'number' ? `可見輸入框 ${found.visibleInputs}/${found.totalInputs ?? 0}` : '',
+          ].filter(Boolean);
+          const why = detailParts.length ? `找不到登入按鈕（${detailParts.join('；')}）` : '找不到登入按鈕';
           throw stop(spec, why);
         }
 
         if (spec.captcha !== false) {
-          if (!found.code || !found.image) throw stop(spec, '找不到驗證碼欄位或圖片');
-          await target.waitForFunction?.(() => {
+          if (!found.code || !found.image) {
+            const detail = typeof found.visibleInputs === 'number'
+              ? `（欄位=${found.code ? '有' : '無'}、圖片=${found.image ? '有' : '無'}、可見輸入框 ${found.visibleInputs}/${found.totalInputs ?? 0}）`
+              : '';
+            throw stop(spec, `找不到驗證碼欄位或圖片${detail}`);
+          }
+          await activeTarget.waitForFunction?.(() => {
             const e = document.querySelector('[data-zxb="image"]');
             return e && (e.tagName !== 'IMG' || (e.complete && e.naturalWidth > 0));
           }, { timeout: 10_000 }).catch(() => undefined);
-          const picture = await target.$('[data-zxb="image"]');
+          const picture = await activeTarget.$('[data-zxb="image"]');
           const bytes = await picture.screenshot({ type: 'png' });
           const imageDataUrl = `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
           const id = crypto.randomUUID();
@@ -435,11 +486,11 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           }
           await env.STATE.put(CHALLENGE_KEY, JSON.stringify({ ...challenge, submitting: true, error: '' }), { expirationTtl: 60 });
           await onPhase?.('verifying');
-          const box = await target.$('[data-zxb="code"]');
+          const box = await activeTarget.$('[data-zxb="code"]');
           await fillCode(box, code);
         }
 
-        const before = new Set(await target.evaluate(pageText).catch(() => []));
+        const before = new Set(await activeTarget.evaluate(pageText).catch(() => []));
         const seen = dialogs.length;
         const nav = page.waitForNavigation?.({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null);
         if (bank === 'cathay') {
@@ -449,12 +500,12 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
             return true;
           }).catch(() => false);
           if (!invoked) {
-            const btn = (await target.$('[data-zxb="button"]')) || (await page.$('.js-login'));
+            const btn = (await activeTarget.$('[data-zxb="button"]')) || (await page.$('.js-login'));
             if (!btn) throw stop(spec, '找不到登入按鈕');
             await btn.click();
           }
         } else {
-          await (await target.$('[data-zxb="button"]')).click();
+          await (await activeTarget.$('[data-zxb="button"]')).click();
         }
         submits++;
         await Promise.race([nav || Promise.resolve(), sleep(1500)]);
@@ -478,7 +529,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
             await onPhase?.('fetching');
             return ok;
           }
-          const fresh = (await target.evaluate(pageText).catch(() => [])).filter(l => !before.has(l));
+          const fresh = (await activeTarget.evaluate(pageText).catch(() => [])).filter(l => !before.has(l));
           const curDialogs = dialogs.slice(seen);
           for (const m of [...curDialogs, ...fresh]) if (m) everMessages.add(m);
           if (curDialogs.length || fresh.length) lastMessages = [...curDialogs, ...fresh];
