@@ -5,10 +5,11 @@
 //
 //   POST /sync[?bank=esun][&full=1]  排入 Cloudflare Queue 背景逐家同步（回傳 202 與 run 進度）  ┐ 支援兩種驗證：
 //   POST /sync?bank=ctbc&approve=1   即時等待中信 App 核准或 Email 四位數驗證碼（不進 Queue）    │ 1) 帳小簿 Supabase JWT（自動核對 ZXB_EMAIL）
-//   POST /cancel                     取消進行中的 Queue 同步（剩餘排隊中的銀行不再執行）         │ 2) Authorization: Bearer <ZXB_SYNC_TOKEN>
+//   POST /challenge                  送出使用者手動輸入的圖形驗證碼／換一張／略過                │ 2) Authorization: Bearer <ZXB_SYNC_TOKEN>
+//   POST /cancel                     取消進行中的 Queue 同步（剩餘排隊中的銀行不再執行）         │
 //   POST /otp?bank=ctbc              body：等待中的中信同步所需的四位數 Email 驗證碼              │
 //   POST /resume?bank=<銀行|all>     解除因帳密被拒或需確認而設的暫停狀態                         │
-//   GET  /status                     已設定銀行、暫停狀態、上次結果與目前 Queue 同步進度          ┘
+//   GET  /status                     已設定銀行、暫停狀態、Queue 進度與等待輸入的驗證碼圖片       ┘
 //
 // Secrets（wrangler secret put）：ZXB_EMAIL、ZXB_PASSWORD、ZXB_SUPABASE_URL、ZXB_SUPABASE_KEY、各銀行帳密
 // （ZXB_<銀行>_USERID / ACCOUNT / PASSWORD），以及選用的 ZXB_SYNC_TOKEN（供命令列／approve-ctbc.mjs 使用）。
@@ -24,8 +25,8 @@ import { Supa } from '../../lib/supa.mjs';
 import { createTaishin } from '../../lib/taishin.mjs';
 import { createUbot } from '../../lib/ubot.mjs';
 import { NeedUserError, sha256Hex } from '../../lib/util.mjs';
-import { autoLogin, LOGIN_SPECS } from './auto-login.mjs';
 import { browserRunLauncher } from './browser.mjs';
+import { CHALLENGE_KEY, challengeReplyKey, createManualLogin, MANUAL_SPECS } from './manual-login.mjs';
 
 function threeFields(bank) {
   return [['userId', `ZXB_${bank}_USERID`], ['account', `ZXB_${bank}_ACCOUNT`], ['password', `ZXB_${bank}_PASSWORD`]];
@@ -34,7 +35,7 @@ export const BANKS = {
   esun: { name: '玉山銀行', fields: [['userId', 'ZXB_ESUN_USERID'], ['account', 'ZXB_ESUN_ACCOUNT'], ['password', 'ZXB_ESUN_PASSWORD']], create: createEsun },
   dbs: { name: '星展銀行', fields: [['account', 'ZXB_DBS_ACCOUNT'], ['password', 'ZXB_DBS_PASSWORD']], create: createDbs },
   ctbc: { name: '中國信託', fields: [['userId', 'ZXB_CTBC_USERID'], ['account', 'ZXB_CTBC_ACCOUNT'], ['password', 'ZXB_CTBC_PASSWORD']], create: createCtbc },
-  // 需處理圖形驗證碼或確認登入的 5 家網銀（沿用現有 auto-login.mjs 掛點）
+  // 需處理圖形驗證碼或確認登入的 5 家網銀（驗證碼改傳回帳小簿 App 由使用者手動輸入）
   sinopac: { name: '永豐銀行', fields: threeFields('SINOPAC'), create: createSinopac },
   taishin: { name: '台新銀行', fields: threeFields('TAISHIN'), create: createTaishin },
   fubon: { name: '台北富邦銀行', fields: threeFields('FUBON'), create: createFubon },
@@ -183,10 +184,10 @@ async function authorized(request, env, verifyJwt) {
   return verifyJwt(got, env);
 }
 
-async function defaultSyncBank(env, supa, bank, { full = false, approve = false, onPhase } = {}) {
+async function defaultSyncBank(env, supa, bank, { full = false, approve = false, runId = '', onPhase, isCancelled } = {}) {
   const b = BANKS[bank];
   if (approve) await Promise.all([env.STATE.delete(pausedKey(bank)), env.STATE.delete(otpKey(bank))]);
-  let result, error = '', errorCode = '', needUser = false, paused = false;
+  let result, error = '', errorCode = '', needUser = false, paused = false, skipped = false;
   if (await env.STATE.get(pausedKey(bank))) {
     error = `${b.name}上次登入被銀行拒絕或需要你先處理，為了避免網銀被鎖住，已暫停自動登入。確認可以登入後再解除暫停重試。`;
     needUser = true;
@@ -203,7 +204,7 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
         launch: browserRunLauncher(env),
         onRaw: raw => { if (raw?.diag) log(`${b.name} 診斷：${JSON.stringify(raw.diag)}`); },
         ...options,
-        ...(LOGIN_SPECS[bank] ? { autoLogin: autoLogin(env, bank) } : {}),
+        ...(MANUAL_SPECS[bank] ? { autoLogin: createManualLogin(env, bank, { runId, onPhase, isCancelled, log }) } : {}),
         ...(approve ? { interact: approver(env, bank) } : {}),
       });
       result = await connector.sync(cfg);
@@ -211,6 +212,7 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
       error = e?.message || String(e);
       errorCode = String(e?.code || '');
       needUser = !!e?.needUser;
+      skipped = errorCode === 'CAPTCHA_SKIPPED';
       if (e?.code === 'CTBC_TWO_STAGE') error = '中國信託要求在 App 或 Email 確認 Worker 這個登入裝置：請在銀行同步頁點「核准中信裝置」，或在電腦執行 node approve-ctbc.mjs。';
       if (LOGIN_REJECTED.has(e?.code) || NEEDS_USER_FIRST.has(e?.code) || e?.code === UNKNOWN_LOGIN) {
         await env.STATE.put(pausedKey(bank), new Date().toISOString());
@@ -219,8 +221,8 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
       }
     }
   }
-  // Browser Run 暫時額度不足（429）且尚未重試完時，不在這裡蓋掉上次成功的雲端狀態，留給 Queue 重試。
-  if (errorCode !== 'BROWSER_BUSY') {
+  // Browser Run 暫時額度不足（429）或使用者主動略過驗證碼時，不覆蓋上次成功的雲端狀態。
+  if (errorCode !== 'BROWSER_BUSY' && !skipped) {
     await onPhase?.('saving');
     await supa.update('categories', feedId(bank), prev => buildFeed(prev, { source: bank, name: b.name, result, error, needUser, full }));
   }
@@ -231,11 +233,12 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
     errorCode,
     needUser,
     paused,
+    skipped,
     accounts: result?.accounts.length ?? 0,
     tx: result?.tx.length ?? 0,
   };
   await env.STATE.put(statusKey(bank), JSON.stringify(status));
-  log(result ? `${b.name}：完成，${status.accounts} 個帳戶、${status.tx} 筆明細` : `${b.name}：${needUser ? '需要你處理' : '失敗'}：${error}`);
+  log(result ? `${b.name}：完成，${status.accounts} 個帳戶、${status.tx} 筆明細` : `${b.name}：${skipped ? '已略過' : needUser ? '需要你處理' : '失敗'}：${error}`);
   return { bank, ...status };
 }
 
@@ -279,6 +282,21 @@ async function resolveStaleRun(env, run, now = Date.now()) {
   return run;
 }
 
+async function loadChallenge(env, activeRun) {
+  const raw = await env.STATE.get(CHALLENGE_KEY);
+  if (!raw) return null;
+  let ch;
+  try { ch = JSON.parse(raw); } catch { return null; }
+  if (!ch?.id || !ch?.bank) return null;
+  if (ch.expiresAt && Date.parse(ch.expiresAt) <= Date.now()) return null;
+  if (activeRun && ch.runId && ch.runId !== activeRun.id) return null;
+  return ch;
+}
+function orderSyncBanks(banks) {
+  const auto = banks.filter(k => !MANUAL_SPECS[k]);
+  const manual = banks.filter(k => !!MANUAL_SPECS[k]);
+  return [...auto, ...manual];
+}
 function newRun(banks, full, nowIso) {
   return {
     id: crypto.randomUUID(),
@@ -387,7 +405,11 @@ export function createWorker({
     let res;
     try {
       const supa = await cloud(env);
-      res = await syncBank(env, supa, bank, { full: !!msg.full, onPhase: touchPhase });
+      const isCancelled = async () => {
+        const cur = await loadRun(env);
+        return !cur || cur.id !== msg.runId || !!cur.cancelled;
+      };
+      res = await syncBank(env, supa, bank, { full: !!msg.full, runId: msg.runId, onPhase: touchPhase, isCancelled });
     } catch (e) {
       res = {
         bank,
@@ -432,7 +454,7 @@ export function createWorker({
       } catch { /* ignore secondary cloud write error */ }
     }
 
-    curItem.state = res.ok ? 'done' : res.paused ? 'paused' : 'error';
+    curItem.state = res.ok ? 'done' : res.skipped ? 'skipped' : res.paused ? 'paused' : 'error';
     curItem.phase = curItem.state;
     curItem.accounts = res.accounts || 0;
     curItem.tx = res.tx || 0;
@@ -444,7 +466,7 @@ export function createWorker({
     const nextIndex = Number(msg.index) + 1;
     if (!latest.cancelled && nextIndex < latest.banks.length) {
       const nextBank = latest.banks[nextIndex];
-      const delaySeconds = bank === 'ctbc' || res.paused ? API_CHAIN_DELAY_S : BROWSER_CHAIN_DELAY_S;
+      const delaySeconds = bank === 'ctbc' || res.paused || res.skipped ? API_CHAIN_DELAY_S : BROWSER_CHAIN_DELAY_S;
       await saveRun(env, latest);
       await env.SYNC_QUEUE.send(
         { type: 'sync-bank', runId: latest.id, index: nextIndex, bank: nextBank, full: !!msg.full, attempt: 0 },
@@ -519,12 +541,32 @@ export function createWorker({
             return json({ error: String(e?.message || e) }, 500, cors);
           }
         }
-        const out = await startQueuedRun(env, bank ? [bank] : configured, { full });
+        const out = await startQueuedRun(env, bank ? [bank] : orderSyncBanks(configured), { full });
         return json(out.error ? { error: out.error } : { queued: !!out.queued, alreadyRunning: !!out.alreadyRunning, run: out.run }, out.status, cors);
+      }
+
+      if (request.method === 'POST' && url.pathname === '/challenge') {
+        let body;
+        try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400, cors); }
+        const id = String(body?.id || '').trim();
+        const action = String(body?.action || '').trim();
+        if (!id || !['submit', 'refresh', 'skip'].includes(action)) {
+          return json({ error: '缺少 id 或不支援的 action（submit／refresh／skip）' }, 400, cors);
+        }
+        const cur = await loadChallenge(env, null);
+        if (!cur || cur.id !== id) return json({ error: '這個驗證碼已過期或已處理，請等待最新畫面。' }, 409, cors);
+        let code = '';
+        if (action === 'submit') {
+          code = String(body?.code || '').trim();
+          if (!/^[0-9A-Za-z]{1,16}$/.test(code)) return json({ error: '請輸入正確的英數字驗證碼' }, 400, cors);
+        }
+        await env.STATE.put(challengeReplyKey(id), JSON.stringify({ action, code }), { expirationTtl: 180 });
+        return json({ ok: true }, 200, cors);
       }
 
       if (request.method === 'POST' && url.pathname === '/cancel') {
         const run = await resolveStaleRun(env, await loadRun(env), now());
+        await env.STATE.delete(CHALLENGE_KEY).catch(() => undefined);
         if (run && !run.finishedAt) {
           const iso = new Date(now()).toISOString();
           run.cancelled = true;
@@ -570,7 +612,8 @@ export function createWorker({
           }
         }));
         const run = await resolveStaleRun(env, await loadRun(env), now());
-        return json({ configured, banks, run }, 200, cors);
+        const challenge = isRunActive(run, now()) ? await loadChallenge(env, run) : null;
+        return json({ configured, banks, run, challenge }, 200, cors);
       }
 
       return new Response('Not found', { status: 404, headers: cors });

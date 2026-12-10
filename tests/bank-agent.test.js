@@ -1488,7 +1488,8 @@ test('Worker 版：玉山、星展改用注入的 launch 開瀏覽器，失敗�
   assert.doesNotMatch(esunSrc, /from 'node:fs'|from 'node:path'|import\('puppeteer-core'\)/, '玉山不再自己開本機 Edge');
   const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8'), idx = fs.readFileSync(path.join(w, 'src', 'index.mjs'), 'utf8');
   assert.match(cfg, /"workers_dev": true/); assert.match(cfg, /"crons": \[\]/); assert.match(cfg, /"binding": "SYNC_QUEUE"/); assert.match(cfg, /"max_batch_size": 1/); assert.match(cfg, /"max_concurrency": 1/); assert.match(cfg, /"max_retries": 0/);
-  assert.match(cfg, /"browser": \{ "binding": "BROWSER" \}/); assert.match(cfg, /"puppeteer-core": "\.\/src\/no-local-browser\.mjs"/);
+  assert.match(cfg, /"browser":\s*\{\s*"binding":\s*"BROWSER"\s*\}/); assert.match(cfg, /"puppeteer-core":\s*"\.\/src\/no-local-browser\.mjs"/);
+  assert.doesNotMatch(cfg, /"ai":\s*\{/, '不再使用 Workers AI 辨識驗證碼');
   assert.match(cfg, /"ZXB_BANKS": ""/); assert.doesNotMatch(cfg, /PASSWORD|ZXB_EMAIL"\s*:/, '帳密不寫在設定檔');
   assert.match(idx, /launch: browserRunLauncher\(env\)/); assert.match(idx, /buildFeed\(prev, \{ source: bank/); assert.match(idx, /LOGIN_REJECTED = new Set\(\['ESUN_LOGIN', 'ESUN_FORM', 'DBS_LOGIN', 'CTBC_LOGIN_FAILED'\]\)/); assert.match(idx, /onDevice: async d =>/, '中信的裝置代碼存在 KV'); assert.match(idx, /approve \? \{ interact: approver\(env, bank\) \} : \{\}/, '只有手動核准時才等待使用者');
   assert.match(idx, /if \(!\(await authorized\(request, env, verifyJwt\)\)\)/);

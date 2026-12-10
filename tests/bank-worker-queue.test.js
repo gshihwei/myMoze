@@ -276,3 +276,57 @@ test('Worker push-secrets.mjs：自動轉出全部 8 家銀行與 Supabase 設�
   assert.match(src, /runWrangler\(\['secret', 'bulk'\], \{ input: JSON\.stringify\(payload\) \}\)/);
   assert.doesNotMatch(src, /writeFileSync/, '不把明文密碼寫成暫存檔');
 });
+
+test('Worker 手動驗證碼流程：POST /challenge 接收使用者輸入、換圖與略過；一鍵同步先排無驗證碼銀行；前端顯示圖片與輸入框', async () => {
+  const { createWorker } = await workerMod();
+  const manualMod = await import(pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'manual-login.mjs')).href);
+  const { CHALLENGE_KEY, challengeReplyKey, isWrongCaptcha } = manualMod;
+  for (const m of ['圖形驗證碼輸入錯誤', '驗證碼有誤，請重新輸入']) assert.equal(isWrongCaptcha(m), true, m);
+  for (const m of ['使用者密碼錯誤', '帳號已鎖定', '簡訊驗證碼已寄出']) assert.equal(isWrongCaptcha(m), false, m);
+
+  // Automatic banks are ordered before manual-captcha banks on sync-all
+  const state = fakeKV(), queue = fakeQueue();
+  const env = { STATE: state, SYNC_QUEUE: queue, ZXB_BANKS: 'sinopac,esun,taishin,ctbc', ...allEightSecrets() };
+  const w = createWorker({ verifyJwt: async () => true, cloud: async () => ({}) });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+  const rSync = await w.fetch(new Request('https://w.workers.dev/sync', { method: 'POST', headers: auth }), env);
+  const dSync = await rSync.json();
+  assert.deepEqual(dSync.run.banks, ['esun', 'ctbc', 'sinopac', 'taishin']);
+
+  // Active challenge exposed in GET /status and answered via POST /challenge
+  const ch = {
+    id: 'cap-1', runId: dSync.run.id, bank: 'sinopac', name: '永豐銀行', kind: 'captcha',
+    hint: '6 位數字', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=', error: '',
+    attempt: 1, maxAttempts: 3, submitting: false, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  await state.put(CHALLENGE_KEY, JSON.stringify(ch));
+  const st = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  assert.equal(st.challenge?.id, 'cap-1');
+  assert.equal(st.challenge?.bank, 'sinopac');
+
+  // Wrong id → 409; invalid code → 400; valid submit → 200 and stored in KV
+  const r409 = await w.fetch(new Request('https://w.workers.dev/challenge', { method: 'POST', headers: auth, body: JSON.stringify({ id: 'old', action: 'submit', code: '123456' }) }), env);
+  assert.equal(r409.status, 409);
+  const r400 = await w.fetch(new Request('https://w.workers.dev/challenge', { method: 'POST', headers: auth, body: JSON.stringify({ id: 'cap-1', action: 'submit', code: '   ' }) }), env);
+  assert.equal(r400.status, 400);
+  const rOk = await w.fetch(new Request('https://w.workers.dev/challenge', { method: 'POST', headers: auth, body: JSON.stringify({ id: 'cap-1', action: 'submit', code: '654321' }) }), env);
+  assert.equal(rOk.status, 200);
+  assert.deepEqual(JSON.parse(await state.get(challengeReplyKey('cap-1'))), { action: 'submit', code: '654321' });
+
+  // Frontend renders manual captcha box with image, input, submit, refresh, skip
+  const b = bundle({ accounts: [], projects: [], budgets: [], loans: [], recurring: [], transactions: [], categories: [] });
+  b.run(`
+    window.MozeSync = { isLoggedIn: () => true };
+    window.__bankWork = {
+      status: null, run: null, capBusy: false, busy: false, error: '', timer: null, doneCount: 0, dismissedRunId: '', ctbcApprove: false, ctbcMsg: '',
+      challenge: ${JSON.stringify(ch)},
+    };
+  `);
+  const capHtml = b.run('bankRunHTML()');
+  assert.match(capHtml, /永豐銀行・請輸入圖形驗證碼/);
+  assert.match(capHtml, /src="data:image\/png;base64,iVBORw0KGgo="/);
+  assert.match(capHtml, /id="bankCapIn"/);
+  assert.match(capHtml, /data-bank-cap-submit/);
+  assert.match(capHtml, /data-bank-cap-refresh/);
+  assert.match(capHtml, /data-bank-cap-skip/);
+});

@@ -29,7 +29,7 @@
   1. **CORS 來源白名單**：預設僅允許 `https://gshihwei.github.io` 與 `localhost`（自架其他網域請設 `ZXB_ALLOWED_ORIGINS`）。
   2. **身分驗證**：自動驗證帳小簿 App 帶上的 **Supabase Access Token（JWT）**，且登入 Email 必須完全符合 `ZXB_EMAIL`（只有你自己能觸發）；亦保留 `ZXB_SYNC_TOKEN` 供命令列使用。
 - 從 Cloudflare 機房登入，部分銀行可能因海外 IP 觸發簡訊／Email 驗證或擋連線。`ZXB_BROWSER_LOCATION` 可指定地區（如 `TW`），但需 Cloudflare 帳號具 geoegress 權限，否則會 403，故預設留空。
-- 永豐、台新、台北富邦、聯邦在 Worker 端使用 Workers AI（`src/auto-login.mjs`）處理圖形驗證碼；自動辨識驗證碼多半違反銀行使用條款，帳號仍有被鎖或停用風險，請自行評估。
+- 永豐、台新、台北富邦、聯邦在 Worker 端**不使用 AI 辨識驗證碼**（`src/manual-login.mjs`）：開啟網銀並帶入帳密後，會將驗證碼圖片暫存至 KV 傳回帳小簿畫面，由你親手看圖輸入並送出（支援「換一張」與「略過這家」）。一鍵同步全部時會先跑完玉山／星展／中信，再依序顯示需輸入驗證碼的銀行。
 
 ## 首次部署步驟
 
@@ -116,6 +116,7 @@ npx wrangler secret put ZXB_<BANK>_PASSWORD
 | `POST /sync` | 排入 Cloudflare Queue 同步全部已設定銀行（回傳 `202` 與 `run` 狀態；若已有同步進行中回傳 `200` `alreadyRunning`） |
 | `POST /sync?bank=esun` | 只排入單家銀行（可搭配 `&full=1` 分批回查最久紀錄） |
 | `POST /sync?bank=ctbc&approve=1` | 即時等待中信 App 核准或 Email 驗證碼（不進 Queue） |
+| `POST /challenge` | 送出使用者手動輸入的圖形驗證碼（`action: submit / refresh / skip`） |
 | `POST /cancel` | 停止目前佇列中尚未執行的銀行 |
 | `POST /otp?bank=ctbc` | 傳入中信四位數 Email 驗證碼（純文字 body） |
 | `POST /resume?bank=<銀行\|all>` | 解除暫停狀態（支援單家或 `all`） |
