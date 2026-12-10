@@ -20,7 +20,7 @@ const CHALLENGE_TTL_S = 240;
 // 各銀行驗證碼欄位、圖片與登入按鈕選擇器（未命中時退回以名稱與距離尋找）。
 export const MANUAL_SPECS = {
   sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', button: '#MMA_Login', hint: '6 位數字' },
-  taishin: { name: '台新銀行', image: 'img._field_item__verify-code', hint: '數字' },
+  taishin: { name: '台新銀行', image: 'img._field_item__verify-code', buttonText: '登入網銀', hint: '數字' },
   fubon: { name: '台北富邦銀行', input: '#m1_userCaptcha', hint: '6 位數字' },
   ubot: { name: '聯邦銀行', input: '#CAPTCHA', hint: '4 到 6 碼英數' },
   cathay: { name: '國泰世華銀行', captcha: false, button: '.js-login', hint: '' },
@@ -37,69 +37,100 @@ export function isWrongCaptcha(text) {
 }
 
 // 在網銀頁面（或 iframe）內標記驗證碼輸入框、驗證碼圖片與登入按鈕。
-function pageTagLogin({ image, input, button: buttonSel, captcha }) {
+function pageTagLogin({ image, input, button: buttonSel, buttonText, captcha }) {
   const visible = e => {
-    if (!e) return false;
+    if (!e || e.hidden) return false;
     const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
   };
-  const names = e => [e.id, e.getAttribute('name'), e.getAttribute('placeholder'), e.getAttribute('alt'), e.getAttribute('src'), e.className, e.getAttribute('aria-label')].join(' ');
+  const names = e => {
+    const explicit = e.id ? document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.innerText : '';
+    const parent = e.parentElement?.innerText ?? '';
+    return [
+      e.id, e.getAttribute('name'), e.getAttribute('placeholder'), e.getAttribute('aria-placeholder'),
+      e.getAttribute('alt'), e.getAttribute('src'), e.className, e.getAttribute('aria-label'),
+      explicit, e.closest('label')?.innerText, parent.length <= 24 ? parent : '',
+    ].filter(Boolean).join(' ');
+  };
   const centre = e => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
-  const distance = (a, b) => { const [x, y] = centre(a), [u, v] = centre(b); return Math.hypot(x - u, y - v); };
+  const distance = (a, b) => {
+    if (!a || !b) return 0;
+    const [x, y] = centre(a), [u, v] = centre(b);
+    return Math.hypot(x - u, y - v);
+  };
   document.querySelectorAll('[data-zxb]').forEach(e => e.removeAttribute('data-zxb'));
-  const password = [...document.querySelectorAll('input[type="password"]')].find(visible);
-  const code = captcha === false
-    ? null
-    : (input && visible(document.querySelector(input)) && document.querySelector(input))
-      || [...document.querySelectorAll('input')].find(i => visible(i) && /captcha|validate|checkcode|verif|驗證碼/i.test(names(i)));
-  const anchor = code || password;
-  if (!anchor) return { code: false, image: false, button: false, labels: [] };
+  const inputs = [...document.querySelectorAll('input')].filter(i => visible(i) && !i.disabled && i.type !== 'hidden');
+  const password = inputs.find(i => i.type === 'password') || inputs.find(i => /使用者密碼|password|passwd/i.test(names(i))) || null;
 
   let picture = null;
-  if (code) {
+  if (captcha !== false) {
     const pickImg = image && document.querySelector(image);
     picture = visible(pickImg) ? pickImg : null;
-    if (!picture) {
-      const sized = [...document.querySelectorAll('img, canvas')].filter(e => {
-        const r = e.getBoundingClientRect();
-        return visible(e) && r.width >= 45 && r.width <= 360 && r.height >= 16 && r.height <= 140;
-      });
-      const named = sized.filter(e => /captcha|valid|verif|check|code|驗證/i.test(names(e)));
-      picture = (named.length ? named : sized.filter(e => distance(e, code) < 300)).sort((a, b) => distance(a, code) - distance(b, code))[0] || null;
-    }
-    code.setAttribute('data-zxb', 'code');
-    picture?.setAttribute('data-zxb', 'image');
   }
 
-  const label = e => (e.tagName === 'INPUT' ? e.value : (e.innerText || e.textContent || e.getAttribute('alt') || e.getAttribute('aria-label') || e.title || '')).replace(/\s+/g, '');
+  let code = null;
+  if (captcha !== false) {
+    const directCode = input && document.querySelector(input);
+    code = (visible(directCode) ? directCode : null)
+      || inputs.find(i => i !== password && /驗證碼|captcha|validate|check.?code|verif/i.test(names(i)))
+      || inputs.find(i => i !== password && i.maxLength >= 4 && i.maxLength <= 8 && (i.inputMode === 'numeric' || (i.pattern || '').includes('\\d')))
+      || (picture ? inputs.filter(i => i !== password && ['', 'text', 'tel', 'number'].includes(i.type) && distance(i, picture) < 280).sort((a, b) => distance(a, picture) - distance(b, picture))[0] : null)
+      || null;
+  }
+
+  const anchor = code || password || picture;
+  if (code && !picture) {
+    const sized = [...document.querySelectorAll('img, canvas')].filter(e => {
+      const r = e.getBoundingClientRect();
+      return visible(e) && r.width >= 45 && r.width <= 360 && r.height >= 16 && r.height <= 140;
+    });
+    const named = sized.filter(e => /captcha|valid|verif|check|code|驗證/i.test(names(e)));
+    picture = (named.length ? named : sized.filter(e => distance(e, code) < 300)).sort((a, b) => distance(a, code) - distance(b, code))[0] || null;
+  }
+  code?.setAttribute('data-zxb', 'code');
+  picture?.setAttribute('data-zxb', 'image');
+
+  const norm = v => String(v || '').replace(/\s+/g, '').trim();
+  const label = e => norm(e.tagName === 'INPUT' ? e.value : (e.innerText || e.getAttribute('aria-label') || e.getAttribute('alt') || e.title || ''));
+  const directBtn = buttonSel && document.querySelector(buttonSel);
+  let button = visible(directBtn) && !directBtn.disabled ? directBtn : null;
+
+  // 若銀行指定精確按鈕文字（例如台新的「登入網銀」），比照 all-set-tw 直接在所有可見元素中找按鈕或最內層節點。
+  if (!button && buttonText) {
+    const want = norm(buttonText);
+    const hits = [...document.querySelectorAll('body *')].filter(e => {
+      if (!visible(e) || e.disabled || e.getAttribute('aria-disabled') === 'true') return false;
+      return [label(e), norm(e.getAttribute('aria-label')), norm(e.title)].includes(want);
+    });
+    button = hits.find(e => e.matches('button, a, input[type="button"], input[type="submit"], [role="button"], [class*="btn"], [class*="button"]'))
+      || hits.at(-1)
+      || null;
+  }
+
   const btns = [...document.querySelectorAll('button, a, input[type="submit"], input[type="button"], input[type="image"], [role="button"], [class*="btn"], [class*="button"]')]
     .filter(e => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
-  const directBtn = buttonSel && document.querySelector(buttonSel);
-  const forbid = /忘記|清除|取消|重設|註冊|開戶|申請|換一張|重新產生|語音|返回|關閉|忘記密碼/i;
-  const exactRe = /^(登入|立即登入|確認登入|登入網銀|確認|送出|Login|SignIn)$/i;
-  const exact = btns.filter(e => exactRe.test(label(e)));
-  const fuzzy = exact.length ? exact : btns.filter(e => {
-    const l = label(e);
-    if (!l || l.length > 14 || forbid.test(l)) return false;
-    return /登入|login/i.test(l) || (e.type === 'submit' && distance(e, anchor) < 360);
-  });
-  // 台新等網銀的「登入網銀」可能是純 div／span（沒有 button 標籤或 btn class），最後退回精確比對可見葉節點。
-  let button = (visible(directBtn) && !directBtn.disabled ? directBtn : null)
-    || fuzzy.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0]
-    || null;
   if (!button) {
-    const leaf = [...document.querySelectorAll('body *')].filter(e => {
-      if (!visible(e) || e.hidden || e.disabled || e.getAttribute('aria-disabled') === 'true') return false;
+    const forbid = /忘記|清除|取消|重設|註冊|開戶|申請|換一張|重新產生|語音|返回|關閉|忘記密碼/i;
+    const exactRe = /^(登入網銀|登入|立即登入|確認登入|確認|送出|Login|SignIn)$/i;
+    const exact = btns.filter(e => exactRe.test(label(e)));
+    const fuzzy = exact.length ? exact : btns.filter(e => {
       const l = label(e);
-      return exactRe.test(l) && e.children.length <= 2;
+      if (!l || l.length > 14 || forbid.test(l)) return false;
+      return /登入|login/i.test(l) || (e.type === 'submit' && (!anchor || distance(e, anchor) < 360));
     });
-    button = leaf.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0] || null;
+    button = fuzzy.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0] || null;
+  }
+  if (!button) {
+    const exactRe = /^(登入網銀|登入|立即登入|確認登入|Login|SignIn)$/i;
+    const hits = [...document.querySelectorAll('body *')].filter(e => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && exactRe.test(label(e)));
+    button = hits.at(-1) || null;
   }
   button?.setAttribute('data-zxb', 'button');
   return {
     code: !!code,
     image: !!picture,
     button: !!button,
+    anchor: !!anchor,
     labels: btns.slice(0, 12).map(e => label(e).slice(0, 16)).filter(Boolean),
   };
 }
@@ -210,10 +241,18 @@ async function detectCathayOtpScreen(page) {
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
     };
+    const body = (document.body?.innerText || '').replace(/\r/g, '');
+    const isTwoStepText = /登入兩步驟驗證|簡訊動態密碼|Email動態密碼|已傳送(?:簡訊|Email)?動態密碼|不在您的信任清單中/i.test(body);
     const hasSend = Boolean(document.querySelector('#js-otp-email-send, #js-otp-send, .js-otp-change-view'));
-    const hasInput = [...document.querySelectorAll(sel)].some(visible);
-    if (!hasSend && !hasInput) return null;
-    return { hasSend, hasInput };
+    const editableInput = el => visible(el) && !el.disabled && !el.readOnly && ['', 'text', 'tel', 'number'].includes(el.type);
+    const hasInput = [...document.querySelectorAll(sel)].some(editableInput)
+      || (isTwoStepText && [...document.querySelectorAll('input')].some(editableInput));
+    if (!hasSend && !hasInput && !isTwoStepText) return null;
+    const lines = body.split('\n').map(s => s.trim()).filter(Boolean);
+    const sentLine = lines.find(l => /已傳送.*動態密碼/.test(l)) || '';
+    const prefix = (body.match(/\b([A-Z]{3,6}-)/) || [])[1] || '';
+    const hint = [sentLine, prefix ? `識別碼 ${prefix}` : ''].filter(Boolean).join('・');
+    return { hasSend, hasInput, hint };
   }, CATHAY_OTP_INPUT_SEL).catch(() => null);
 }
 
@@ -245,20 +284,25 @@ async function submitCathayOtpInput(page, rawCode) {
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
     };
+    const editable = el => visible(el) && !el.disabled && !el.readOnly && ['', 'text', 'tel', 'number'].includes(el.type);
     document.querySelectorAll('[data-zxb-otp]').forEach(e => e.removeAttribute('data-zxb-otp'));
-    const inputs = [...document.querySelectorAll(sel)].filter(visible);
-    const input = inputs.find(c => /後\s*6\s*位數字/.test(c.placeholder || ''))
-      || inputs.find(c => c.maxLength >= 4 && c.maxLength <= 8)
-      || inputs[0];
+    const specific = [...document.querySelectorAll(sel)].filter(editable);
+    const allInputs = [...document.querySelectorAll('input')].filter(editable);
+    const pool = specific.length ? specific : allInputs;
+    const input = pool.find(c => /後\s*6\s*位數字|動態密碼|驗證碼/.test(`${c.placeholder || ''} ${c.name || ''} ${c.id || ''}`))
+      || pool.find(c => c.maxLength >= 4 && c.maxLength <= 8)
+      || pool[0];
     if (!input) return { input: false, submit: false };
     input.setAttribute('data-zxb-otp', 'input');
     const root = input.closest('form, [role="dialog"], main, section') || document;
-    const controls = [...root.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]')].filter(visible);
-    const submit = controls.find(c => /確認|驗證|送出|登入|下一步/.test(`${c.textContent || ''} ${c.getAttribute('value') || ''}`) && !/重新寄送|換|取消|返回/.test(c.textContent || ''));
+    const controls = [...root.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"], [class*="btn"]')].filter(visible);
+    const textOf = c => (c.tagName === 'INPUT' ? c.value : (c.innerText || c.textContent || '')).replace(/\s+/g, '');
+    const submit = controls.find(c => /^(確定|確認|驗證|送出|下一步|登入)$/.test(textOf(c)))
+      || controls.find(c => /確定|確認|驗證|送出|登入|下一步/.test(textOf(c)) && !/重新發送|重新寄送|改用|換|取消|返回/.test(textOf(c)));
     if (submit) submit.setAttribute('data-zxb-otp', 'submit');
     return { input: true, submit: !!submit };
   }, CATHAY_OTP_INPUT_SEL);
-  if (!tagged.input || !tagged.submit) return { ok: false, error: '找不到國泰驗證碼輸入欄位或確認按鈕' };
+  if (!tagged.input || !tagged.submit) return { ok: false, error: '找不到國泰驗證碼輸入欄位或確定按鈕' };
   const box = await page.$('[data-zxb-otp="input"]');
   await fillCode(box, otp);
   await (await page.$('[data-zxb-otp="submit"]')).click();
@@ -268,7 +312,7 @@ async function submitCathayOtpInput(page, rawCode) {
 async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, log, waitMs, pollMs, resultWaitMs, resultPollMs }) {
   let screen = await detectCathayOtpScreen(page);
   if (!screen) return null;
-  if (!screen.hasInput) {
+  if (!screen.hasInput && screen.hasSend) {
     const chId = crypto.randomUUID();
     await env.STATE.put(CHALLENGE_KEY, JSON.stringify({
       id: chId, runId, bank: 'cathay', name: '國泰世華銀行', kind: 'otp_channel',
@@ -282,18 +326,23 @@ async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancell
     if (choice.action === 'skip') throw new NeedUserError('已略過國泰世華銀行的雙重驗證。', 'CAPTCHA_SKIPPED');
     const channel = choice.action === 'sms' ? 'sms' : 'email';
     await sendCathayOtp(page, channel);
+    screen = (await detectCathayOtpScreen(page)) || screen;
     log?.(`國泰世華銀行：已寄出 ${channel === 'sms' ? '簡訊' : 'Email'} 驗證碼，等待使用者輸入…`);
   }
 
   let otpError = '';
   for (let tries = 0; tries < MAX_SUBMITS; tries++) {
     const id = crypto.randomUUID();
+    const hintText = screen?.hint
+      ? `${sanitizeNotice([screen.hint])}，請輸入後 6 位數字（英文前綴可省略）`
+      : '請輸入收到的簡訊／Email 驗證碼後 6 位數字（英文前綴可省略）';
     await env.STATE.put(CHALLENGE_KEY, JSON.stringify({
       id, runId, bank: 'cathay', name: '國泰世華銀行', kind: 'otp',
-      hint: '請輸入收到的驗證碼後 6 位數字（英文前綴可省略）', error: otpError, attempt: tries + 1, maxAttempts: MAX_SUBMITS, submitting: false,
+      hint: hintText, error: otpError, attempt: tries + 1, maxAttempts: MAX_SUBMITS, submitting: false,
       expiresAt: new Date(Date.now() + waitMs).toISOString(),
     }), { expirationTtl: CHALLENGE_TTL_S });
     await onPhase?.('waiting_captcha');
+    log?.(`國泰世華銀行：等待使用者輸入雙重驗證碼（${hintText}）…`);
     const reply = await waitForUserReply(env, id, { isCancelled, waitMs, pollMs });
     if (reply.action === 'timeout') throw new NeedUserError('國泰世華銀行等待輸入驗證碼逾時，下次需要時再重新同步即可。', 'CAPTCHA_TIMEOUT');
     if (reply.action === 'skip') throw new NeedUserError('已略過國泰世華銀行的雙重驗證。', 'CAPTCHA_SKIPPED');
@@ -312,6 +361,7 @@ async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancell
     }
     const stillOtp = await detectCathayOtpScreen(page);
     if (!stillOtp?.hasInput) break;
+    screen = stillOtp;
     otpError = '驗證碼不正確或尚未通過，請重新輸入';
   }
   return null;
@@ -328,10 +378,11 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
       let submits = 0, refreshes = 0, lastError = '';
       while (submits < MAX_SUBMITS && refreshes <= MAX_REFRESHES) {
         if (bank === 'cathay') await dismissCathayPreLoginModal(page);
-        const found = await target.evaluate(pageTagLogin, { image: spec.image, input: spec.input, button: spec.button, captcha: spec.captcha });
+        const found = await target.evaluate(pageTagLogin, { image: spec.image, input: spec.input, button: spec.button, buttonText: spec.buttonText, captcha: spec.captcha });
         if (!found.button && bank !== 'cathay') {
           if (found.labels?.length) log?.(`${spec.name}：畫面按鈕清單：${found.labels.join('、')}`);
-          throw stop(spec, '找不到登入按鈕');
+          const why = found.labels?.length ? `找不到登入按鈕（畫面按鈕：${found.labels.slice(0, 6).join('、')}）` : '找不到登入按鈕';
+          throw stop(spec, why);
         }
 
         if (spec.captcha !== false) {
