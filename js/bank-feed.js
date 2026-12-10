@@ -187,12 +187,13 @@ async function bankChallengeReply(action, code) {
   const w = bankWork(), ch = w.challenge;
   if (!ch?.id || w.capBusy) return;
   const clean = action === 'submit' ? String(code || '').trim() : '';
-  if (action === 'submit' && !/^[0-9A-Za-z]{1,16}$/.test(clean)) { toast('請輸入正確的圖形驗證碼'); return; }
+  if (action === 'submit' && !/^[0-9A-Za-z-]{1,16}$/.test(clean)) { toast('請輸入正確的驗證碼'); return; }
   w.capBusy = true; w.error = ''; renderBank();
   try {
     await bankWorkerCall('/challenge', { method: 'POST', contentType: 'application/json; charset=utf-8', body: JSON.stringify({ id: ch.id, action, code: clean }) });
     if (action === 'skip') toast(`已略過 ${ch.name}`);
     else if (action === 'refresh') toast('正在重新取得驗證碼圖片…');
+    else if (action === 'email' || action === 'sms') toast(`正在寄送 ${action === 'sms' ? '簡訊' : 'Email'} 驗證碼…`);
     else toast('已送出驗證碼，等待銀行登入…');
     setTimeout(() => bankWorkerFetchStatus({ quiet: true, fromPoll: true }), 1200);
   } catch (e) {
@@ -740,12 +741,19 @@ function bankSetupHTML() {
   <ol><li>安裝 Node.js 22 以上（nodejs.org）</li><li>下載帳小簿程式碼，在 <code>bank-agent</code> 資料夾執行 <code>npm install</code></li><li>執行 <code>node cli.mjs setup</code>，依提示登入雲端、輸入銀行帳密</li><li>執行 <code>node cli.mjs schedule</code> 設定每天自動同步</li></ol>
   <p class="hint">目前支援玉山銀行、中國信託、聯邦銀行、台新銀行、永豐銀行、台北富邦銀行、國泰世華銀行、星展銀行（聯邦、台新、永豐、台北富邦、國泰世華需在電腦上手動完成登入驗證，不會每天自動同步）。詳細說明在 <a href="https://github.com/gshihwei/myMoze/blob/main/bank-agent/README.md" target="_blank" rel="noopener noreferrer">bank-agent/README.md</a>。</p></div>`;
 }
-// Live Cloudflare Queues progress panel + manual captcha input + CTBC inline approval panel.
+// Live Cloudflare Queues progress panel + manual captcha / OTP input + CTBC inline approval panel.
 function bankChallengeHTML() {
   const w = bankWork(), ch = w.challenge;
-  if (!ch?.id || !ch?.imageDataUrl || !/^data:image\/(png|jpeg);base64,/.test(String(ch.imageDataUrl))) return '';
+  if (!ch?.id) return '';
   const busy = !!ch.submitting || !!w.capBusy;
   const tries = ch.attempt > 1 ? `（第 ${Number(ch.attempt)}/${Number(ch.maxAttempts) || 3} 次）` : '';
+  if (ch.kind === 'otp_channel') {
+    return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請選擇雙重驗證方式</b><small>${esc(ch.hint || '請選擇接收驗證碼的方式（有效時間約 3 分鐘）')}</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-cap-action="email"${busy ? ' disabled' : ''}>寄送 Email 驗證碼</button><button type="button" class="ghost bank-adj" data-bank-cap-action="sms"${busy ? ' disabled' : ''}>寄送簡訊驗證碼</button><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
+  }
+  if (ch.kind === 'otp') {
+    return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請輸入雙重驗證碼${tries}</b><small>${esc(ch.hint || '請輸入收到的驗證碼')}</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-otp-row"><input id="bankCapIn" data-cap-id="${esc(ch.id)}" type="text" autocomplete="one-time-code" placeholder="輸入驗證碼（後 6 位數字）" aria-label="輸入雙重驗證碼"${busy ? ' disabled' : ''}><button type="button" class="primary bank-auto-btn" data-bank-cap-submit${busy ? ' disabled' : ''}>${busy ? '驗證中…' : '送出'}</button></div><div class="bank-err-acts"><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
+  }
+  if (!ch.imageDataUrl || !/^data:image\/(png|jpeg);base64,/.test(String(ch.imageDataUrl))) return '';
   return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請輸入圖形驗證碼${tries}</b><small>由你親手輸入後送出，不會透過 AI 辨識（有效時間約 3 分鐘）</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-cap-preview"><img class="bank-cap-img" src="${esc(ch.imageDataUrl)}" alt="圖形驗證碼"><button type="button" class="ghost bank-adj" data-bank-cap-refresh${busy ? ' disabled' : ''}>換一張</button></div><div class="bank-otp-row"><input id="bankCapIn" data-cap-id="${esc(ch.id)}" type="text" autocomplete="off" autocapitalize="off" placeholder="輸入圖形驗證碼（${esc(ch.hint || '英數字')}）" aria-label="輸入圖形驗證碼"${busy ? ' disabled' : ''}><button type="button" class="primary bank-auto-btn" data-bank-cap-submit${busy ? ' disabled' : ''}>${busy ? '處理中…' : '送出'}</button></div><div class="bank-err-acts"><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
 }
 function bankRunHTML() {
@@ -1101,6 +1109,7 @@ document.addEventListener('click', async e => {
   if (c('[data-bank-cap-submit]')) { await bankChallengeReply('submit', document.getElementById('bankCapIn')?.value || ''); return; }
   if (c('[data-bank-cap-refresh]')) { await bankChallengeReply('refresh'); return; }
   if (c('[data-bank-cap-skip]')) { await bankChallengeReply('skip'); return; }
+  if ((b = c('[data-bank-cap-action]'))) { await bankChallengeReply(b.dataset.bankCapAction); return; }
   if ((b = c('[data-bank-sug]'))) { const f = bankFeeds().find(x => x.source === b.dataset.bankSrc); if (f && acct(b.dataset.bankTo)) { bankMap(b.dataset.bankSug, b.dataset.bankTo, f); const n = bankAutoMatch(); await save(); render(); toast(n ? `已對應，並自動對應 ${n} 筆明細` : '已對應'); } renderBank(); return; }
   if ((b = c('[data-bank-adj]'))) {
     const f = bankFeeds().find(x => x.source === b.dataset.bankSrc), bk = f?.accounts.find(x => x.id === b.dataset.bankAdj), a = bk && bankLinked(bk.id), d = a ? bankDiff(a, bk) : null;

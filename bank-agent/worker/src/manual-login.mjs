@@ -13,17 +13,17 @@ const MAX_SUBMITS = 3;
 const MAX_REFRESHES = 8;
 const WAIT_USER_MS = 180_000;
 const USER_POLL_MS = 1_500;
-const RESULT_WAIT_MS = 25_000;
+const RESULT_WAIT_MS = 35_000;
 const RESULT_POLL_MS = 1_000;
 const CHALLENGE_TTL_S = 240;
 
-// 各銀行驗證碼欄位與圖片選擇器（未命中時退回以名稱與距離尋找）。
+// 各銀行驗證碼欄位、圖片與登入按鈕選擇器（未命中時退回以名稱與距離尋找）。
 export const MANUAL_SPECS = {
-  sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', hint: '6 位數字' },
+  sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', button: '#MMA_Login', hint: '6 位數字' },
   taishin: { name: '台新銀行', image: 'img._field_item__verify-code', hint: '數字' },
   fubon: { name: '台北富邦銀行', input: '#m1_userCaptcha', hint: '6 位數字' },
   ubot: { name: '聯邦銀行', input: '#CAPTCHA', hint: '4 到 6 碼英數' },
-  cathay: { name: '國泰世華銀行', captcha: false, hint: '' },
+  cathay: { name: '國泰世華銀行', captcha: false, button: '.js-login', hint: '' },
 };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -37,7 +37,7 @@ export function isWrongCaptcha(text) {
 }
 
 // 在網銀頁面（或 iframe）內標記驗證碼輸入框、驗證碼圖片與登入按鈕。
-function pageTagLogin({ image, input, captcha }) {
+function pageTagLogin({ image, input, button: buttonSel, captcha }) {
   const visible = e => {
     if (!e) return false;
     const r = e.getBoundingClientRect(), s = getComputedStyle(e);
@@ -71,17 +71,30 @@ function pageTagLogin({ image, input, captcha }) {
     picture?.setAttribute('data-zxb', 'image');
   }
 
-  const label = e => (e.textContent || e.value || e.getAttribute('alt') || e.getAttribute('aria-label') || '').replace(/\s+/g, '');
-  const btns = [...document.querySelectorAll('button, a, input[type="submit"], input[type="button"], input[type="image"], [role="button"]')]
-    .filter(e => visible(e) && !e.disabled);
+  const label = e => (e.tagName === 'INPUT' ? e.value : (e.innerText || e.textContent || e.getAttribute('alt') || e.getAttribute('aria-label') || e.title || '')).replace(/\s+/g, '');
+  const btns = [...document.querySelectorAll('button, a, input[type="submit"], input[type="button"], input[type="image"], [role="button"], [class*="btn"], [class*="button"]')]
+    .filter(e => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+  const directBtn = buttonSel && document.querySelector(buttonSel);
   const forbid = /忘記|清除|取消|重設|註冊|開戶|申請|換一張|重新產生|語音|返回|關閉|忘記密碼/i;
-  const exact = btns.filter(e => /^(登入|立即登入|確認登入|登入網銀|確認|送出|Login|SignIn)$/i.test(label(e)));
+  const exactRe = /^(登入|立即登入|確認登入|登入網銀|確認|送出|Login|SignIn)$/i;
+  const exact = btns.filter(e => exactRe.test(label(e)));
   const fuzzy = exact.length ? exact : btns.filter(e => {
     const l = label(e);
     if (!l || l.length > 14 || forbid.test(l)) return false;
     return /登入|login/i.test(l) || (e.type === 'submit' && distance(e, anchor) < 360);
   });
-  const button = fuzzy.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0] || null;
+  // 台新等網銀的「登入網銀」可能是純 div／span（沒有 button 標籤或 btn class），最後退回精確比對可見葉節點。
+  let button = (visible(directBtn) && !directBtn.disabled ? directBtn : null)
+    || fuzzy.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0]
+    || null;
+  if (!button) {
+    const leaf = [...document.querySelectorAll('body *')].filter(e => {
+      if (!visible(e) || e.hidden || e.disabled || e.getAttribute('aria-disabled') === 'true') return false;
+      const l = label(e);
+      return exactRe.test(l) && e.children.length <= 2;
+    });
+    button = leaf.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0] || null;
+  }
   button?.setAttribute('data-zxb', 'button');
   return {
     code: !!code,
@@ -134,6 +147,176 @@ export async function waitForUserReply(env, id, { isCancelled, waitMs = WAIT_USE
   return { action: 'timeout' };
 }
 
+function safeUrlPath(raw) {
+  try { const u = new URL(String(raw || '')); return `${u.host}${u.pathname}`; } catch { return ''; }
+}
+
+// 永豐送出登入後，若 form#m_login 已消失且仍在 *.sinopac.com（例如跳轉到 mma.sinopac.com 或登入後公告頁），
+// 比照 all-set-tw 視為登入成功，讓 sinopac.mjs 直接取 Cookie 讀資料。
+async function isSinopacPostLoginDone(page) {
+  const raw = String(page.url?.() || '');
+  let host = '';
+  try { host = new URL(raw).hostname.toLowerCase(); } catch { return false; }
+  if (!host.endsWith('.sinopac.com') && host !== 'sinopac.com') return false;
+  return page.evaluate(() => {
+    if (document.readyState === 'loading') return false;
+    const form = document.querySelector('form#m_login');
+    if (form) {
+      const s = getComputedStyle(form), r = form.getBoundingClientRect();
+      if (s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0) return false;
+    }
+    return true;
+  }).catch(() => false);
+}
+
+// 國泰世華：登入前公告（#divSystemLoginMsgList）、登入表單送出（NormalDataCheck / .js-login）、
+// 密碼變更提醒（暫不變更）與 Email／簡訊 OTP 雙重驗證互動。
+async function dismissCathayPreLoginModal(page) {
+  const clicked = await page.evaluate(() => {
+    const modal = document.querySelector('#divSystemLoginMsgList');
+    const btn = modal?.querySelector('button.btn-fill');
+    if (!modal || !btn) return false;
+    const s = getComputedStyle(modal);
+    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+    btn.click();
+    return true;
+  }).catch(() => false);
+  if (clicked) await sleep(600);
+}
+
+async function dismissCathayPasswordNotice(page) {
+  const clicked = await page.evaluate(() => {
+    const t = (document.body?.innerText || '').replace(/\s+/g, '');
+    if (!/密碼已超過.*未更新/.test(t)) return false;
+    const skip = [...document.querySelectorAll('a, button, input[type="button"], [role="button"]')].find(el => {
+      const r = el.getBoundingClientRect();
+      const txt = `${el.textContent || ''} ${el.getAttribute('value') || ''}`;
+      return r.width > 0 && r.height > 0 && /暫不變更/.test(txt);
+    });
+    if (!skip) return false;
+    skip.click();
+    return true;
+  }).catch(() => false);
+  if (clicked) await sleep(1000);
+  return clicked;
+}
+
+const CATHAY_OTP_INPUT_SEL = '.js-otp-view input:not([type="hidden"]), .login-otp input:not([type="hidden"]), input[autocomplete="one-time-code"], input[inputmode="numeric"], input[name*="otp" i], input[id*="otp" i], input[placeholder*="後6位數字"]';
+
+async function detectCathayOtpScreen(page) {
+  return page.evaluate(sel => {
+    const visible = el => {
+      if (!el || el.hidden) return false;
+      const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const hasSend = Boolean(document.querySelector('#js-otp-email-send, #js-otp-send, .js-otp-change-view'));
+    const hasInput = [...document.querySelectorAll(sel)].some(visible);
+    if (!hasSend && !hasInput) return null;
+    return { hasSend, hasInput };
+  }, CATHAY_OTP_INPUT_SEL).catch(() => null);
+}
+
+async function sendCathayOtp(page, channel) {
+  const selector = channel === 'email' ? '#js-otp-email-send' : '#js-otp-send';
+  await page.evaluate(ch => {
+    const sel = ch === 'email' ? '#js-otp-email-send' : '#js-otp-send';
+    const target = document.querySelector(sel);
+    if (target) {
+      const r = target.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return;
+    }
+    const want = ch === 'email' ? /Email|電子信箱/i : /簡訊|手機/;
+    const toggles = [...document.querySelectorAll('.js-otp-change-view')];
+    (toggles.find(t => want.test(t.innerText || '')) ?? toggles[0])?.click();
+  }, channel);
+  await page.waitForSelector?.(selector, { visible: true, timeout: 15_000 }).catch(() => undefined);
+  await page.click(selector);
+  await page.waitForSelector?.(CATHAY_OTP_INPUT_SEL, { timeout: 15_000 }).catch(() => undefined);
+}
+
+async function submitCathayOtpInput(page, rawCode) {
+  const m = String(rawCode || '').trim().toUpperCase().match(/^(?:[A-Z]{2,8}-)?(\d{4,8})$/);
+  if (!m) return { ok: false, error: '請輸入驗證碼後 4 至 8 位數字（英文前綴可省略）' };
+  const otp = m[1];
+  const tagged = await page.evaluate(sel => {
+    const visible = el => {
+      if (!el || el.hidden) return false;
+      const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    document.querySelectorAll('[data-zxb-otp]').forEach(e => e.removeAttribute('data-zxb-otp'));
+    const inputs = [...document.querySelectorAll(sel)].filter(visible);
+    const input = inputs.find(c => /後\s*6\s*位數字/.test(c.placeholder || ''))
+      || inputs.find(c => c.maxLength >= 4 && c.maxLength <= 8)
+      || inputs[0];
+    if (!input) return { input: false, submit: false };
+    input.setAttribute('data-zxb-otp', 'input');
+    const root = input.closest('form, [role="dialog"], main, section') || document;
+    const controls = [...root.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]')].filter(visible);
+    const submit = controls.find(c => /確認|驗證|送出|登入|下一步/.test(`${c.textContent || ''} ${c.getAttribute('value') || ''}`) && !/重新寄送|換|取消|返回/.test(c.textContent || ''));
+    if (submit) submit.setAttribute('data-zxb-otp', 'submit');
+    return { input: true, submit: !!submit };
+  }, CATHAY_OTP_INPUT_SEL);
+  if (!tagged.input || !tagged.submit) return { ok: false, error: '找不到國泰驗證碼輸入欄位或確認按鈕' };
+  const box = await page.$('[data-zxb-otp="input"]');
+  await fillCode(box, otp);
+  await (await page.$('[data-zxb-otp="submit"]')).click();
+  return { ok: true };
+}
+
+async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, log, waitMs, pollMs, resultWaitMs, resultPollMs }) {
+  let screen = await detectCathayOtpScreen(page);
+  if (!screen) return null;
+  if (!screen.hasInput) {
+    const chId = crypto.randomUUID();
+    await env.STATE.put(CHALLENGE_KEY, JSON.stringify({
+      id: chId, runId, bank: 'cathay', name: '國泰世華銀行', kind: 'otp_channel',
+      hint: '請選擇 Email 或簡訊接收雙重驗證碼', error: '', attempt: 1, maxAttempts: MAX_SUBMITS, submitting: false,
+      expiresAt: new Date(Date.now() + waitMs).toISOString(),
+    }), { expirationTtl: CHALLENGE_TTL_S });
+    await onPhase?.('waiting_captcha');
+    log?.('國泰世華銀行：需要雙重驗證，等待使用者選擇 Email 或簡訊寄送驗證碼…');
+    const choice = await waitForUserReply(env, chId, { isCancelled, waitMs, pollMs });
+    if (choice.action === 'timeout') throw new NeedUserError('國泰世華銀行等待選擇驗證方式逾時，下次需要時再重新同步即可。', 'CAPTCHA_TIMEOUT');
+    if (choice.action === 'skip') throw new NeedUserError('已略過國泰世華銀行的雙重驗證。', 'CAPTCHA_SKIPPED');
+    const channel = choice.action === 'sms' ? 'sms' : 'email';
+    await sendCathayOtp(page, channel);
+    log?.(`國泰世華銀行：已寄出 ${channel === 'sms' ? '簡訊' : 'Email'} 驗證碼，等待使用者輸入…`);
+  }
+
+  let otpError = '';
+  for (let tries = 0; tries < MAX_SUBMITS; tries++) {
+    const id = crypto.randomUUID();
+    await env.STATE.put(CHALLENGE_KEY, JSON.stringify({
+      id, runId, bank: 'cathay', name: '國泰世華銀行', kind: 'otp',
+      hint: '請輸入收到的驗證碼後 6 位數字（英文前綴可省略）', error: otpError, attempt: tries + 1, maxAttempts: MAX_SUBMITS, submitting: false,
+      expiresAt: new Date(Date.now() + waitMs).toISOString(),
+    }), { expirationTtl: CHALLENGE_TTL_S });
+    await onPhase?.('waiting_captcha');
+    const reply = await waitForUserReply(env, id, { isCancelled, waitMs, pollMs });
+    if (reply.action === 'timeout') throw new NeedUserError('國泰世華銀行等待輸入驗證碼逾時，下次需要時再重新同步即可。', 'CAPTCHA_TIMEOUT');
+    if (reply.action === 'skip') throw new NeedUserError('已略過國泰世華銀行的雙重驗證。', 'CAPTCHA_SKIPPED');
+    await onPhase?.('verifying');
+    const res = await submitCathayOtpInput(page, reply.code);
+    if (!res.ok) { otpError = res.error; continue; }
+    for (let waited = 0; waited < resultWaitMs; waited += resultPollMs) {
+      await sleep(resultPollMs);
+      await dismissCathayPasswordNotice(page);
+      const ok = await Promise.resolve().then(check).catch(() => undefined);
+      if (ok) {
+        log?.(`國泰世華銀行：雙重驗證登入完成（目前頁面：${safeUrlPath(page.url?.())}）`);
+        await onPhase?.('fetching');
+        return ok;
+      }
+    }
+    const stillOtp = await detectCathayOtpScreen(page);
+    if (!stillOtp?.hasInput) break;
+    otpError = '驗證碼不正確或尚未通過，請重新輸入';
+  }
+  return null;
+}
+
 export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, log, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
   const spec = MANUAL_SPECS[bank];
   return async ({ page, target = page, check, filled = true }) => {
@@ -144,8 +327,9 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
     try {
       let submits = 0, refreshes = 0, lastError = '';
       while (submits < MAX_SUBMITS && refreshes <= MAX_REFRESHES) {
-        const found = await target.evaluate(pageTagLogin, { image: spec.image, input: spec.input, captcha: spec.captcha });
-        if (!found.button) {
+        if (bank === 'cathay') await dismissCathayPreLoginModal(page);
+        const found = await target.evaluate(pageTagLogin, { image: spec.image, input: spec.input, button: spec.button, captcha: spec.captcha });
+        if (!found.button && bank !== 'cathay') {
           if (found.labels?.length) log?.(`${spec.name}：畫面按鈕清單：${found.labels.join('、')}`);
           throw stop(spec, '找不到登入按鈕');
         }
@@ -206,28 +390,58 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
 
         const before = new Set(await target.evaluate(pageText).catch(() => []));
         const seen = dialogs.length;
-        await (await target.$('[data-zxb="button"]')).click();
+        const nav = page.waitForNavigation?.({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null);
+        if (bank === 'cathay') {
+          const invoked = await page.evaluate(() => {
+            if (typeof window.NormalDataCheck !== 'function') return false;
+            window.NormalDataCheck();
+            return true;
+          }).catch(() => false);
+          if (!invoked) {
+            const btn = (await target.$('[data-zxb="button"]')) || (await page.$('.js-login'));
+            if (!btn) throw stop(spec, '找不到登入按鈕');
+            await btn.click();
+          }
+        } else {
+          await (await target.$('[data-zxb="button"]')).click();
+        }
         submits++;
+        await Promise.race([nav || Promise.resolve(), sleep(1500)]);
 
         let wrong = false;
         let lastMessages = [];
+        const everMessages = new Set();
         for (let waited = 0; waited < resultWaitMs && !wrong; waited += resultPollMs) {
           await sleep(resultPollMs);
-          const ok = await Promise.resolve().then(check).catch(() => undefined);
+          if (bank === 'cathay') {
+            await dismissCathayPasswordNotice(page);
+            const otpOk = await handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, log, waitMs, pollMs, resultWaitMs, resultPollMs });
+            if (otpOk) return otpOk;
+          }
+          let ok = await Promise.resolve().then(check).catch(() => undefined);
+          if (!ok && bank === 'sinopac' && waited >= resultPollMs) {
+            if (await isSinopacPostLoginDone(page)) ok = true;
+          }
           if (ok) {
+            log?.(`${spec.name}：登入完成（目前頁面：${safeUrlPath(page.url?.())}）`);
             await onPhase?.('fetching');
             return ok;
           }
           const fresh = (await target.evaluate(pageText).catch(() => [])).filter(l => !before.has(l));
-          lastMessages = [...dialogs.slice(seen), ...fresh];
+          const curDialogs = dialogs.slice(seen);
+          for (const m of [...curDialogs, ...fresh]) if (m) everMessages.add(m);
+          if (curDialogs.length || fresh.length) lastMessages = [...curDialogs, ...fresh];
           wrong = spec.captcha !== false
             && lastMessages.some(isWrongCaptcha)
             && !lastMessages.some(m => /密碼.{0,12}(錯誤|有誤|不符)/.test(m));
         }
 
         if (!wrong) {
-          const hint = sanitizeNotice(lastMessages);
-          const detail = hint ? `（銀行畫面訊息：${hint}）` : '';
+          const where = safeUrlPath(page.url?.());
+          const hint = sanitizeNotice(lastMessages.length ? lastMessages : [...everMessages]);
+          log?.(`${spec.name}：送出後逾時（目前頁面：${where || '未知'}；訊息：${hint || '無'}）`);
+          const parts = [where ? `停留頁面：${where}` : '', hint ? `畫面訊息：${hint}` : ''].filter(Boolean);
+          const detail = parts.length ? `（${parts.join('；')}）` : '';
           throw stop(spec, spec.captcha === false
             ? `送出後沒有登入成功，可能要求簡訊／Email 驗證或系統提示${detail}`
             : `送出後沒有登入成功，可能是帳密錯誤、需要額外驗證或網頁改版${detail}`);

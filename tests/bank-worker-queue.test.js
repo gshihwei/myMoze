@@ -329,4 +329,18 @@ test('Worker 手動驗證碼流程：POST /challenge 接收使用者輸入、換
   assert.match(capHtml, /data-bank-cap-submit/);
   assert.match(capHtml, /data-bank-cap-refresh/);
   assert.match(capHtml, /data-bank-cap-skip/);
+
+  // Cathay OTP channel selection & OTP input UI + POST /challenge action=email
+  await state.put(CHALLENGE_KEY, JSON.stringify({ id: 'otp-ch-1', runId: dSync.run.id, bank: 'cathay', name: '國泰世華銀行', kind: 'otp_channel', hint: '選擇方式', expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+  const rEmail = await w.fetch(new Request('https://w.workers.dev/challenge', { method: 'POST', headers: auth, body: JSON.stringify({ id: 'otp-ch-1', action: 'email' }) }), env);
+  assert.equal(rEmail.status, 200);
+  assert.deepEqual(JSON.parse(await state.get(challengeReplyKey('otp-ch-1'))), { action: 'email', code: '' });
+  b.run(`window.__bankWork.challenge = { id: 'otp-ch-1', bank: 'cathay', name: '國泰世華銀行', kind: 'otp_channel', hint: '請選擇' };`);
+  const chHtml = b.run('bankRunHTML()');
+  assert.match(chHtml, /data-bank-cap-action="email"/);
+  assert.match(chHtml, /data-bank-cap-action="sms"/);
+  b.run(`window.__bankWork.challenge = { id: 'otp-2', bank: 'cathay', name: '國泰世華銀行', kind: 'otp', hint: '後 6 位數字' };`);
+  const otpHtml = b.run('bankRunHTML()');
+  assert.match(otpHtml, /國泰世華銀行・請輸入雙重驗證碼/);
+  assert.match(otpHtml, /id="bankCapIn"/);
 });

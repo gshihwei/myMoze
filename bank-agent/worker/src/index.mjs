@@ -550,15 +550,15 @@ export function createWorker({
         try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400, cors); }
         const id = String(body?.id || '').trim();
         const action = String(body?.action || '').trim();
-        if (!id || !['submit', 'refresh', 'skip'].includes(action)) {
-          return json({ error: '缺少 id 或不支援的 action（submit／refresh／skip）' }, 400, cors);
+        if (!id || !['submit', 'refresh', 'skip', 'email', 'sms'].includes(action)) {
+          return json({ error: '缺少 id 或不支援的 action（submit／refresh／skip／email／sms）' }, 400, cors);
         }
         const cur = await loadChallenge(env, null);
         if (!cur || cur.id !== id) return json({ error: '這個驗證碼已過期或已處理，請等待最新畫面。' }, 409, cors);
         let code = '';
         if (action === 'submit') {
           code = String(body?.code || '').trim();
-          if (!/^[0-9A-Za-z]{1,16}$/.test(code)) return json({ error: '請輸入正確的英數字驗證碼' }, 400, cors);
+          if (!/^[0-9A-Za-z-]{1,16}$/.test(code)) return json({ error: '請輸入正確的英數字驗證碼' }, 400, cors);
         }
         await env.STATE.put(challengeReplyKey(id), JSON.stringify({ action, code }), { expirationTtl: 180 });
         return json({ ok: true }, 200, cors);
