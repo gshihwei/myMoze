@@ -50,7 +50,10 @@ export const API_CHAIN_DELAY_S = 2;
 export const CAPACITY_RETRY_DELAY_S = 30;
 export const MAX_CAPACITY_RETRIES = 3;
 export const STALE_RUN_MS = 15 * 60_000;
+export const STALE_QUEUED_MS = 3 * 60_000;
 const RUN_KEY = 'run:current';
+const runKey = id => `run:${id}`;
+const cancelKey = id => `cancel:${id}`;
 const RUN_TTL_S = 60 * 60;
 
 // 預設允許帳小簿官方站台與本機開發呼叫，額外網域透過 ZXB_ALLOWED_ORIGINS（逗號分隔）加入。
@@ -242,14 +245,35 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
   return { bank, ...status };
 }
 
-// ---- Cloudflare Queues 手動同步批次狀態（存在 KV run:current） ----
-async function loadRun(env) {
-  const raw = await env.STATE.get(RUN_KEY);
+// ---- Cloudflare Queues 手動同步批次狀態（同時寫入 run:<id> 與 run:current，避免 KV 跨區快取舊 run 導致佇列被誤判略過） ----
+function parseRun(raw) {
   if (!raw) return null;
   try { return JSON.parse(raw); } catch { return null; }
 }
+function newerRun(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.finishedAt && !b.finishedAt) return a;
+  if (b.finishedAt && !a.finishedAt) return b;
+  return Date.parse(b.updatedAt || b.startedAt || '') > Date.parse(a.updatedAt || a.startedAt || '') ? b : a;
+}
+async function loadRun(env, runId = '') {
+  if (runId) {
+    const byId = parseRun(await env.STATE.get(runKey(runId)));
+    if (byId) return byId;
+    const cur = parseRun(await env.STATE.get(RUN_KEY));
+    return cur?.id === runId ? cur : null;
+  }
+  const cur = parseRun(await env.STATE.get(RUN_KEY));
+  if (!cur?.id) return cur;
+  const byId = parseRun(await env.STATE.get(runKey(cur.id)));
+  return newerRun(cur, byId);
+}
 async function saveRun(env, run) {
-  await env.STATE.put(RUN_KEY, JSON.stringify(run), { expirationTtl: RUN_TTL_S });
+  const payload = JSON.stringify(run);
+  const writes = [env.STATE.put(RUN_KEY, payload, { expirationTtl: RUN_TTL_S })];
+  if (run?.id) writes.push(env.STATE.put(runKey(run.id), payload, { expirationTtl: RUN_TTL_S }));
+  await Promise.all(writes);
 }
 function hasPendingItems(run) {
   return !!run && (run.banks || []).some(k => {
@@ -257,15 +281,19 @@ function hasPendingItems(run) {
     return s === 'queued' || s === 'running';
   });
 }
+function staleLimitFor(run) {
+  const anyRunning = (run?.banks || []).some(k => run.items?.[k]?.state === 'running');
+  return anyRunning ? STALE_RUN_MS : STALE_QUEUED_MS;
+}
 function isRunActive(run, now = Date.now()) {
   if (!run || run.finishedAt || run.cancelled || !hasPendingItems(run)) return false;
   const last = Date.parse(run.updatedAt || run.startedAt || '');
-  return Number.isFinite(last) && now - last <= STALE_RUN_MS;
+  return Number.isFinite(last) && now - last <= staleLimitFor(run);
 }
 async function resolveStaleRun(env, run, now = Date.now()) {
   if (!run || run.finishedAt || !hasPendingItems(run)) return run;
   const last = Date.parse(run.updatedAt || run.startedAt || '');
-  if (Number.isFinite(last) && now - last <= STALE_RUN_MS) return run;
+  if (Number.isFinite(last) && now - last <= staleLimitFor(run)) return run;
   const iso = new Date(now).toISOString();
   for (const k of run.banks || []) {
     const it = run.items?.[k];
@@ -297,9 +325,9 @@ function orderSyncBanks(banks) {
   const manual = banks.filter(k => !!MANUAL_SPECS[k]);
   return [...auto, ...manual];
 }
-function newRun(banks, full, nowIso) {
+function newRun(banks, full, nowIso, id = crypto.randomUUID()) {
   return {
-    id: crypto.randomUUID(),
+    id,
     startedAt: nowIso,
     updatedAt: nowIso,
     finishedAt: null,
@@ -351,7 +379,16 @@ export function createWorker({
     const run = newRun(banks, full, iso);
     await saveRun(env, run);
     try {
-      await env.SYNC_QUEUE.send({ type: 'sync-bank', runId: run.id, index: 0, bank: banks[0], full: !!full, attempt: 0 });
+      await env.SYNC_QUEUE.send({
+        type: 'sync-bank',
+        runId: run.id,
+        index: 0,
+        bank: banks[0],
+        banks: run.banks,
+        startedAt: iso,
+        full: !!full,
+        attempt: 0,
+      });
     } catch (e) {
       const err = `無法排入同步佇列：${e?.message || e}`;
       for (const k of banks) {
@@ -370,33 +407,42 @@ export function createWorker({
   async function processQueueMessage(msg, env) {
     if (!msg || msg.type !== 'sync-bank' || !BANKS[msg.bank]) return;
     const bank = msg.bank;
-    const run = await loadRun(env);
-    if (!run || run.id !== msg.runId || run.finishedAt) return;
-    const item = run.items?.[bank];
+    const msgBanks = Array.isArray(msg.banks) && msg.banks.length ? msg.banks.filter(k => BANKS[k]) : [bank];
+    const [storedRun, cancelledFlag] = await Promise.all([
+      loadRun(env, msg.runId),
+      msg.runId ? env.STATE.get(cancelKey(msg.runId)) : Promise.resolve(null),
+    ]);
+    // KV 為最終一致，Queue 消費者在數百毫秒內啟動時可能尚未讀到剛寫入的 run:<id>；
+    // 改以訊息本身攜帶的 banks／startedAt 重建初始狀態，絕不因 KV 延遲就靜默丟棄任務。
+    let currentRun = storedRun || newRun(msgBanks, !!msg.full, msg.startedAt || new Date(now()).toISOString(), msg.runId);
+    if (currentRun.finishedAt) return;
+    if (cancelledFlag) currentRun.cancelled = true;
+    const item = currentRun.items?.[bank];
     if (!item || (item.state !== 'queued' && item.state !== 'running')) return;
-    if (run.cancelled) {
+    if (currentRun.cancelled) {
       const iso = new Date(now()).toISOString();
-      for (const k of run.banks || []) {
-        if (run.items[k]?.state === 'queued') {
-          run.items[k].state = 'cancelled';
-          run.items[k].phase = 'cancelled';
-          run.items[k].updatedAt = iso;
+      for (const k of currentRun.banks || []) {
+        if (currentRun.items[k]?.state === 'queued') {
+          currentRun.items[k].state = 'cancelled';
+          currentRun.items[k].phase = 'cancelled';
+          currentRun.items[k].updatedAt = iso;
         }
       }
-      run.finishedAt = iso;
-      run.updatedAt = iso;
-      await saveRun(env, run);
+      currentRun.finishedAt = iso;
+      currentRun.updatedAt = iso;
+      await saveRun(env, currentRun);
       return;
     }
 
     const touchPhase = async phase => {
-      const latest = await loadRun(env);
-      if (!latest || latest.id !== msg.runId || !latest.items?.[bank]) return;
+      const latest = (await loadRun(env, msg.runId)) || currentRun;
+      if (!latest?.items?.[bank]) return;
       const t = new Date(now()).toISOString();
       latest.items[bank].state = 'running';
       latest.items[bank].phase = phase;
       latest.items[bank].updatedAt = t;
       latest.updatedAt = t;
+      currentRun = latest;
       await saveRun(env, latest);
     };
 
@@ -406,8 +452,9 @@ export function createWorker({
     try {
       const supa = await cloud(env);
       const isCancelled = async () => {
-        const cur = await loadRun(env);
-        return !cur || cur.id !== msg.runId || !!cur.cancelled;
+        if (msg.runId && await env.STATE.get(cancelKey(msg.runId))) return true;
+        const cur = await loadRun(env, msg.runId);
+        return Boolean(cur?.cancelled);
       };
       res = await syncBank(env, supa, bank, { full: !!msg.full, runId: msg.runId, onPhase: touchPhase, isCancelled });
     } catch (e) {
@@ -425,8 +472,13 @@ export function createWorker({
       log(`${BANKS[bank].name}：佇列執行失敗：${res.error}`);
     }
 
-    const latest = await loadRun(env);
-    if (!latest || latest.id !== msg.runId || !latest.items?.[bank]) return;
+    const [reloaded, cancelledAfter] = await Promise.all([
+      loadRun(env, msg.runId),
+      msg.runId ? env.STATE.get(cancelKey(msg.runId)) : Promise.resolve(null),
+    ]);
+    const latest = reloaded || currentRun;
+    if (!latest?.items?.[bank]) return;
+    if (cancelledAfter) latest.cancelled = true;
     const t = new Date(now()).toISOString();
     const curItem = latest.items[bank];
 
@@ -469,7 +521,16 @@ export function createWorker({
       const delaySeconds = bank === 'ctbc' || res.paused || res.skipped ? API_CHAIN_DELAY_S : BROWSER_CHAIN_DELAY_S;
       await saveRun(env, latest);
       await env.SYNC_QUEUE.send(
-        { type: 'sync-bank', runId: latest.id, index: nextIndex, bank: nextBank, full: !!msg.full, attempt: 0 },
+        {
+          type: 'sync-bank',
+          runId: latest.id,
+          index: nextIndex,
+          bank: nextBank,
+          banks: latest.banks,
+          startedAt: latest.startedAt,
+          full: !!msg.full,
+          attempt: 0,
+        },
         { delaySeconds },
       );
       return;
@@ -579,7 +640,10 @@ export function createWorker({
           }
           if (!stillRunning) run.finishedAt = iso;
           run.updatedAt = iso;
-          await saveRun(env, run);
+          await Promise.all([
+            env.STATE.put(cancelKey(run.id), iso, { expirationTtl: RUN_TTL_S }),
+            saveRun(env, run),
+          ]);
         }
         return json({ cancelled: true, run }, 200, cors);
       }

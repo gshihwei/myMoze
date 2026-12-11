@@ -407,3 +407,46 @@ test('Worker 台北富邦 CDP Fetch 代發通道：只代發網銀同源必要�
     ['JSESSIONID=abc; Path=/B2C', 'BIGip=xyz; Path=/'],
   );
 });
+
+test('Worker Queue 抗 KV 最終一致延遲：消費者讀到舊 run:current 或尚未讀到 run:<id> 仍會執行，不卡在排隊中', async () => {
+  const { createWorker, STALE_QUEUED_MS } = await workerMod();
+  const state = fakeKV(), queue = fakeQueue();
+  const env = { STATE: state, SYNC_QUEUE: queue, ZXB_BANKS: 'fubon', ...allEightSecrets() };
+  let clock = Date.parse('2026-12-11T01:00:00Z');
+  const ran = [];
+  const w = createWorker({
+    verifyJwt: async () => true,
+    cloud: async () => ({ update: async () => ({}) }),
+    now: () => clock,
+    syncBank: async (_env, _supa, bank) => {
+      ran.push(bank);
+      return { bank, at: new Date(clock).toISOString(), ok: true, error: '', errorCode: '', needUser: false, paused: false, accounts: 1, tx: 3 };
+    },
+  });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+  const r = await w.fetch(new Request('https://w.workers.dev/sync?bank=fubon', { method: 'POST', headers: auth }), env);
+  assert.equal(r.status, 202);
+  const { run } = await r.json();
+
+  // Simulate KV eventual consistency: consumer edge PoP still sees an old finished run:current and doesn't see run:<id> yet
+  await state.put('run:current', JSON.stringify({ id: 'old-run', finishedAt: '2026-12-10T00:00:00Z', banks: ['esun'], items: {} }));
+  await state.delete(`run:${run.id}`);
+
+  let acked = 0;
+  clock += 2000;
+  await w.queue({ messages: [{ body: queue.sent[0].body, ack: () => { acked++; } }] }, env);
+  assert.equal(acked, 1);
+  assert.deepEqual(ran, ['fubon']);
+  const st = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  assert.equal(st.run.id, run.id);
+  assert.equal(st.run.items.fubon.state, 'done');
+  assert.ok(st.run.finishedAt);
+
+  // Stuck queued run times out after STALE_QUEUED_MS (3 min) instead of hanging 15 min
+  const r2 = await w.fetch(new Request('https://w.workers.dev/sync?bank=fubon', { method: 'POST', headers: auth }), env);
+  assert.equal(r2.status, 202);
+  clock += STALE_QUEUED_MS + 1000;
+  const st2 = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  assert.equal(st2.run.items.fubon.state, 'error');
+  assert.equal(st2.run.items.fubon.phase, 'timeout');
+});
