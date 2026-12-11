@@ -80,11 +80,12 @@ function catFormHTML(c) {
   const isMainWithKids = r.id && !r.parentId && catChildren(r).length;
   const parents = catMains(kind).filter(m => String(m.id) !== String(r.id));
   const special = catSpecialKind(kind) || r.__sys, lockName = r.__sys || (r.id && r['name'] === '轉帳' && kind === 'transfer') ? 'readonly' : '';
+  const hideParent = special || (kind === 'income' && !r.parentId);
   return `${special ? `<input type="hidden" name="ckind" value="${esc(kind)}">` : `<div class="seg"><label><input type="radio" name="ckind" value="expense" ${kind === 'expense' ? 'checked' : ''} ${r.parentId ? 'disabled' : ''}>支出</label><label><input type="radio" name="ckind" value="income" ${kind === 'income' ? 'checked' : ''} ${r.parentId ? 'disabled' : ''}>收入</label></div>`}
   ${acctImageFieldHTML({ image: r.image, type: 'cash', preview: catIconShown(r), hint: '不想用 emoji 時可上傳自己的圖片，會縮成小圖並隨類別同步' })}
   <div class="form-grid">
     <label>名稱<input name="cname" required maxlength="30" value="${esc(r.name || '')}" placeholder="例如：早餐" ${lockName}></label>
-    <label ${special ? 'hidden' : ''}>上層分類<select name="cparent" ${isMainWithKids || special ? 'disabled' : ''}><option value="">（主分類）</option>${parents.map(m => `<option value="${esc(m.id)}" ${String(m.id) === String(r.parentId) ? 'selected' : ''}>${esc(m.icon)} ${esc(m.name)}</option>`).join('')}</select></label>
+    <label ${hideParent ? 'hidden' : ''}>上層分類<select name="cparent" data-lock-parent="${isMainWithKids ? '1' : ''}" ${isMainWithKids || hideParent ? 'disabled' : ''}><option value="">（主分類）</option>${parents.map(m => `<option value="${esc(m.id)}" ${String(m.id) === String(r.parentId) ? 'selected' : ''}>${esc(m.icon)} ${esc(m.name)}</option>`).join('')}</select></label>
     <label>圖示<input name="cicon" maxlength="4" value="${esc(r.icon || '•')}"></label>
   </div>
   <div class="cat-icon-groups" role="group" aria-label="常用圖示">${catIconGroups().map(([label, list]) => `<div class="cat-icon-group"><small>${esc(label)}</small><div class="cat-icons">${list.map(i => `<button type="button" data-cat-icon="${esc(i)}" aria-label="${esc(i)}">${esc(i)}</button>`).join('')}</div></div>`).join('')}</div>
@@ -95,18 +96,26 @@ function catFormHTML(c) {
 function catFormBind(root) {
   root.querySelectorAll('[data-cat-icon]').forEach(b => b.onclick = () => { const i = root.querySelector('[name=cicon]'); if (i) i.value = b.dataset.catIcon; });
   root.querySelectorAll('input[name=ckind]').forEach(r => r.onchange = () => {
-    const sel = root.querySelector('[name=cparent]'); if (!sel || sel.disabled) return;
+    const sel = root.querySelector('[name=cparent]'); if (!sel) return;
+    const lbl = sel.closest('label'), isInc = r.value === 'income';
+    if (lbl) lbl.hidden = isInc;
+    sel.disabled = isInc || sel.dataset.lockParent === '1';
+    if (isInc) { sel.value = ''; return; }
+    if (sel.disabled) return;
     sel.innerHTML = '<option value="">（主分類）</option>' + catMains(r.value).map(m => `<option value="${esc(m.id)}">${esc(m.icon)} ${esc(m.name)}</option>`).join('');
   });
 }
 function catFromForm(f, old) {
   const name = String(f.get('cname') || '').trim().slice(0, 30);
   if (!name) return { error: '請輸入分類名稱' };
-  const parentId = old && !old.parentId && catChildren(old).length ? '' : String(f.get('cparent') || '');
-  const parent = parentId ? (state.categories || []).find(c => String(c.id) === parentId) : null;
-  if (parentId && !parent) return { error: '找不到上層分類' };
-  if (parent && parent.parentId) return { error: '只能放在主分類底下（最多兩層）' };
-  const ck = String(f.get('ckind') || ''); const kind = catSpecialKind(ck) ? ck : parent ? (parent.kind || 'expense') : (f.get('ckind') === 'income' ? 'income' : (old?.parentId ? (old.kind || 'expense') : 'expense'));
+  const rawParentId = old && !old.parentId && catChildren(old).length ? '' : String(f.get('cparent') || '');
+  const rawParent = rawParentId ? (state.categories || []).find(c => String(c.id) === rawParentId) : null;
+  if (rawParentId && !rawParent) return { error: '找不到上層分類' };
+  if (rawParent && rawParent.parentId) return { error: '只能放在主分類底下（最多兩層）' };
+  const ck = String(f.get('ckind') || '');
+  const parent = rawParent && (rawParent.kind || 'expense') === 'income' ? null : rawParent;
+  const parentId = parent ? String(parent.id) : '';
+  const kind = catSpecialKind(ck) ? ck : parent ? (parent.kind || 'expense') : (ck === 'income' ? 'income' : (old?.parentId ? (old.kind || 'expense') : 'expense'));
   const dup = (state.categories || []).some(c => c !== old && c.name === name && (c.kind || 'expense') === kind && String(c.parentId || '') === parentId);
   if (dup) return { error: `「${name}」已經存在` };
   const c = { ...(old || { id: id() }), name, icon: String(f.get('cicon') || '•').trim().slice(0, 4) || '•', kind };
@@ -137,7 +146,7 @@ function renderCategoryPage() {
       <div class="cat-head"><span class="cat-icon">${catIconHTML(m)}</span><div><b>${esc(m.name)}</b><small>${u.tx} 筆交易${kids.length ? ` · ${kids.length} 個子分類` : ''}</small></div>
         <span class="cat-order"><button type="button" aria-label="上移" data-cat-move="-1" data-cat-id="${esc(m.id)}" ${sib < 2 ? 'disabled' : ''}>↑</button><button type="button" aria-label="下移" data-cat-move="1" data-cat-id="${esc(m.id)}" ${sib < 2 ? 'disabled' : ''}>↓</button></span></div>
       ${kids.length ? `<div class="cat-subs">${kids.map(s => `<button type="button" class="cat-sub" data-cat-edit="${esc(s.id)}" title="編輯子分類"${s.hidden ? ' style="opacity:.45"' : ''}>${catIconHTML(s)} ${esc(s.name)}<small>${catUsage(s.id).tx}</small></button>`).join('')}</div>` : ''}
-      <div class="cat-actions"><button type="button" class="secondary" data-cat-edit="${esc(m.id)}">編輯</button><button type="button" class="secondary" data-cat-addsub="${esc(m.id)}">＋ 子分類</button><button type="button" class="secondary" data-cat-hide="${esc(m.id)}">${m.hidden ? '顯示' : '隱藏'}</button>${kids.length ? '' : `<button type="button" class="secondary" data-cat-merge="${esc(m.id)}">合併</button>`}<button type="button" class="secondary danger-btn" data-cat-del="${esc(m.id)}">刪除</button></div>
+      <div class="cat-actions"><button type="button" class="secondary" data-cat-edit="${esc(m.id)}">編輯</button>${kind === 'income' ? '' : `<button type="button" class="secondary" data-cat-addsub="${esc(m.id)}">＋ 子分類</button>`}<button type="button" class="secondary" data-cat-hide="${esc(m.id)}">${m.hidden ? '顯示' : '隱藏'}</button>${kids.length ? '' : `<button type="button" class="secondary" data-cat-merge="${esc(m.id)}">合併</button>`}<button type="button" class="secondary danger-btn" data-cat-del="${esc(m.id)}">刪除</button></div>
     </div>`;
   };
   grid.innerHTML = `${tabs}

@@ -63,10 +63,10 @@ test('匯入：新建的主／子分類依名稱帶預設圖示；未知名稱�
   const H = '帳戶,幣種,記錄類型＊,主類別＊,子類別＊,金額＊,手續費,折扣,名稱,商家,日期＊,時間,專案,描述,標籤,對象';
   const st = { accounts: [], categories: [], projects: [], transactions: [], budgets: [], recurring: [], loans: [] };
   const res = M.buildImport(st, M.parseCSV([H, '錢包,TWD,初始金額,,,0,,,,,,,,,,', '錢包,TWD,支出,飲食,午餐,-100,,,,,2024/1/1,10:00,,,,', '錢包,TWD,支出,飲食,神秘料理,-50,,,,,2024/1/1,10:01,,,,',
-    '錢包,TWD,收入,收入,薪水,500,,,,,2024/1/2,10:00,,,,'].join('\n')));
+    '錢包,TWD,收入,收入,薪水,500,,,,,2024/1/2,10:00,,,,', '錢包,TWD,收入,收入,神秘入帳,50,,,,,2024/1/2,10:01,,,,'].join('\n')));
   assert.equal(res.errors.length, 0);
   const ic = n => st.categories.find(c => c.name === n)?.icon;
-  assert.equal(ic('飲食'), '🍜'); assert.equal(ic('午餐'), '🍱'); assert.equal(ic('神秘料理'), '🍜'); assert.equal(ic('薪水'), '💵'); assert.equal(ic('收入'), '💰');
+  assert.equal(ic('飲食'), '🍜'); assert.equal(ic('午餐'), '🍱'); assert.equal(ic('神秘料理'), '🍜'); assert.equal(ic('薪水'), '💵'); assert.equal(ic('神秘入帳'), '💰'); assert.equal(ic('收入'), undefined);
 });
 
 test('快選圖示分群（V26.29）：每個都放得進 4 字元、無零寬連接符、無重複、表單有分群標題', () => {

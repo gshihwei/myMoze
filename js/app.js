@@ -8,7 +8,97 @@ function diffSyncState(before,after){if(!before||!after)return [];const changes=
 // V25.17: a new device starts from a blank starter (default categories, two empty accounts),
 // not demo transactions, so nothing fake is ever uploaded or mixed into a real cloud account.
 const DEFAULT_INCOME_CATS=[{id:'inc_salary',name:'薪水',icon:'💵',kind:'income'},{id:'inc_bonus',name:'獎金',icon:'🏆',kind:'income'},{id:'inc_invest',name:'投資',icon:'📈',kind:'income'},{id:'inc_collect',name:'收款',icon:'🤝',kind:'income'},{id:'inc_lottery',name:'彩券',icon:'🎰',kind:'income'},{id:'inc_interest',name:'利息',icon:'💹',kind:'income'},{id:'inc_tax_refund',name:'退稅',icon:'🧾',kind:'income'},{id:'inc_card_reward',name:'信用卡回饋',icon:'💳',kind:'income'},{id:'inc_discount',name:'折扣',icon:'🏷️',kind:'income'}];
-function ensureDefaultIncomeCats(){if(!state||!Array.isArray(state.categories))return false;try{if(localStorage.getItem('moze-inc-cats-v2722'))return false}catch{}let added=false;for(const c of DEFAULT_INCOME_CATS){const match=x=>(x.kind||'expense')==='income'&&String(x.name||'').trim()===c.name&&!x.parentId;const ex=state.categories.find(match);if(ex){if(ex.hidden){ex.hidden=false;added=true}continue}const cid=state.categories.some(x=>String(x.id)===c.id)?id():c.id;state.categories.push({...c,id:cid});added=true}try{localStorage.setItem('moze-inc-cats-v2722','1')}catch{}return added}
+function normalizeIncomeAndReceivableCats(st=state,{unhideReimburse=false}={}){
+  if(!st||!Array.isArray(st.categories))return {changed:false,removedDiscountGroup:false};
+  let changed=false,removedDiscountGroup=false;
+  const cats=st.categories;
+  const isInc=c=>(c?.kind||'expense')==='income';
+  const nm=c=>String(c?.name||'').trim();
+  const usage=cid=>{
+    const k=String(cid);let n=0;
+    for(const t of (st.transactions||[])){if(String(t.category)===k)n++;else if(Array.isArray(t.splits)&&t.splits.some(s=>String(s.category)===k))n++}
+    n+=(st.recurring||[]).filter(r=>String(r.category)===k).length;
+    n+=(st.budgets||[]).filter(b=>String(b.category)===k).length;
+    return n;
+  };
+  const reassign=(fromId,toId)=>{
+    const f=String(fromId),to=String(toId);if(f===to)return;
+    for(const t of (st.transactions||[])){if(String(t.category)===f)t.category=to;if(Array.isArray(t.splits))for(const s of t.splits)if(String(s.category)===f)s.category=to}
+    for(const r of (st.recurring||[]))if(String(r.category)===f)r.category=to;
+    for(const b of (st.budgets||[]))if(String(b.category)===f)b.category=to;
+  };
+  const isPlaceholder=ic=>typeof catIconIsPlaceholder==='function'?catIconIsPlaceholder(ic):['','•','＄','⌂','◉'].includes(String(ic||'').trim());
+  const lookupIcon=name=>typeof catIconLookup==='function'?catIconLookup(name):'';
+  const removeCat=c=>{const i=cats.indexOf(c);if(i>=0){cats.splice(i,1);changed=true}};
+  const mergeInto=(keep,dup)=>{
+    if(!keep||!dup||keep===dup)return;
+    if(!keep.image&&dup.image){keep.image=dup.image;changed=true}
+    if(!keep.color&&dup.color){keep.color=dup.color;changed=true}
+    if(isPlaceholder(keep.icon)&&dup.icon&&!isPlaceholder(dup.icon)){keep.icon=dup.icon;changed=true}
+    if(keep.hidden&&!dup.hidden){delete keep.hidden;changed=true}
+    if(keep.removed){delete keep.removed;changed=true}
+    if(usage(dup.id)>0){reassign(dup.id,keep.id);changed=true}
+    removeCat(dup);
+  };
+  const ensureRec=(name,fallbackIcon,src)=>{
+    let target=cats.find(c=>c.kind==='receivable'&&!c.parentId&&nm(c)===name);
+    if(target){
+      if(target.hidden){delete target.hidden;changed=true}
+      if(target.removed){delete target.removed;changed=true}
+      if(src&&src!==target)mergeInto(target,src);
+      return target;
+    }
+    if(src){
+      src.kind='receivable';delete src.parentId;delete src.hidden;delete src.removed;
+      if(isPlaceholder(src.icon))src.icon=fallbackIcon||lookupIcon(name)||'💼';
+      changed=true;return src;
+    }
+    target={id:id(),name,icon:fallbackIcon||lookupIcon(name)||'💼',kind:'receivable'};
+    cats.push(target);changed=true;return target;
+  };
+  // 1) Remove 「應收」 from income list; move its sub-items (incl. 「報帳」) and any income 「報帳」 into receivable list
+  const recMains=cats.filter(c=>isInc(c)&&!c.parentId&&nm(c)==='應收');
+  const recMainIds=new Set(recMains.map(c=>String(c.id)));
+  for(const ch of cats.filter(c=>isInc(c)&&c.parentId&&recMainIds.has(String(c.parentId)))){
+    const name=nm(ch)||'報帳';
+    ensureRec(name,name==='報帳'?'💼':'🤝',ch);
+  }
+  for(const bz of cats.filter(c=>isInc(c)&&nm(c)==='報帳'))ensureRec('報帳','💼',bz);
+  if(unhideReimburse){
+    const exBz=cats.find(c=>c.kind==='receivable'&&!c.parentId&&nm(c)==='報帳');
+    if(exBz){if(exBz.hidden){delete exBz.hidden;changed=true}if(exBz.removed){delete exBz.removed;changed=true}}
+  }
+  for(const m of recMains){
+    if(usage(m.id)>0){const bz=ensureRec('報帳','💼',null);reassign(m.id,bz.id)}
+    removeCat(m);
+  }
+  // 2) Flatten income list: promote all income sub-items directly into income list; remove 「收入」 and parent 「折扣」 wrappers
+  const parentHadChildren=new Set();
+  for(const c of cats){if(isInc(c)&&c.parentId){parentHadChildren.add(String(c.parentId));delete c.parentId;changed=true}}
+  for(const wrapper of cats.filter(c=>isInc(c)&&!c.parentId&&(nm(c)==='收入'||(nm(c)==='折扣'&&parentHadChildren.has(String(c.id)))))){
+    const u=usage(wrapper.id);
+    if(nm(wrapper)==='收入'){
+      if(u>0){
+        let other=cats.find(c=>isInc(c)&&!c.parentId&&(nm(c)==='其他'||nm(c)==='其他收入')&&c!==wrapper);
+        if(!other){other={id:id(),name:'其他',icon:'📦',kind:'income'};cats.push(other)}
+        reassign(wrapper.id,other.id);
+      }
+      removeCat(wrapper);
+    }else if(nm(wrapper)==='折扣'&&u===0){
+      removeCat(wrapper);removedDiscountGroup=true;
+    }
+  }
+  // 3) Deduplicate flat income categories with the same name
+  const byName=new Map();
+  for(const c of [...cats]){if(!isInc(c)||c.parentId)continue;const k=nm(c);if(!k)continue;if(!byName.has(k))byName.set(k,[]);byName.get(k).push(c)}
+  for(const list of byName.values()){
+    if(list.length<2)continue;
+    list.sort((a,b)=>(usage(b.id)-usage(a.id))||((a.hidden?1:0)-(b.hidden?1:0))||((b.image?1:0)-(a.image?1:0))||((isPlaceholder(a.icon)?1:0)-(isPlaceholder(b.icon)?1:0)));
+    for(let i=1;i<list.length;i++)mergeInto(list[0],list[i]);
+  }
+  return {changed,removedDiscountGroup};
+}
+function ensureDefaultIncomeCats(){if(!state||!Array.isArray(state.categories))return false;try{if(localStorage.getItem('moze-inc-cats-v2710'))return false}catch{}const norm=normalizeIncomeAndReceivableCats(state,{unhideReimburse:true});let added=norm.changed;for(const c of DEFAULT_INCOME_CATS){if(c.name==='折扣'&&norm.removedDiscountGroup)continue;const match=x=>(x.kind||'expense')==='income'&&String(x.name||'').trim()===c.name&&!x.parentId;const ex=state.categories.find(match);if(ex){if(ex.hidden){ex.hidden=false;added=true}continue}const cid=state.categories.some(x=>String(x.id)===c.id)?id():c.id;state.categories.push({...c,id:cid});added=true}try{localStorage.setItem('moze-inc-cats-v2710','1')}catch{}return added}
 const seed={accounts:[{id:'cash',name:'現金',type:'cash',balance:0},{id:'bank',name:'銀行帳戶',type:'bank',balance:0}],categories:[{id:'food',name:'飲食',icon:'🍜',kind:'expense'},{id:'transport',name:'交通',icon:'🚗',kind:'expense'},{id:'shopping',name:'購物',icon:'🛍️',kind:'expense'},{id:'home',name:'居家',icon:'⌂',kind:'expense'},{id:'ent',name:'娛樂',icon:'◉',kind:'expense'},{id:'salary',name:'薪資',icon:'＄',kind:'income'},...DEFAULT_INCOME_CATS.map(c=>({...c}))],projects:[],transactions:[],budgets:[],recurring:[],loans:[]};
 let state, selectedDate=(d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`)(new Date()), editId=null;
 // V17 DOM references: avoid relying on legacy window globals created from element IDs.
@@ -495,7 +585,7 @@ window.MozeApp.openTx=openTx;
 window.MozeApp.nav=nav;
 window.MozeApp.getState=()=>state;
 window.MozeApp.refresh=render;
-window.MozeApp.setState=async(next,{persist=true,markDirty=false,cloneData=true,skipSyncSignature=false}={})=>{state=cloneData?clone(next):next;window.state=state;window.mozeState=state;if(persist)await save(markDirty,{skipSyncSignature});render();window.refreshEntryChoices?.();return state};
+window.MozeApp.setState=async(next,{persist=true,markDirty=false,cloneData=true,skipSyncSignature=false}={})=>{state=cloneData?clone(next):next;window.state=state;window.mozeState=state;if(!markDirty&&persist&&!skipSyncSignature)lastPersistedSignatures=buildSyncSignatures(state);const catNorm=normalizeIncomeAndReceivableCats(state).changed;if(persist)await save(markDirty||catNorm,{skipSyncSignature});render();window.refreshEntryChoices?.();return state};
 window.MozeApp.isReady=true;
 window.openTx=openTx;
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>nav(b.dataset.view));document.querySelectorAll('[data-quick]').forEach(b=>b.onclick=()=>b.dataset.quick==='loan'?openEntity('loan'):openTx(b.dataset.quick));

@@ -93,3 +93,63 @@ test('catOptionsHTML()：子分類縮排，可選 all', () => {
   assert.match(h, /^<option value="all">全部分類<\/option>/);
   assert.match(h, /value="tea" selected>　└ ☕ 飲料/);
 });
+
+test('V27.10.0：移除收入列的應收、報帳進應收款項；收入列表平鋪所有子項目且不再分收入／折扣', () => {
+  const categoryGrid = { innerHTML: '', querySelectorAll: () => [] };
+  const st = {
+    accounts: [{ id: 'a', name: '錢包', balance: 0 }],
+    categories: [
+      { id: 'c_inc', name: '收入', icon: '💰', kind: 'income' },
+      { id: 'c_sal', name: '薪水', icon: '💵', kind: 'income', parentId: 'c_inc' },
+      { id: 'c_inv', name: '股利', icon: '📈', kind: 'income', parentId: 'c_inc' },
+      { id: 'inc_salary', name: '薪水', icon: '💵', kind: 'income' },
+      { id: 'c_disc', name: '折扣', icon: '🏷️', kind: 'income' },
+      { id: 'c_cpn', name: '優惠券', icon: '🏷️', kind: 'income', parentId: 'c_disc' },
+      { id: 'c_pts', name: '點數折抵', icon: '🪙', kind: 'income', parentId: 'c_disc' },
+      { id: 'c_rec', name: '應收', icon: '💰', kind: 'income' },
+      { id: 'c_bz', name: '報帳', icon: '•', kind: 'income', parentId: 'c_rec' },
+    ],
+    projects: [],
+    transactions: [
+      { id: 1, kind: 'income', amount: 50000, account: 'a', category: 'c_sal', date: '2026-12-01' },
+      { id: 2, kind: 'income', amount: 1000, account: 'a', category: 'inc_salary', date: '2026-12-02' },
+      { id: 3, kind: 'income', amount: 100, account: 'a', category: 'c_cpn', date: '2026-12-03' },
+      { id: 4, kind: 'income', amount: 300, account: 'a', category: 'c_bz', date: '2026-12-04' },
+      { id: 5, kind: 'income', amount: 200, account: 'a', category: 'c_rec', date: '2026-12-05' },
+    ],
+    budgets: [], recurring: [], loans: [],
+  };
+  const { J, run } = bundle(st, { categoryGrid });
+  run("var __ls={};localStorage={getItem:k=>__ls[k]??null,setItem:(k,v)=>{__ls[k]=String(v)}}");
+  assert.equal(run('ensureDefaultIncomeCats()'), true);
+  const incCats = J("state.categories.filter(c=>(c.kind||'expense')==='income')");
+  const incNames = incCats.map(c => c.name);
+  assert.ok(!incNames.includes('應收'), '收入列不再有應收');
+  assert.ok(!incNames.includes('報帳'), '收入列不再有報帳');
+  assert.ok(!incNames.includes('收入'), '收入列不再有收入主分類群組');
+  assert.ok(!incNames.includes('折扣'), '折扣群組移除且不再補回');
+  assert.ok(incCats.every(c => !c.parentId), '所有收入分類皆平鋪無子層');
+  assert.equal(incNames.filter(n => n === '薪水').length, 1, '同名薪水合併為一筆');
+  for (const n of ['薪水', '股利', '優惠券', '點數折抵', '獎金', '投資', '收款', '彩券', '利息', '退稅', '信用卡回饋']) {
+    assert.ok(incNames.includes(n), `應直接出現在收入列表：${n}`);
+  }
+  const recNames = J("entryPresets().receivable.map(x=>x.name)");
+  assert.ok(recNames.includes('報帳'), '報帳直接出現在應收款項列表');
+  const bzCat = J("state.categories.find(c=>c.kind==='receivable'&&c.name==='報帳')");
+  assert.equal(bzCat.icon, '💼');
+  // All transaction references remain valid (no dangling categories)
+  assert.deepEqual(J("healthCheck(state,'2026-12-11').filter(i=>i.key==='txCategory')"), []);
+  // Both 薪水 transactions now point to the merged 薪水 category
+  const salId = J("state.categories.find(c=>c.kind==='income'&&c.name==='薪水').id");
+  assert.equal(J('state.transactions[0].category'), salId);
+  assert.equal(J('state.transactions[1].category'), salId);
+  // Income category page hides ＋ 子分類 and category form hides 上層分類 for income
+  run("catPageKind='income';renderCategoryPage()");
+  assert.ok(!categoryGrid.innerHTML.includes('data-cat-addsub'), '收入頁不顯示新增子分類按鈕');
+  assert.match(run("catFormHTML({kind:'income',name:'測試',icon:'💵'})"), /<label hidden>上層分類/);
+  // catFromForm keeps income flat even if an income parent id is passed
+  const form = o => `({get:k=>(${JSON.stringify(o)})[k]??null})`;
+  const flat = J(`catFromForm(${form({ cname: '副業', ckind: 'income', cparent: salId, cicon: '💼' })},null).category`);
+  assert.equal(flat.kind, 'income');
+  assert.equal(flat.parentId, undefined);
+});

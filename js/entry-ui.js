@@ -99,9 +99,10 @@ import { svg, accountIcon, svgForAccount } from './icons.js';
     const kind=curKind(),ordered=typeof catOrdered==='function'?catOrdered():state.categories;
     const mains=ordered.filter(c=>!c.parentId&&(c.kind||'expense')===kind);
     const cur=ordered.find(c=>String(c.id)===String($('formCategory')?.value));
-    const cm=drill&&tab!=='suggest'?mains.find(c=>String(c.id)===String(drill)):null,kids=cm?ordered.filter(c=>String(c.parentId)===String(cm.id)&&catVisible(c)):[];
+    const cm=drill&&tab!=='suggest'&&kind!=='income'?mains.find(c=>String(c.id)===String(drill)):null,kids=cm?ordered.filter(c=>String(c.parentId)===String(cm.id)&&catVisible(c)):[];
     const mc=tab==='suggest'?modeCats(undefined).filter(c=>(c.kind||'expense')==='expense'||(c.kind||'')==='income'):[],sb=document.querySelector('[data-etab-btn=suggest]');if(sb)sb.textContent=modeCats().length?'自訂':'建議';
-    const list=mc.length?mc:(tab==='suggest'?entrySuggest(state,today(),20).filter(c=>c.parentId||!state.categories.some(k=>String(k.parentId)===String(c.id)&&catVisible(k))).slice(0,10):mains).filter(c=>catVisible(c));
+    const flatIncome=kind==='income'?ordered.filter(c=>(c.kind||'expense')==='income'&&!ordered.some(k=>String(k.parentId)===String(c.id)&&catVisible(k))):mains;
+    const list=mc.length?mc:(tab==='suggest'?entrySuggest(state,today(),20).filter(c=>c.parentId||!state.categories.some(k=>String(k.parentId)===String(c.id)&&catVisible(k))).slice(0,10):flatIncome).filter(c=>catVisible(c));
     const chip=(c,small)=>{const on=cur&&String(cur.id)===String(c.id);return `<button type="button" class="entry-cat${on?' active':''}${small?' small':''}" data-cat="${c.id}"><span class="entry-bubble" style="background:${colorFor(c,mains,c.kind||kind)}">${iconHTML(c)}</span><span class="entry-cat-name">${esc(c.name)}</span></button>`;};
     if(cm&&kids.length){cc.innerHTML=`<button type="button" class="entry-cat" data-cat-back aria-label="返回主類別"><span class="entry-bubble ef-add">‹</span><span class="entry-cat-name">返回</span></button>`+kids.map(c=>chip(c)).join('');if(sub)sub.innerHTML='';return;}
     cc.innerHTML=list.map(c=>chip(c)).join('');if(sub)sub.innerHTML='';return;
@@ -161,7 +162,7 @@ import { svg, accountIcon, svgForAccount } from './icons.js';
     if(cb){
       const c=state.categories.find(x=>String(x.id)===String(cb.dataset.cat));
       if(c&&tab==='suggest'&&(c.kind||'expense')!==curKind()){setKind(c.kind||'expense');fillCategorySelect(undefined);}
-      if(c&&!c.parentId&&tab!=='suggest'&&String(drill)!==String(c.id)&&state.categories.some(k=>String(k.parentId)===String(c.id)&&catVisible(k)))drill=c.id;
+      if(c&&!c.parentId&&tab!=='suggest'&&tab!=='income'&&String(drill)!==String(c.id)&&state.categories.some(k=>String(k.parentId)===String(c.id)&&catVisible(k)))drill=c.id;
       const cs=$('formCategory');if(cs){cs.value=cb.dataset.cat;cs.dispatchEvent(new Event('change',{bubbles:true}));}
       renderCats();sync();return;
     }

@@ -123,6 +123,19 @@
 
   function ensureCategory(st, mainName, subName, type, created) {
     const kind=categoryKind(type);
+    if(type==='收入' || type==='退款'){
+      const sub=cleanName(subName,30) || mainName;
+      if(mainName==='應收' || sub==='報帳'){
+        const recName=sub || '報帳';
+        let rec=st.categories.find(x => x.kind==='receivable' && !x.parentId && x.name===recName);
+        if(!rec){ rec={id:makeId('cat',`receivable:${recName}`),name:recName,icon:defaultCatIcon(recName,'','receivable',recName==='報帳'?'💼':'🤝'),kind:'receivable',imported:true};st.categories.push(rec);created.categories.push(rec); }
+        return {category:rec, main:rec};
+      }
+      const flatName=sub || mainName;
+      let flat=st.categories.find(x => (x.kind||'expense')==='income' && !x.parentId && x.name===flatName);
+      if(!flat){ flat={id:makeId('cat',`income:${flatName}`),name:flatName,icon:defaultCatIcon(flatName,mainName,'income'),kind:'income',imported:true};st.categories.push(flat);created.categories.push(flat); }
+      return {category:flat, main:flat};
+    }
     let main=st.categories.find(x => x.name===mainName && !x.parentId);
     if(!main){ main={id:makeId('cat',`${kind}:${mainName}`),name:mainName,icon:defaultCatIcon(mainName,'',kind),kind,imported:true};st.categories.push(main);created.categories.push(main); }
     const sub=cleanName(subName,30) || mainName;

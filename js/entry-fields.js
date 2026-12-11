@@ -142,7 +142,7 @@ document.addEventListener('click', e => {
   if (c('[data-item-all]')) { multiMenu(); return; }
   if (c('[data-ef-change]')) { efPicked(false); document.querySelector('.entry-scroll')?.scrollTo?.(0, 0); return; }
   if ((b = c('#categoryChoices [data-cat],#categorySubs [data-cat],#entryPresets [data-preset]'))) {
-    const x = b.dataset.cat ? state.categories.find(k => String(k.id) === b.dataset.cat) : null, subs = x && !x.parentId && efTab() !== 'suggest' && !document.querySelector('[data-cat-back]') && state.categories.some(k => String(k.parentId) === String(x.id) && catVisible(k));
+    const x = b.dataset.cat ? state.categories.find(k => String(k.id) === b.dataset.cat) : null, subs = x && !x.parentId && efTab() !== 'suggest' && efTab() !== 'income' && !document.querySelector('[data-cat-back]') && state.categories.some(k => String(k.parentId) === String(x.id) && catVisible(k));
     setTimeout(() => { if (!subs) efPicked(true); efSync(); }, 40); return;
   }
   if (c('#entryTabs [data-etab-btn]') || c('#entryBack')) { setTimeout(() => { if (efEl('evType')?.value !== 'single') efAdvTab(efEl('evType').value); efSync(); }, 40); return; }

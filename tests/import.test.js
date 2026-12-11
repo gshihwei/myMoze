@@ -226,3 +226,19 @@ test('部分匯入：錯誤列可下載成可再匯入的 CSV，修正後追加�
   assert.equal(res2.transactions.length, 2);
   const again = M.buildImport(st, rows); assert.equal(again.transactions.length, 0, JSON.stringify(again.transactions.map(t => [t.name, t.amount, t.date])) + JSON.stringify(res.errors));
 });
+
+test('V27.10.0：CSV 匯入收入與折扣子項目平鋪於收入列表，應收／報帳改列應收款項', () => {
+  const st = emptyState();
+  const res = run(st, [
+    r('錢包', 'TWD', '初始金額', '', '', '1000', '', '', ''),
+    r('錢包', 'TWD', '收入', '收入', '薪水', '50000', '', '', '2026/12/1', '10:00'),
+    r('錢包', 'TWD', '收入', '折扣', '優惠券', '100', '', '', '2026/12/2', '10:00'),
+    r('錢包', 'TWD', '退款', '應收', '報帳', '300', '', '', '2026/12/3', '10:00'),
+  ]);
+  assert.equal(res.errors.length, 0);
+  const inc = st.categories.filter(c => c.kind === 'income');
+  assert.deepEqual(inc.map(c => c.name).sort(), ['優惠券', '薪水'].sort());
+  assert.ok(inc.every(c => !c.parentId), '收入匯入分類直接平鋪');
+  const rec = st.categories.filter(c => c.kind === 'receivable');
+  assert.deepEqual(rec.map(c => c.name), ['報帳']);
+});
