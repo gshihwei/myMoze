@@ -194,6 +194,12 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
   const b = BANKS[bank];
   if (approve) await Promise.all([env.STATE.delete(pausedKey(bank)), env.STATE.delete(otpKey(bank))]);
   let result, error = '', errorCode = '', needUser = false, paused = false, skipped = false;
+  const recentLogs = [];
+  const bankLog = m => {
+    const s = String(m || '');
+    log(s);
+    if (s) { recentLogs.push(s.slice(0, 180)); if (recentLogs.length > 12) recentLogs.shift(); }
+  };
   if (await env.STATE.get(pausedKey(bank))) {
     error = `${b.name}上次登入被銀行拒絕或需要你先處理，為了避免網銀被鎖住，已暫停自動登入。確認可以登入後再解除暫停重試。`;
     needUser = true;
@@ -205,12 +211,13 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
     try {
       const { cfg, options } = await bankDevice(env, bank, bankConfig(env, bank));
       const connector = b.create({
-        log,
+        log: bankLog,
         full,
         launch: browserRunLauncher(env),
-        onRaw: raw => { if (raw?.diag) log(`${b.name} 診斷：${JSON.stringify(raw.diag)}`); },
+        onRaw: raw => { if (raw?.diag) bankLog(`${b.name} 診斷：${JSON.stringify(raw.diag)}`); },
+        ...(bank === 'fubon' ? { homeWaitMs: 30_000, pageTimeoutMs: 45_000 } : {}),
         ...options,
-        ...(MANUAL_SPECS[bank] ? { autoLogin: createManualLogin(env, bank, { runId, onPhase, isCancelled, log, password: cfg.password }) } : {}),
+        ...(MANUAL_SPECS[bank] ? { autoLogin: createManualLogin(env, bank, { runId, onPhase, isCancelled, log: bankLog, password: cfg.password }) } : {}),
         ...(approve ? { interact: approver(env, bank) } : {}),
       });
       result = await connector.sync(cfg);
@@ -219,6 +226,10 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
       errorCode = String(e?.code || '');
       needUser = !!e?.needUser;
       skipped = errorCode === 'CAPTCHA_SKIPPED';
+      if (errorCode === 'FUBON_EMPTY') {
+        const reason = recentLogs.find(l => /讀取失敗/.test(l));
+        if (reason) error += `\n原因：${reason}`;
+      }
       if (e?.code === 'CTBC_TWO_STAGE') error = '中國信託要求在 App 或 Email 確認 Worker 這個登入裝置：請在銀行同步頁點「核准中信裝置」，或在電腦執行 node approve-ctbc.mjs。';
       if (LOGIN_REJECTED.has(e?.code) || NEEDS_USER_FIRST.has(e?.code) || e?.code === UNKNOWN_LOGIN) {
         await env.STATE.put(pausedKey(bank), new Date().toISOString());
@@ -242,6 +253,7 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
     skipped,
     accounts: result?.accounts.length ?? 0,
     tx: result?.tx.length ?? 0,
+    ...(!result && recentLogs.length ? { logs: recentLogs } : {}),
   };
   await env.STATE.put(statusKey(bank), JSON.stringify(status));
   log(result ? `${b.name}：完成，${status.accounts} 個帳戶、${status.tx} 筆明細` : `${b.name}：${skipped ? '已略過' : needUser ? '需要你處理' : '失敗'}：${error}`);

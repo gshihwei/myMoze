@@ -22,8 +22,13 @@ export function browserRunLauncher(env) {
       if (/\b429\b/.test(String(e?.message))) throw new BrowserBusyError('Cloudflare Browser Run 目前用量已滿，下次排程會再試。');
       throw new BankError(`無法啟動 Cloudflare 瀏覽器（${String(e?.message || e).slice(0, 120)}）`, 'BROWSER_LAUNCH');
     }
-    let closed = false;
-    const close = async () => { if (closed) return; closed = true; await browser.close().catch(() => undefined); };
+    let closed = false, egressStats = null;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      if (egressStats) console.log(`台北富邦代發統計：${JSON.stringify(egressStats)}`);
+      await browser.close().catch(() => undefined);
+    };
     try {
       const page = (await browser.pages())[0] ?? (await browser.newPage());
       if (viewport) await page.setViewport(viewport);
@@ -33,7 +38,7 @@ export function browserRunLauncher(env) {
         // 富邦檢核「起迄日不可晚於今日」採瀏覽器時區；Browser Run 預設 UTC，台灣 00:00–08:00 會誤判。
         await page.emulateTimezone?.('Asia/Taipei').catch(() => undefined);
         // 富邦會重設 Browser Run 出口的 TLS 連線（net::ERR_CONNECTION_RESET），改以 CDP Fetch + FubonEgress DO 代發。
-        await enableFubonEgress(page, env?.FUBON_EGRESS ? createFubonEgressFetcher(env.FUBON_EGRESS) : fetch);
+        egressStats = await enableFubonEgress(page, env?.FUBON_EGRESS ? createFubonEgressFetcher(env.FUBON_EGRESS) : fetch);
       }
       return { browser, page, close };
     } catch (e) { await close(); throw e; }
