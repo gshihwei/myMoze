@@ -210,7 +210,7 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
         launch: browserRunLauncher(env),
         onRaw: raw => { if (raw?.diag) log(`${b.name} 診斷：${JSON.stringify(raw.diag)}`); },
         ...options,
-        ...(MANUAL_SPECS[bank] ? { autoLogin: createManualLogin(env, bank, { runId, onPhase, isCancelled, log }) } : {}),
+        ...(MANUAL_SPECS[bank] ? { autoLogin: createManualLogin(env, bank, { runId, onPhase, isCancelled, log, password: cfg.password }) } : {}),
         ...(approve ? { interact: approver(env, bank) } : {}),
       });
       result = await connector.sync(cfg);

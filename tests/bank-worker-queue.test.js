@@ -472,3 +472,55 @@ test('Worker Queue 抗 KV 最終一致延遲：消費者讀到舊 run:current �
   assert.equal(st2.run.items.fubon.state, 'error');
   assert.equal(st2.run.items.fubon.phase, 'timeout');
 });
+
+test('Worker 驗證碼錯誤重試前自動補回被銀行清空的密碼欄（如台北富邦 0290 清空 m1_password）', async () => {
+  const { createManualLogin, CHALLENGE_KEY, challengeReplyKey } = await import(
+    pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'manual-login.mjs')).href
+  );
+  const kv = fakeKV();
+  const origPut = kv.put;
+  let attempt = 0;
+  kv.put = async (k, v) => {
+    await origPut(k, v);
+    if (k === CHALLENGE_KEY) {
+      const ch = JSON.parse(v);
+      if (!ch.submitting) {
+        attempt++;
+        await origPut(challengeReplyKey(ch.id), JSON.stringify({ action: 'submit', code: attempt === 1 ? '111111' : '222222' }));
+      }
+    }
+  };
+  let pwRestored = 0, doLoginCalls = 0;
+  const fakePage = {
+    on: () => {},
+    off: () => {},
+    frames: () => [],
+    url: () => 'https://ebank.taipeifubon.com.tw/B2C/cmfqu/cmfqu021/CMFQU021_Home.faces',
+    waitForFunction: async () => true,
+    $: async () => ({
+      screenshot: async () => Buffer.from('PNG'),
+      evaluate: async () => {},
+      click: async () => {},
+    }),
+    evaluate: async (fn, a1, a2) => {
+      const src = String(fn);
+      if (src.includes('data-zxb')) return { code: true, image: true, button: true, anchor: true, totalInputs: 4, visibleInputs: 4, labels: ['登入'] };
+      if (a1 === '#tab1 input.m1_password' && a2 === 'SecretPw!') { pwRestored++; return true; }
+      if (src.includes('window.doLogin')) { doLoginCalls++; return true; }
+      // pageText: before submit returns empty; after attempt 1 returns 0290 wrong captcha; after attempt 2 login succeeds
+      return doLoginCalls === 1 ? ['0290 圖形驗證碼錯誤'] : [];
+    },
+  };
+  const manual = createManualLogin({ STATE: kv }, 'fubon', {
+    password: 'SecretPw!',
+    readyWaitMs: 200,
+    readyPollMs: 10,
+    pollMs: 10,
+    resultWaitMs: 60,
+    resultPollMs: 10,
+  });
+  const ok = await manual({ page: fakePage, target: fakePage, check: async () => doLoginCalls >= 2, filled: true });
+  assert.equal(ok, true);
+  assert.equal(doLoginCalls, 2);
+  assert.equal(pwRestored, 2, '每次送出前皆會檢查並補回被清空的密碼欄');
+});

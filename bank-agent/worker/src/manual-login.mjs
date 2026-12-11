@@ -21,10 +21,10 @@ const CHALLENGE_TTL_S = 240;
 
 // 各銀行驗證碼欄位、圖片與登入按鈕選擇器（未命中時退回以名稱與距離尋找）。
 export const MANUAL_SPECS = {
-  sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', button: '#MMA_Login', hint: '6 位數字' },
-  taishin: { name: '台新銀行', image: 'img._field_item__verify-code', button: 'input.js-btn-submit, #loginBtn', buttonText: '登入網銀', hint: '數字' },
-  fubon: { name: '台北富邦銀行', image: '#m1_captchaImage', input: '#m1_userCaptcha', button: '#tab1 a[onclick*="doLogin"], #tab1 button[onclick*="doLogin"], #tab1 input[onclick*="doLogin"], #tab1 .login_btn', hint: '6 位數字' },
-  ubot: { name: '聯邦銀行', input: '#CAPTCHA', hint: '4 到 6 碼英數' },
+  sinopac: { name: '永豐銀行', image: 'img[name="imgCode"]', input: '#CheckValidateNumber', button: '#MMA_Login', password: 'input[type="password"]', hint: '6 位數字' },
+  taishin: { name: '台新銀行', image: 'img._field_item__verify-code', button: 'input.js-btn-submit, #loginBtn', buttonText: '登入網銀', password: 'input[placeholder*="密碼"]', hint: '數字' },
+  fubon: { name: '台北富邦銀行', image: '#m1_captchaImage', input: '#m1_userCaptcha', button: '#tab1 a[onclick*="doLogin"], #tab1 button[onclick*="doLogin"], #tab1 input[onclick*="doLogin"], #tab1 .login_btn', password: '#tab1 input.m1_password', hint: '6 位數字' },
+  ubot: { name: '聯邦銀行', input: '#CAPTCHA', password: 'input[type="password"]', hint: '4 到 6 碼英數' },
   cathay: { name: '國泰世華銀行', captcha: false, button: '.js-login', hint: '' },
 };
 
@@ -407,7 +407,7 @@ async function waitForLoginElements(page, target, spec, bank, { readyWaitMs = RE
   }
 }
 
-export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, log, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
+export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, log, password = '', waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
   const spec = MANUAL_SPECS[bank];
   return async ({ page, target = page, check, filled = true }) => {
     if (!filled) throw stop(spec, '找不到完整的登入欄位');
@@ -500,6 +500,24 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           await onPhase?.('verifying');
           const box = await activeTarget.$('[data-zxb="code"]');
           await fillCode(box, code);
+        }
+
+        // 部分銀行（例如台北富邦 0290 驗證碼錯誤）在驗錯後會自動清空密碼欄位；重試送出前若密碼欄是空的，自動補回原密碼。
+        if (password && spec.password) {
+          await activeTarget.evaluate((sel, pw) => {
+            const el = [...document.querySelectorAll(sel)].find(e => {
+              const r = e.getBoundingClientRect();
+              return !e.disabled && r.width > 0 && r.height > 0;
+            }) || document.querySelector(sel);
+            if (!el || el.value) return false;
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(el, pw);
+            else el.value = pw;
+            if (el.value !== pw) el.value = pw;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+          }, spec.password, password).catch(() => false);
         }
 
         const before = new Set(await activeTarget.evaluate(pageText).catch(() => []));
