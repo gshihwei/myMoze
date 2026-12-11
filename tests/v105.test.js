@@ -7,6 +7,31 @@ test('搜尋：各欄位筆數、條件、排序', () => {
   const b = mk(), R = o => b.J(`fvRun({q:'冰',field:'all',f:fvReset(),...${JSON.stringify(o || {})}})`); const r = R(); assert.deepEqual([r.counts.all, r.counts.name, r.counts.note, r.counts.category], [2, 1, 1, 0]); assert.equal(r.total, -360); assert.equal(R({ field: 'note' }).list.length, 1); assert.equal(R({ q: '東京' }).counts.project, 1); assert.equal(R({ q: '玉山' }).counts.account, 2); assert.equal(R({ q: '40' }).counts.amount, 2);
   const f = o => b.J(`fvRun({q:'',field:'all',f:{...fvReset(),...${JSON.stringify(o)}}}).list.map(t=>t.id)`); assert.deepEqual(f({ types: ['收入'] }), [2]); assert.deepEqual(f({ exec: ['postpone'] }), [2]); assert.deepEqual(f({ min: '100' }), [1]); assert.deepEqual(f({ from: '2026-01-01', sort: 'amountAsc' }), [2, 1]); assert.deepEqual(b.J("fvRun({q:'',field:'all',f:fvReset()}).list"), []);
 });
+test('搜尋輸入：只更新結果區 #fvBody，不重建 #fvQ 輸入框（避免輸入字元重複）', () => {
+  const b = mk();
+  const fvBody = { innerHTML: '' }, fvCond = { textContent: '' };
+  const fvInput = { id: 'fvQ', value: '', focused: 0, focus() { this.focused++; }, setSelectionRange() {} };
+  const findBg = {
+    hidden: false, _html: '', sets: 0,
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this.sets++; this._html = v; },
+    querySelector(s) {
+      if (!this.sets) return null;
+      return s === '#fvBody' ? fvBody : s === '[data-fv-cond]' ? fvCond : s === '#fvQ' ? fvInput : null;
+    },
+  };
+  b.ctx.document = {
+    activeElement: fvInput,
+    getElementById: id => id === 'findBg' ? findBg : id === 'fvQ' ? fvInput : null,
+    querySelectorAll: () => [],
+  };
+  b.run('renderFind(true)');
+  fvInput.value = '40';
+  b.run("fvSt().q = '40'; renderFind()");
+  assert.equal(findBg.sets, 1, '第二次 renderFind 不重建整個搜尋視窗與 #fvQ');
+  assert.equal(fvInput.focused, 1, '輸入時不重設焦點');
+  assert.match(fvBody.innerHTML, /冰淇淋/);
+});
 test('報表週期：起始日、間隔、截至今天', () => {
   const b = mk(), C = (d, o) => b.J(`rptCycle(${JSON.stringify(d)},'2026-11-03',${o || 0})`); assert.deepEqual(C({ unit: 'month', startDay: 5 }), { start: '2026-10-05', end: '2026-11-04' }); assert.deepEqual(C({ unit: 'month', startDay: 1, every: 3 }), { start: '2026-10-01', end: '2026-12-31' }); assert.deepEqual(C({ unit: 'month', startDay: 1, every: 3 }, -1), { start: '2026-07-01', end: '2026-09-30' }); assert.deepEqual(C({ unit: 'year', startMonth: 4 }), { start: '2026-04-01', end: '2027-03-31' }); assert.deepEqual(C({ unit: 'week', startDay: 3 }), { start: '2026-10-28', end: '2026-11-03' });
   const a = C({ unit: 'day', every: 10 }), n = C({ unit: 'day', every: 10 }, 1); assert.ok(a.start <= '2026-11-03' && a.end >= '2026-11-03'); assert.equal(b.run(`addDaysIso('${a.end}',1)`), n.start); const w = C({ unit: 'week', startDay: 1, every: 2 }), w2 = C({ unit: 'week', startDay: 1, every: 2 }, 1); assert.ok(w.start <= '2026-11-03' && w.end >= '2026-11-03'); assert.equal(b.run(`addDaysIso('${w.end}',1)`), w2.start);

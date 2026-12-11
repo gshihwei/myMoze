@@ -36,8 +36,18 @@ function fvBodyHTML(s) {
 }
 function renderFind(keep) {
   const el = document.getElementById('findBg'); if (!el || el.hidden) return; const s = fvSt();
-  el.innerHTML = `<div class="recon-sheet"><div class="fv-head"><button type="button" class="icon" data-sheet-close aria-label="關閉">×</button><input id="fvQ" type="search" placeholder="搜尋" value="${esc(s.q)}" autocomplete="off"><button type="button" class="icon" data-fv-mode aria-label="選取">☑</button><button type="button" class="icon" data-fv-cond aria-label="搜尋條件">☷${fvActive(s.f) ? '•' : ''}</button></div>${s.cond ? fvCondHTML(s.f) : fvBodyHTML(s)}</div>`;
-  if (keep) { const i = document.getElementById('fvQ'); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length); }
+  const bodyHTML = s.cond ? fvCondHTML(s.f) : fvBodyHTML(s);
+  const body = typeof el.querySelector === 'function' ? el.querySelector('#fvBody') : null;
+  if (body) {
+    body.innerHTML = bodyHTML;
+    const cb = el.querySelector('[data-fv-cond]'); if (cb) cb.textContent = '☷' + (fvActive(s.f) ? '•' : '');
+    const i = el.querySelector('#fvQ');
+    if (i && (keep || document.activeElement !== i) && i.value !== s.q) i.value = s.q;
+    if (keep && i && document.activeElement !== i) { i.focus(); i.setSelectionRange?.(i.value.length, i.value.length); }
+    return;
+  }
+  el.innerHTML = `<div class="recon-sheet"><div class="fv-head"><button type="button" class="icon" data-sheet-close aria-label="關閉">×</button><input id="fvQ" type="search" placeholder="搜尋" value="${esc(s.q)}" autocomplete="off"><button type="button" class="icon" data-fv-mode aria-label="選取">☑</button><button type="button" class="icon" data-fv-cond aria-label="搜尋條件">☷${fvActive(s.f) ? '•' : ''}</button></div><div id="fvBody" class="fv-body">${bodyHTML}</div></div>`;
+  if (keep) { const i = document.getElementById('fvQ'); i?.focus(); i?.setSelectionRange?.(i.value.length, i.value.length); }
 }
 function openFind() { sheetEl('findBg').hidden = false; fvSt().cond = false; renderFind(true); }
 async function fvBulkEdit(ids) {
@@ -62,7 +72,8 @@ document.addEventListener('click', async e => {
   if (c('[data-tx-open]')) { searchRemember(s.q); document.getElementById('findBg').hidden = true; }
 });
 document.addEventListener('change', e => { const b = e.target; if (b?.dataset?.fvPick) { const s = fvSt(); if (b.checked) s.pick.add(b.dataset.fvPick); else s.pick.delete(b.dataset.fvPick); renderFind(); } if (b?.id === 'fvQ') searchRemember(b.value); });
-document.addEventListener('input', e => { if (e.target?.id === 'fvQ') { fvSt().q = e.target.value; fvSt().cond = false; renderFind(true); } });
+document.addEventListener('input', e => { if (e.target?.id === 'fvQ' && !e.isComposing) { fvSt().q = e.target.value; fvSt().cond = false; renderFind(); } });
+document.addEventListener('compositionend', e => { if (e.target?.id === 'fvQ') { fvSt().q = e.target.value; fvSt().cond = false; renderFind(); } });
 // ---- 報表: start day, interval, 截至今天 ----
 // def.every = units per period, def.startDay (month: 1–28, week: 0–6), def.startMonth (year: 1–12); today: def.last = how many units back, or def.from
 function rptCycle(def, today, off) {
