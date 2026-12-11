@@ -12,7 +12,7 @@ export const challengeReplyKey = id => `challenge:reply:${id}`;
 const MAX_SUBMITS = 3;
 const MAX_REFRESHES = 8;
 const WAIT_USER_MS = 180_000;
-const USER_POLL_MS = 1_500;
+const USER_POLL_MS = 2_000;
 const READY_WAIT_MS = 15_000;
 const READY_POLL_MS = 400;
 const RESULT_WAIT_MS = 35_000;
@@ -175,13 +175,14 @@ async function fillCode(box, code) {
 export async function waitForUserReply(env, id, { isCancelled, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS } = {}) {
   const key = challengeReplyKey(id);
   const deadline = Date.now() + waitMs;
+  let tick = 0;
   while (Date.now() < deadline) {
     const raw = await env.STATE.get(key);
     if (raw) {
       await env.STATE.delete(key);
       try { return JSON.parse(raw); } catch { return { action: 'skip' }; }
     }
-    if (await isCancelled?.()) return { action: 'skip', cancelled: true };
+    if (tick++ % 2 === 0 && await isCancelled?.()) return { action: 'skip', cancelled: true };
     await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
   }
   return { action: 'timeout' };

@@ -26,7 +26,10 @@ import { createTaishin } from '../../lib/taishin.mjs';
 import { createUbot } from '../../lib/ubot.mjs';
 import { NeedUserError, sha256Hex } from '../../lib/util.mjs';
 import { browserRunLauncher } from './browser.mjs';
+import { FubonEgress } from './fubon-egress.mjs';
 import { CHALLENGE_KEY, challengeReplyKey, createManualLogin, MANUAL_SPECS } from './manual-login.mjs';
+
+export { FubonEgress };
 
 function threeFields(bank) {
   return [['userId', `ZXB_${bank}_USERID`], ['account', `ZXB_${bank}_ACCOUNT`], ['password', `ZXB_${bank}_PASSWORD`]];
@@ -451,11 +454,7 @@ export function createWorker({
     let res;
     try {
       const supa = await cloud(env);
-      const isCancelled = async () => {
-        if (msg.runId && await env.STATE.get(cancelKey(msg.runId))) return true;
-        const cur = await loadRun(env, msg.runId);
-        return Boolean(cur?.cancelled);
-      };
+      const isCancelled = async () => Boolean(msg.runId && await env.STATE.get(cancelKey(msg.runId)));
       res = await syncBank(env, supa, bank, { full: !!msg.full, runId: msg.runId, onPhase: touchPhase, isCancelled });
     } catch (e) {
       res = {

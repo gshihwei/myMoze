@@ -14,6 +14,24 @@
 	"browser": {
 		"binding": "BROWSER"
 	},
+	// 台北富邦網銀會重設 Browser Run TLS 連線，改由 SQLite Durable Object（免費方案可用）代發 Worker fetch()，
+	// 讓每筆代發擁有獨立子請求額度，避免撞上免費方案單次 50 個對外子請求上限，並快取 .js/.css 靜態資源。
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "FUBON_EGRESS",
+				"class_name": "FubonEgress"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"FubonEgress"
+			]
+		}
+	],
 	// 暫停狀態、手動同步進度、圖形驗證碼傳遞、上次結果與中信裝置代碼。部署時自動建立。
 	"kv_namespaces": [
 		{

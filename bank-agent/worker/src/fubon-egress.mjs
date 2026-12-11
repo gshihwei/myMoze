@@ -23,8 +23,107 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const STATIC_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const DO_STATIC_TTL_MS = 12 * 60 * 60 * 1000;
+const DO_STATIC_MAX_ENTRY_BYTES = 1024 * 1024;
+const DO_UNSTORED_HEADERS = new Set([
+  'set-cookie', 'content-encoding', 'content-length', 'transfer-encoding',
+  'connection', 'keep-alive', 'date', 'age',
+]);
 const staticCache = new Map();
 let staticCacheBytes = 0;
+
+export function isFubonEgressUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:'
+      && url.hostname === FUBON_HOST
+      && (url.port === '' || url.port === '443')
+      && url.username === ''
+      && url.password === '';
+  } catch {
+    return false;
+  }
+}
+
+function isFubonStaticResponse(response) {
+  if (response.status !== 200) return false;
+  const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+  if (setCookies.length > 0) return false;
+  if (/no-store/i.test(response.headers.get('cache-control') ?? '')) return false;
+  return /javascript|ecmascript|text\/css/i.test(response.headers.get('content-type') ?? '');
+}
+
+export function createFubonStaticCache(storage, now = Date.now) {
+  const memory = new Map();
+  let lastPrune = 0;
+  const fresh = entry => entry && now() - entry.storedAt < DO_STATIC_TTL_MS;
+  return {
+    async get(url) {
+      const cached = memory.get(url);
+      if (fresh(cached)) return cached;
+      const stored = await storage.get(`static:${url}`);
+      if (!fresh(stored)) { memory.delete(url); return undefined; }
+      memory.set(url, stored);
+      return stored;
+    },
+    async put(url, value) {
+      const entry = { ...value, storedAt: now() };
+      memory.set(url, entry);
+      await storage.put(`static:${url}`, entry);
+      await storage.put(`static-meta:${url}`, entry.storedAt);
+      if (now() - lastPrune < 60 * 60 * 1000) return;
+      lastPrune = now();
+      const stamps = await storage.list({ prefix: 'static-meta:' });
+      for (const [k, storedAt] of stamps) {
+        if (now() - storedAt < DO_STATIC_TTL_MS) continue;
+        const u = k.slice('static-meta:'.length);
+        memory.delete(u);
+        await storage.delete([`static:${u}`, `static-meta:${u}`]);
+      }
+    },
+  };
+}
+
+/** Durable Object 內代發台北富邦網銀 GET／POST 請求；每個 DO 請求擁有獨立對外子請求額度，不受免費方案單次 50 上限卡住。 */
+export async function proxyFubonEgress(request, outbound = fetch, cache) {
+  if (!ALLOWED_METHODS.has(String(request.method || '').toUpperCase()) || !isFubonEgressUrl(request.url)) {
+    return new Response(null, { status: 403 });
+  }
+  const cacheable = Boolean(cache && request.method === 'GET' && /\.(?:js|css)$/i.test(new URL(request.url).pathname));
+  if (cacheable) {
+    const hit = await cache.get(request.url);
+    if (hit) return new Response(hit.body.slice(), { status: hit.status, headers: new Headers(hit.headers) });
+  }
+  const response = await outbound(new Request(request, { redirect: 'manual' }));
+  if (!cacheable || !isFubonStaticResponse(response)) return response;
+  const body = new Uint8Array(await response.arrayBuffer());
+  const headers = [];
+  response.headers.forEach((value, name) => {
+    if (!DO_UNSTORED_HEADERS.has(name.toLowerCase())) headers.push([name, value]);
+  });
+  if (body.byteLength <= DO_STATIC_MAX_ENTRY_BYTES) {
+    await cache.put(request.url, { status: response.status, headers, body }).catch(() => undefined);
+  }
+  return new Response(body.slice(), { status: response.status, headers: new Headers(headers) });
+}
+
+export class FubonEgress {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.staticCache = ctx?.storage ? createFubonStaticCache(ctx.storage) : undefined;
+  }
+
+  fetch(request) {
+    return proxyFubonEgress(request, fetch, this.staticCache);
+  }
+}
+
+export function createFubonEgressFetcher(namespace) {
+  const stub = typeof namespace.getByName === 'function'
+    ? namespace.getByName('fubon', { locationHint: 'apac' })
+    : namespace.get(namespace.idFromName('fubon'), { locationHint: 'apac' });
+  return request => stub.fetch(request);
+}
 
 export function classifyFubonRequest(url, resourceType, method) {
   let parsed;
@@ -170,7 +269,7 @@ async function handlePaused(session, event, outbound, stats) {
       cacheable
       && response.status === 200
       && !headers.some(h => h.name === 'set-cookie')
-      && !/no-store|private/i.test(response.headers.get('cache-control') ?? '')
+      && !/no-store/i.test(response.headers.get('cache-control') ?? '')
     ) {
       rememberStatic(url, { status: response.status, headers, body });
     }

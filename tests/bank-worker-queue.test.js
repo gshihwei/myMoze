@@ -406,6 +406,28 @@ test('Worker 台北富邦 CDP Fetch 代發通道：只代發網銀同源必要�
     outHeaders.filter(h => h.name === 'set-cookie').map(h => h.value),
     ['JSESSIONID=abc; Path=/B2C', 'BIGip=xyz; Path=/'],
   );
+
+  // proxyFubonEgress blocks non-Fubon URLs and caches static .js/.css in DO storage
+  assert.equal((await egress.proxyFubonEgress(new Request('https://evil.example/a.js'))).status, 403);
+  const storeMap = new Map();
+  const fakeStorage = {
+    get: async k => storeMap.get(k),
+    put: async (k, v) => { storeMap.set(k, v); },
+    delete: async ks => { for (const k of [].concat(ks)) storeMap.delete(k); },
+    list: async () => storeMap,
+  };
+  let calls = 0;
+  const fakeOutbound = async () => {
+    calls++;
+    return new Response('console.log(1);', { status: 200, headers: { 'content-type': 'application/javascript', 'cache-control': 'private, max-age=86400' } });
+  };
+  const cache = egress.createFubonStaticCache(fakeStorage);
+  const reqUrl = 'https://ebank.taipeifubon.com.tw/B2C/inc/js/app.js?v=1';
+  const p1 = await egress.proxyFubonEgress(new Request(reqUrl), fakeOutbound, cache);
+  const p2 = await egress.proxyFubonEgress(new Request(reqUrl), fakeOutbound, cache);
+  assert.equal(calls, 1, '第二筆同路徑靜態 .js 命中 DO 快取不重打銀行');
+  assert.equal(await p1.text(), 'console.log(1);');
+  assert.equal(await p2.text(), 'console.log(1);');
 });
 
 test('Worker Queue 抗 KV 最終一致延遲：消費者讀到舊 run:current 或尚未讀到 run:<id> 仍會執行，不卡在排隊中', async () => {

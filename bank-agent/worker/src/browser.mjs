@@ -3,7 +3,7 @@
 // (no profile, no stored cookies); close() ends the session at once instead of waiting for keep_alive.
 import puppeteer from '@cloudflare/puppeteer';
 import { BankError } from '../../lib/util.mjs';
-import { enableFubonEgress, FUBON_USER_AGENT } from './fubon-egress.mjs';
+import { createFubonEgressFetcher, enableFubonEgress, FUBON_USER_AGENT } from './fubon-egress.mjs';
 
 // The session stays up this long without CDP traffic (e.g. while a bank query is slow).
 const KEEP_ALIVE_MS = 120_000;
@@ -32,8 +32,8 @@ export function browserRunLauncher(env) {
         if (!userAgent) await page.setUserAgent(FUBON_USER_AGENT);
         // 富邦檢核「起迄日不可晚於今日」採瀏覽器時區；Browser Run 預設 UTC，台灣 00:00–08:00 會誤判。
         await page.emulateTimezone?.('Asia/Taipei').catch(() => undefined);
-        // 富邦會重設 Browser Run 出口的 TLS 連線（net::ERR_CONNECTION_RESET），改以 CDP Fetch + Worker fetch() 代發。
-        await enableFubonEgress(page);
+        // 富邦會重設 Browser Run 出口的 TLS 連線（net::ERR_CONNECTION_RESET），改以 CDP Fetch + FubonEgress DO 代發。
+        await enableFubonEgress(page, env?.FUBON_EGRESS ? createFubonEgressFetcher(env.FUBON_EGRESS) : fetch);
       }
       return { browser, page, close };
     } catch (e) { await close(); throw e; }
