@@ -21,7 +21,8 @@ function itemsCheck(list) {
 // Items of a saved record: its split group, its inner splits, or null for a plain record.
 function itemsOfTx(t) {
   if (!t || t.kind === 'transfer') return null;
-  const base = x => ({ kind: x.kind === 'income' ? 'income' : 'expense', tab: isLoanTx(x) ? (x.direction === 'payable' ? 'payable' : 'receivable') : x.kind === 'income' ? 'income' : 'expense', category: x.category, account: x.account, project: x.project || '', person: x.person || '', merchant: x.merchant || '', name: x.name || '', note: x.note || '', rewards: x.rewards || [], cur: x.orig?.cur || '', invoiceNo: x.invoiceNo || '', invoiceCode: x.invoiceCode || '' });
+  const loanPreset = x => isLoanTx(x) ? ((typeof loanFind === 'function' && loanFind(x.loanId)?.label) || (cat(x.category).name !== '未分類' ? cat(x.category).name : '') || '') : '';
+  const base = x => ({ kind: x.kind === 'income' ? 'income' : 'expense', tab: isLoanTx(x) ? (x.direction === 'payable' ? 'payable' : 'receivable') : x.kind === 'income' ? 'income' : 'expense', preset: loanPreset(x), category: x.category, account: x.account, project: x.project || '', person: x.person || '', merchant: x.merchant || '', name: x.name || '', note: x.note || '', rewards: x.rewards || [], cur: x.orig?.cur || '', invoiceNo: x.invoiceNo || '', invoiceCode: x.invoiceCode || '' });
   const g = t.id ? splitGroupOf(t) : [];
   if (g.length > 1) return g.map(x => ({ ...base(x), id: x.id, expr: String(x.orig ? x.orig.amount : entryBaseAmount(x)), fee: x.feeIncluded ? x.fee : 0, discount: x.feeIncluded ? x.discount : 0, conv: x.orig ? { auto: !!x.orig.auto, amount: entryBaseAmount(x) } : null, locked: isLoanTx(x) }));
   if (!Array.isArray(t.splits) || t.splits.length < 2) return null;

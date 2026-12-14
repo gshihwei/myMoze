@@ -64,7 +64,8 @@ function splitGroupSave(plan, old) {
 function splitGroupOf(t) { return t?.splitGroup ? (state.transactions || []).filter(x => x.splitGroup?.id === t.splitGroup.id).sort((a, b) => a.splitGroup.n - b.splitGroup.n) : []; }
 function splitGroupDetail(t) {
   const g = splitGroupOf(t); if (g.length < 2) return '';
-  const lab = x => `${esc(x.kind === 'loan' ? '代付' : cat(x.category).name)} ${acctMoney(x.amount, acct(x.account))} ${acctName(acct(x.account))}`;
+  const loanLab = x => (typeof loanFind === 'function' && loanFind(x.loanId)?.label) || (cat(x.category).name !== '未分類' ? cat(x.category).name : '') || '代付';
+  const lab = x => `${esc(x.kind === 'loan' ? loanLab(x) : cat(x.category).name)} ${acctMoney(x.amount, acct(x.account))} ${acctName(acct(x.account))}`;
   return txExtraBox(`拆帳 ${t.splitGroup.n} / ${t.splitGroup.total}`, g.map(x => x.id === t.id ? `<span>${lab(x)}（這筆）</span>` : txLink(x, lab(x))).join('<br>'), true);
 }
 // undefined = not a group; null = cancelled; otherwise the ids to delete. 代付 stays (handled on the 借還款 page).

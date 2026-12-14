@@ -7,7 +7,7 @@ import { svg, accountIcon, svgForAccount } from './icons.js';
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const PALETTE=['#e8c88c','#3f86e6','#9a63c9','#d4706e','#aaa88f','#e24c4c','#40648e','#d99ac9','#6f8f5e','#f5a623'];
   const COLOR={income:'#c9a35a',transfer:'#d98a3d',system:'#d98a3d',receivable:'#7dd8c6',payable:'#d05c82'};
-  let tab='expense',preset='',expr='',exprIn='',side='out',pick='out',inTouched=false,prevTab='expense',keepCat={},tfKeep=null,items=[],ci=0,oldIds=[],drill=null;
+  let tab='expense',preset='',expr='',exprIn='',side='out',pick='out',inTouched=false,prevTab='expense',keepCat={},tfKeep=null,items=[],ci=0,oldIds=[],drill=null,itemsBusy=false,itemsStep=false;
   const isTf=()=>tab==='transfer';
   const form=()=>$('txForm'),input=()=>$('amountInput');
   const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
@@ -205,52 +205,69 @@ import { svg, accountIcon, svgForAccount } from './icons.js';
     go,
     add(){
       if(isTf()){alert('多類別不能包含轉帳');return;}
-      if(!items.length)items=[snap()];else if(!items[ci].locked)items[ci]=snap();
+      if(!items.length){
+        const first=snap(),origId=oldIds[0]||(editId&&txById(editId)&&!isLoanTx(txById(editId))?editId:undefined);
+        if(origId){first.id=origId;if(!oldIds.includes(origId))oldIds=[origId];}
+        items=[first];
+      }else if(!items[ci].locked)items[ci]=snap();
       const b=items[ci];items.push({tab:b.locked?'expense':b.tab==='receivable'||b.tab==='payable'?'expense':b.tab,kind:b.kind||'expense',category:b.category,expr:'',account:b.account,project:b.project||'',person:b.person||'',merchant:b.merchant||'',name:'',cur:'',rewards:[]});
-      ci=items.length-1;loadItem(items[ci]);$('modalBg')?.classList.remove('item-locked');efPicked(false);for(const k of ['account','project'])if(f(k))f(k).dataset.userSet='1';efSync();
+      ci=items.length-1;loadItem(items[ci]);$('modalBg')?.classList.remove('item-locked');$('modalBg')?.classList.toggle('multi-items',items.length>1);efPicked(false);for(const k of ['account','project'])if(f(k))f(k).dataset.userSet='1';efSync();
     },
     remove(i){
       if(items.length<2||items[i]?.locked){if(items[i]?.locked)alert('應收應付款項請到借還款頁處理');return;}
-      items.splice(i,1);ci=Math.min(i,items.length-1);const one=items[ci];if(items.length===1&&!oldIds.length)items=[];loadItem(one);efPicked(true);efSync();
+      items.splice(i,1);ci=Math.min(i,items.length-1);const one=items[ci];if(items.length===1&&oldIds.length<=1&&!itemLoan(one))items=[];loadItem(one);$('modalBg')?.classList.toggle('multi-items',items.length>1);efPicked(true);efSync();
     },
     setAll(fn){if(!items[ci]?.locked)items[ci]=snap();items=items.map((x,i)=>x.locked?x:fn(x,i));loadItem(items[ci]);efSync();},
-    load(l){items=l;ci=0;oldIds=[];loadItem(items[0]);efPicked(true);},
+    load(l){items=l;ci=0;oldIds=[];loadItem(items[0]);$('modalBg')?.classList.toggle('multi-items',items.length>1);efPicked(true);},
     reset(t){
-      items=[];ci=0;oldIds=[];$('modalBg')?.classList.remove('item-locked');const l=itemsOfTx(t);if(!l)return;
-      items=l;oldIds=l.map(x=>x.id).filter(x=>x!==undefined);ci=Math.max(0,t.id?l.findIndex(x=>x.id===t.id):0);if(typeof splitRows!=='undefined')splitRows.innerHTML='';loadItem(items[ci]);$('modalBg')?.classList.toggle('item-locked',!!items[ci].locked);
+      items=[];ci=0;oldIds=t?.id&&!isLoanTx(t)?[t.id]:[];$('modalBg')?.classList.remove('item-locked','multi-items');const l=itemsOfTx(t);if(!l)return;
+      items=l;oldIds=l.map(x=>x.id).filter(x=>x!==undefined);ci=Math.max(0,t.id?l.findIndex(x=>x.id===t.id):0);if(typeof splitRows!=='undefined')splitRows.innerHTML='';loadItem(items[ci]);$('modalBg')?.classList.toggle('item-locked',!!items[ci].locked);$('modalBg')?.classList.toggle('multi-items',items.length>1);
     },
   };
   // Saves every item. Lines that only differ in category stay one record; otherwise each becomes a linked record (splitGroup).
   async function submitItems(){
+    if(itemsBusy)return;
     if(!items[ci].locked)items[ci]=snap();const ck=itemsCheck(items);if(ck.error){alert(ck.error);if(ck.i!==undefined)go(ck.i);return;}
     const el=form().elements;if(el.evType?.value!=='single'||el.depOn?.checked){alert('多類別不能同時設定週期、分期或訂金尾款');return;}
     const ev={preventDefault(){}},drop=async ids=>{for(const x of state.transactions.filter(x=>ids.includes(x.id)&&!isLoanTx(x))){adjust(x,-1);}state.transactions=state.transactions.filter(x=>!(ids.includes(x.id)&&!isLoanTx(x)));};
-    window.__itemsRun=true;window.__savedTx=null;
+    itemsBusy=true;window.__itemsRun=true;window.__savedTx=null;
     try{
-      if(items.length===1||itemsUniform(items)){
+      if(items.length===1&&items[0].locked){
+        const lx=txById(items[0].id);if(lx)delete lx.splitGroup;
+        await drop(oldIds.filter(x=>x!==items[0].id));
+      }else if((items.length===1&&!itemLoan(items[0]))||itemsUniform(items)){
         const keep=oldIds.find(x=>state.transactions.some(t=>t.id===x&&!isLoanTx(t))),sum=k=>Math.round(items.reduce((s,x)=>s+k(x),0)*1e4)/1e4,m={...items[0],name:items.find(x=>x.name)?.name||'',expr:String(sum(itemBase)),fee:sum(x=>Number(x.fee)||0),discount:sum(x=>Number(x.discount)||0)};
         editId=keep||null;loadItem(m);splitRows.innerHTML='';
         if(items.length>1){items.forEach(x=>addSplitRow({category:x.category,amount:itemBase(x)}));window.__splitNet=items.map(itemNet);}
-        await submitTx(ev);window.__splitNet=null;if(!window.__savedTx)return;
+        itemsStep=true;await submitTx(ev);window.__splitNet=null;if(!window.__savedTx)return;
         delete window.__savedTx.splitGroup;await drop(oldIds.filter(x=>x!==keep));
       }else{
         const gid=oldIds.length&&txById(oldIds[0])?.splitGroup?.id||crypto.randomUUID(),n=items.length,att=window.__attachDraft,done=[];
+        const oldBank=oldIds.map(txById).find(x=>x&&!isLoanTx(x)&&(x.bankId||x.bankIds?.length));
         for(let i=0;i<n;i++){
-          const it=items[i];if(it.locked){const x=txById(it.id);if(x)x.splitGroup={id:gid,n:i+1,total:n};continue;}
+          const it=items[i];if(it.locked){const x=txById(it.id);if(x){if(n>1)x.splitGroup={id:gid,n:i+1,total:n};else delete x.splitGroup;}continue;}
           window.__savedTx=null;window.__attachDraft=done.length?[]:att;loadItem(it);splitRows.innerHTML='';editId=it.id&&txById(it.id)&&!isLoanTx(txById(it.id))?it.id:null;
-          await submitTx(ev);const x=window.__savedTx;
-          if(!x){ci=i;window.__itemsRun=false;efSync();return;} // the failing line stays open; saved lines keep their ids and are updated next time
-          it.id=x.id;x.splitGroup={id:gid,n:i+1,total:n};done.push(x.id);if(!oldIds.includes(x.id))oldIds.push(x.id);
+          itemsStep=true;await submitTx(ev);const x=window.__savedTx;
+          if(!x){ci=i;efSync();return;} // the failing line stays open; saved lines keep their ids and are updated next time
+          it.id=x.id;if(n>1)x.splitGroup={id:gid,n:i+1,total:n};else delete x.splitGroup;done.push(x.id);if(!oldIds.includes(x.id))oldIds.push(x.id);
         }
-        const ids=items.map(x=>x.id);await drop(oldIds.filter(x=>!ids.includes(x)));
+        const ids=items.map(x=>x.id),dropped=oldIds.filter(x=>!ids.includes(x));
+        if(oldBank&&dropped.includes(oldBank.id)&&done.length){
+          const firstSaved=txById(done[0]);
+          if(firstSaved&&!firstSaved.bankId){if(oldBank.bankId)firstSaved.bankId=oldBank.bankId;if(oldBank.bankIds)firstSaved.bankIds=[...oldBank.bankIds];if(oldBank.bankSig)firstSaved.bankSig=oldBank.bankSig;}
+        }
+        await drop(dropped);
       }
-    }finally{window.__itemsRun=false;window.__splitNet=null;}
-    items=[];oldIds=[];await save();closeModals();render();
+    }finally{itemsBusy=false;itemsStep=false;window.__itemsRun=false;window.__splitNet=null;}
+    items=[];oldIds=[];$('modalBg')?.classList.remove('multi-items');await save();closeModals();render();
   }
   // ---- submit: 應收／應付 tabs create loans; everything else falls through to submitTx ----
   window.entryHandleSubmit=async function(fd){
-    if(items.length>1&&!window.__itemsRun){await submitItems();return true;}
-    if(items.length===1&&oldIds.length>1&&!window.__itemsRun){await submitItems();return true;}
+    if(itemsBusy){if(!itemsStep)return true;itemsStep=false;}
+    else{
+      if(items.length>1){await submitItems();return true;}
+      if(items.length===1&&(oldIds.length>1||(oldIds.length===1&&itemLoan(items[0])))){await submitItems();return true;}
+    }
     if(!isLoanTab())return false;
     const r=loanFromEntry({ev:window.__itemsRun?'single':fd.get('evType'),rec:efRecOptions(fd),inst:{n:fd.get('instCount'),startNo:fd.get('instStart'),rate:instOptsFromForm(fd).rate,method:instOptsFromForm(fd).method,grace:instOptsFromForm(fd).grace,next:fd.get('loanNext'),type:fd.get('loanInstType')},direction:tab,amount:fd.get('amount'),account:fd.get('account'),date:fd.get('date'),time:fd.get('time'),person:fd.get('person'),merchant:fd.get('merchant'),name:fd.get('name'),note:fd.get('note'),label:preset||(tab==='payable'?'借入':'借出'),existing:!!fd.get('loanExisting'),category:entryEnsureCategory(state,preset||(tab==='payable'?'借入':'借出'),tab).id});
     if(r.error){alert(r.error);return true;}
