@@ -50,7 +50,104 @@ function bankBalanceOf(a) {
 }
 function bankSt() { return window.__bank || (window.__bank = { tab: 'todo', link: null, bank: '', workerCfg: false }); }
 // ---- Cloudflare Worker one-click sync (Option A: user's own Worker + Cloudflare Queues) ----
-function bankWork() { return window.__bankWork || (window.__bankWork = { status: null, run: null, challenge: null, capBusy: false, busy: false, error: '', timer: null, doneCount: 0, dismissedRunId: '', ctbcApprove: false, ctbcMsg: '' }); }
+function bankWork() { return window.__bankWork || (window.__bankWork = { status: null, run: null, challenge: null, capBusy: false, busy: false, error: '', timer: null, doneCount: 0, dismissedRunId: '', ctbcApprove: false, ctbcMsg: '', traceOpen: false, obs: null }); }
+function bankFmtMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1000) return `${Math.round(n)}ms`;
+  if (n < 60000) return `${(n / 1000).toFixed(1)}s`;
+  const m = Math.floor(n / 60000), s = Math.round((n % 60000) / 1000);
+  return `${m}m${String(s).padStart(2, '0')}s`;
+}
+function bankObsEnsure(runId) {
+  const w = bankWork();
+  if (!runId) return w.obs;
+  if (!w.obs || w.obs.runId !== runId) w.obs = { runId, syncClickedAt: 0, pulledAt: 0, banks: {} };
+  return w.obs;
+}
+function bankObsBank(obs, bank) {
+  if (!obs || !bank) return null;
+  if (!obs.banks[bank]) obs.banks[bank] = {};
+  return obs.banks[bank];
+}
+function bankObsUpdate(run, challenge) {
+  if (!run?.id) return;
+  const obs = bankObsEnsure(run.id), nowMs = Date.now();
+  for (const k of run.banks || []) {
+    const it = run.items?.[k]; if (!it) continue;
+    const b = bankObsBank(obs, k);
+    if (it.state === 'running' && !b.firstRunningAt) b.firstRunningAt = nowMs;
+    if (it.phase === 'fetching' && !b.fetchingAt) b.fetchingAt = nowMs;
+    if (['done', 'error', 'skipped', 'paused', 'cancelled'].includes(it.state) && !b.finishedAt) b.finishedAt = nowMs;
+  }
+  if (challenge?.id && challenge?.bank) {
+    const b = bankObsBank(obs, challenge.bank);
+    if (!b.captchaShownAt) b.captchaShownAt = nowMs;
+    if (b.lastCapId !== challenge.id) { b.lastCapId = challenge.id; b.lastCapShownAt = nowMs; }
+  }
+}
+function bankFormatTraceText(run, obs, statusBanks) {
+  const lines = ['=== 帳小簿銀行同步耗時紀錄 ==='];
+  const entries = [];
+  if (run?.banks?.length) {
+    let browserSum = 0;
+    for (const k of run.banks) {
+      const it = run.items?.[k] || {};
+      if (it.timing?.browserMs > 0) browserSum += Number(it.timing.browserMs) || 0;
+      entries.push({ key: k, name: it.name || k, state: it.state || '', phase: it.phase || '', error: it.error || '', timing: it.timing || statusBanks?.[k]?.last?.timing || null });
+    }
+    const startTxt = run.startedAt ? bankAge(run.startedAt) : '';
+    lines.push(`批次：${startTxt || '—'}${browserSum > 0 ? `｜瀏覽器合計 ${bankFmtMs(browserSum)}` : ''}`);
+  } else if (statusBanks) {
+    for (const [k, info] of Object.entries(statusBanks)) {
+      if (!info?.last?.timing) continue;
+      entries.push({ key: k, name: info.name || k, state: info.last.ok ? 'done' : (info.last.skipped ? 'skipped' : 'error'), phase: '', error: info.last.error || '', timing: info.last.timing });
+    }
+  }
+  for (const e of entries) {
+    const tm = e.timing;
+    const parts = [`狀態 ${e.state || '—'}`];
+    if (tm?.totalMs != null) parts.push(`總耗時 ${bankFmtMs(tm.totalMs)}`);
+    if (tm?.workMs != null && tm.queueWaitMs > 0) parts.push(`執行 ${bankFmtMs(tm.workMs)}（排隊 ${bankFmtMs(tm.queueWaitMs)}）`);
+    if (tm?.browserMs > 0) parts.push(`瀏覽器 ${bankFmtMs(tm.browserMs)}${tm.browserLaunchMs != null ? `／啟動 ${bankFmtMs(tm.browserLaunchMs)}` : ''}`);
+    if (tm?.egressStats) {
+      const g = tm.egressStats;
+      parts.push(`代發 proxied=${g.proxied} cached=${g.cached} aborted=${g.aborted} failed=${g.failed}`);
+    }
+    lines.push('', `[${e.name}] ${parts.join('｜')}`);
+    if (e.error) lines.push(`  錯誤：${String(e.error).replace(/\s+/g, ' ').slice(0, 140)}`);
+    for (const ev of tm?.trace || []) {
+      const msTxt = `+${(Number(ev.ms || 0) / 1000).toFixed(1)}s`.padStart(6);
+      const dtTxt = `(+${(Number(ev.dt || 0) / 1000).toFixed(1)}s)`.padStart(8);
+      const stepTxt = String(ev.step || '').padEnd(18);
+      lines.push(`  ${ev.at || ''} ${msTxt} ${dtTxt}  ${stepTxt} ${ev.detail || ''}`.trimEnd());
+    }
+    const bo = obs && (!run?.id || obs.runId === run.id) ? obs.banks?.[e.key] : null;
+    if (bo) {
+      const op = [];
+      if (obs.syncClickedAt && bo.captchaShownAt) op.push(`送出→見圖 ${bankFmtMs(bo.captchaShownAt - obs.syncClickedAt)}`);
+      if (bo.captchaSubmittedAt && bo.fetchingAt && bo.fetchingAt >= bo.captchaSubmittedAt) op.push(`送圖→讀取中 ${bankFmtMs(bo.fetchingAt - bo.captchaSubmittedAt)}`);
+      if (obs.syncClickedAt && bo.finishedAt) op.push(`送出→App顯示完成 ${bankFmtMs(bo.finishedAt - obs.syncClickedAt)}`);
+      if (bo.finishedAt && obs.pulledAt && obs.pulledAt >= bo.finishedAt) op.push(`雲端拉回 ${bankFmtMs(obs.pulledAt - bo.finishedAt)}`);
+      if (op.length) lines.push(`  [App 觀測] ${op.join('｜')}`);
+    }
+  }
+  return lines.join('\n');
+}
+async function bankCopyText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* fallback below */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch { return false; }
+}
 function bankWorkerUrlClean(v) {
   const s = String(v || '').trim().replace(/\/+$/, '');
   if (!s) return '';
@@ -151,6 +248,7 @@ async function bankWorkerFetchStatus({ quiet = false, fromPoll = false } = {}) {
     w.status = data;
     w.run = data.run || null;
     w.challenge = data.challenge || null;
+    bankObsUpdate(w.run, w.challenge);
     if ((w.challenge?.id || '') !== prevCapId || !w.challenge) w.capBusy = false;
     w.error = '';
     const c = bankRunCounts(w.run);
@@ -166,6 +264,7 @@ async function bankWorkerFetchStatus({ quiet = false, fromPoll = false } = {}) {
       w.capBusy = false;
       if (prevActive && w.run) {
         await bankPull(false);
+        if (w.obs && w.obs.runId === w.run.id) w.obs.pulledAt = Date.now();
         const parts = [];
         if (c.done) parts.push(`${c.done} 家成功`);
         if (c.skipped) parts.push(`${c.skipped} 家已略過`);
@@ -190,12 +289,14 @@ async function bankChallengeReply(action, code) {
   if (action === 'submit' && !/^[0-9A-Za-z-]{1,16}$/.test(clean)) { toast('請輸入正確的驗證碼'); return; }
   w.capBusy = true; w.error = ''; renderBank();
   try {
+    const bo = bankObsBank(bankObsEnsure(ch.runId || w.run?.id), ch.bank);
+    if (bo && action === 'submit') bo.captchaSubmittedAt = Date.now();
     await bankWorkerCall('/challenge', { method: 'POST', contentType: 'application/json; charset=utf-8', body: JSON.stringify({ id: ch.id, action, code: clean }) });
     if (action === 'skip') toast(`已略過 ${ch.name}`);
     else if (action === 'refresh') toast('正在重新取得驗證碼圖片…');
     else if (action === 'email' || action === 'sms') toast(`正在寄送 ${action === 'sms' ? '簡訊' : 'Email'} 驗證碼…`);
     else toast('已送出驗證碼，等待銀行登入…');
-    setTimeout(() => bankWorkerFetchStatus({ quiet: true, fromPoll: true }), 1200);
+    setTimeout(() => bankWorkerFetchStatus({ quiet: true, fromPoll: true }), 500);
   } catch (e) {
     w.capBusy = false;
     toast(e?.message || String(e));
@@ -207,9 +308,14 @@ async function bankWorkerSync(bank = '') {
   if (w.busy) return;
   w.busy = true; w.error = ''; renderBank();
   try {
+    const clickedAt = Date.now();
     const q = bank ? `?bank=${encodeURIComponent(bank)}` : '';
     const res = await bankWorkerCall(`/sync${q}`, { method: 'POST' });
     w.run = res.run || null;
+    if (w.run?.id) {
+      const obs = bankObsEnsure(w.run.id);
+      if (!obs.syncClickedAt) obs.syncClickedAt = clickedAt;
+    }
     w.dismissedRunId = '';
     w.doneCount = bankRunCounts(w.run).done;
     if (res.alreadyRunning) toast('已有銀行同步正在進行中');
@@ -748,13 +854,13 @@ function bankChallengeHTML() {
   const busy = !!ch.submitting || !!w.capBusy;
   const tries = ch.attempt > 1 ? `（第 ${Number(ch.attempt)}/${Number(ch.maxAttempts) || 3} 次）` : '';
   if (ch.kind === 'otp_channel') {
-    return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請選擇雙重驗證方式</b><small>${esc(ch.hint || '請選擇接收驗證碼的方式（有效時間約 3 分鐘）')}</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-cap-action="email"${busy ? ' disabled' : ''}>寄送 Email 驗證碼</button><button type="button" class="ghost bank-adj" data-bank-cap-action="sms"${busy ? ' disabled' : ''}>寄送簡訊驗證碼</button><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
+    return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請選擇雙重驗證方式</b><small>${esc(ch.hint || '請選擇接收驗證碼的方式（有效時間約 2 分鐘）')}</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-cap-action="email"${busy ? ' disabled' : ''}>寄送 Email 驗證碼</button><button type="button" class="ghost bank-adj" data-bank-cap-action="sms"${busy ? ' disabled' : ''}>寄送簡訊驗證碼</button><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
   }
   if (ch.kind === 'otp') {
     return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請輸入雙重驗證碼${tries}</b><small>${esc(ch.hint || '請輸入收到的驗證碼')}</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-otp-row"><input id="bankCapIn" data-cap-id="${esc(ch.id)}" type="text" autocomplete="one-time-code" placeholder="輸入驗證碼（後 6 位數字）" aria-label="輸入雙重驗證碼"${busy ? ' disabled' : ''}><button type="button" class="primary bank-auto-btn" data-bank-cap-submit${busy ? ' disabled' : ''}>${busy ? '驗證中…' : '送出'}</button></div><div class="bank-err-acts"><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
   }
   if (!ch.imageDataUrl || !/^data:image\/(png|jpeg);base64,/.test(String(ch.imageDataUrl))) return '';
-  return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請輸入圖形驗證碼${tries}</b><small>由你親手輸入後送出，不會透過 AI 辨識（有效時間約 3 分鐘）</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-cap-preview"><img class="bank-cap-img" src="${esc(ch.imageDataUrl)}" alt="圖形驗證碼"><button type="button" class="ghost bank-adj" data-bank-cap-refresh${busy ? ' disabled' : ''}>換一張</button></div><div class="bank-otp-row"><input id="bankCapIn" data-cap-id="${esc(ch.id)}" type="text" autocomplete="off" autocapitalize="off" placeholder="輸入圖形驗證碼（${esc(ch.hint || '英數字')}）" aria-label="輸入圖形驗證碼"${busy ? ' disabled' : ''}><button type="button" class="primary bank-auto-btn" data-bank-cap-submit${busy ? ' disabled' : ''}>${busy ? '處理中…' : '送出'}</button></div><div class="bank-err-acts"><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
+  return `<div class="bank-run bank-cap-box"><div class="bank-run-head"><div><b>🔐 ${esc(ch.name || ch.bank)}・請輸入圖形驗證碼${tries}</b><small>由你親手輸入後送出，不會透過 AI 辨識（有效時間約 2 分鐘）</small></div></div>${ch.error ? `<div class="bank-err">${esc(ch.error)}</div>` : ''}<div class="bank-cap-preview"><img class="bank-cap-img" src="${esc(ch.imageDataUrl)}" alt="圖形驗證碼"><button type="button" class="ghost bank-adj" data-bank-cap-refresh${busy ? ' disabled' : ''}>換一張</button></div><div class="bank-otp-row"><input id="bankCapIn" data-cap-id="${esc(ch.id)}" type="text" autocomplete="off" autocapitalize="off" placeholder="輸入圖形驗證碼（${esc(ch.hint || '英數字')}）" aria-label="輸入圖形驗證碼"${busy ? ' disabled' : ''}><button type="button" class="primary bank-auto-btn" data-bank-cap-submit${busy ? ' disabled' : ''}>${busy ? '處理中…' : '送出'}</button></div><div class="bank-err-acts"><button type="button" class="ghost" data-bank-cap-skip${busy ? ' disabled' : ''}>略過這家</button></div></div>`;
 }
 function bankRunHTML() {
   const w = bankWork(), run = w.run, active = bankRunActive(run);
@@ -766,21 +872,32 @@ function bankRunHTML() {
   const errBox = w.error ? `<div class="bank-run"><div class="bank-err">${esc(w.error)}</div></div>` : '';
   if (!showRun) return capBox + ctbcBox + errBox;
   const c = bankRunCounts(run), pct = c.total ? Math.round((c.finished / c.total) * 100) : 0;
+  let totalBrowserMs = 0, hasTrace = false;
   const rows = (run.banks || []).map(k => {
     const it = run.items?.[k] || { name: k, state: 'queued', phase: 'queued' };
+    const tm = it.timing;
+    if (tm?.browserMs > 0) totalBrowserMs += Number(tm.browserMs) || 0;
+    if (tm?.trace?.length) hasTrace = true;
     const stCls = it.state === 'done' ? 'ok' : it.state === 'running' ? 'run' : it.state === 'paused' || it.state === 'error' ? 'err' : 'wait';
+    const timingNote = tm?.totalMs > 0
+      ? `<small class="bank-run-meta">耗時 ${esc(bankFmtMs(tm.totalMs))}${tm.browserMs > 0 ? `（瀏覽器 ${esc(bankFmtMs(tm.browserMs))}）` : ''}</small>`
+      : '';
     const note = (it.state === 'error' || it.state === 'paused' || it.phase === 'waiting_quota') && it.error ? `<small class="bank-run-err">${esc(it.error)}</small>` : '';
     const isPaused = it.state === 'paused' || !!w.status?.banks?.[k]?.paused;
     const rowActs = !active && !w.busy ? [
       isPaused ? `<button type="button" class="ghost bank-adj" data-bank-resume-sync="${esc(k)}">解除暫停並同步</button>` : `<button type="button" class="ghost bank-one-btn" data-bank-sync-one="${esc(k)}">單獨同步</button>`,
       k === 'ctbc' && (isPaused || it.needUser) ? '<button type="button" class="ghost bank-adj" data-bank-ctbc-approve>核准中信裝置</button>' : '',
     ].filter(Boolean).join(' ') : '';
-    return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(it.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(bankPhaseLabel(it))}</span></div>${note}${rowActs ? `<div class="bank-err-acts">${rowActs}</div>` : ''}</div>`;
+    return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(it.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(bankPhaseLabel(it))}</span></div>${timingNote}${note}${rowActs ? `<div class="bank-err-acts">${rowActs}</div>` : ''}</div>`;
   }).join('');
   const actBtn = active
     ? '<button type="button" class="ghost bank-adj" data-bank-cancel>停止</button>'
     : '<button type="button" class="ghost" data-bank-run-dismiss aria-label="關閉進度">關閉</button>';
-  return `${capBox}${ctbcBox}${errBox}<div class="bank-run"><div class="bank-run-head"><div><b>${active ? '正在同步銀行…' : '最近一次同步結果'}</b><small>進度 ${c.finished}/${c.total}（Cloudflare Queues 逐家執行）</small></div>${actBtn}</div><div class="bank-run-bar"><span style="width:${pct}%"></span></div><div class="bank-run-list">${rows}</div></div>`;
+  const traceHtml = hasTrace
+    ? `<div class="bank-err-acts"><button type="button" class="ghost bank-adj" data-bank-trace-toggle>${w.traceOpen ? '收合耗時紀錄' : '查看耗時紀錄'}</button><button type="button" class="ghost bank-adj" data-bank-trace-copy>複製耗時紀錄</button></div>${w.traceOpen ? `<pre class="bank-trace-pre">${esc(bankFormatTraceText(run, w.obs, w.status?.banks))}</pre>` : ''}`
+    : '';
+  const browserSumTxt = totalBrowserMs > 0 ? `・瀏覽器合計 ${bankFmtMs(totalBrowserMs)}` : '';
+  return `${capBox}${ctbcBox}${errBox}<div class="bank-run"><div class="bank-run-head"><div><b>${active ? '正在同步銀行…' : '最近一次同步結果'}</b><small>進度 ${c.finished}/${c.total}${esc(browserSumTxt)}（Cloudflare Queues 逐家執行）</small></div>${actBtn}</div><div class="bank-run-bar"><span style="width:${pct}%"></span></div><div class="bank-run-list">${rows}</div>${traceHtml}</div>`;
 }
 function bankWorkerSetupHTML() {
   const w = bankWork(), url = bankWorkerUrl(), tok = bankWorkerToken(), st = w.status;
@@ -792,7 +909,8 @@ function bankWorkerSetupHTML() {
     const info = bankMap[k] || { name: k };
     const isPaused = !!info.paused, last = info.last;
     const stCls = isPaused ? 'err' : last ? (last.ok ? 'ok' : 'err') : 'wait';
-    const stTxt = isPaused ? '已暫停' : last ? (last.ok ? `✓ ${last.accounts || 0} 帳戶・${last.tx || 0} 筆` : '上次失敗') : '尚未同步';
+    const dur = last?.timing?.totalMs > 0 ? `・${bankFmtMs(last.timing.totalMs)}` : '';
+    const stTxt = isPaused ? '已暫停' : last ? (last.ok ? `✓ ${last.accounts || 0} 帳戶・${last.tx || 0} 筆${dur}` : `上次失敗${dur}`) : '尚未同步';
     const acts = [
       isPaused
         ? `<button type="button" class="ghost bank-adj" data-bank-resume-sync="${esc(k)}"${running ? ' disabled' : ''}>解除暫停並同步</button>`
@@ -801,8 +919,9 @@ function bankWorkerSetupHTML() {
     ].filter(Boolean).join(' ');
     return `<div class="bank-run-row"><div class="bank-run-main"><b>${esc(info.name || k)}</b><span class="bank-run-pill ${stCls}">${esc(stTxt)}</span></div><div class="bank-err-acts">${acts}</div></div>`;
   }).join('');
+  const hasLastTrace = configured.some(k => bankMap[k]?.last?.timing?.trace?.length);
   const statusCard = st
-    ? `<div class="bank-where"><b>已連線到 Worker</b><small>已設定銀行（${configured.length} 家）：${configured.length ? esc(configured.map(k => bankMap[k]?.name || k).join('、')) : '尚未設定任何銀行 Secrets'}</small>${pausedList.length ? `<div class="bank-err">目前暫停：${esc(pausedList.map(([, v]) => v.name).join('、'))} <button type="button" class="ghost bank-adj" data-bank-resume="all">全部解除暫停</button></div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-sync-all${!configured.length || running ? ' disabled' : ''}>立即一鍵同步全部</button></div>${bankRows ? `<div class="bank-run-list bank-cfg-banks">${bankRows}</div>` : ''}</div>`
+    ? `<div class="bank-where"><b>已連線到 Worker</b><small>已設定銀行（${configured.length} 家）：${configured.length ? esc(configured.map(k => bankMap[k]?.name || k).join('、')) : '尚未設定任何銀行 Secrets'}</small>${pausedList.length ? `<div class="bank-err">目前暫停：${esc(pausedList.map(([, v]) => v.name).join('、'))} <button type="button" class="ghost bank-adj" data-bank-resume="all">全部解除暫停</button></div>` : ''}<div class="bank-worker-btns"><button type="button" class="primary bank-auto-btn" data-bank-sync-all${!configured.length || running ? ' disabled' : ''}>立即一鍵同步全部</button>${hasLastTrace ? '<button type="button" class="ghost bank-adj" data-bank-trace-copy-last>複製上次耗時紀錄</button>' : ''}</div>${bankRows ? `<div class="bank-run-list bank-cfg-banks">${bankRows}</div>` : ''}</div>`
     : '';
   return `<div class="recon-sheet">${sheetHead('雲端一鍵同步設定', '<button type="button" class="ghost" data-bank-worker-back>返回</button>')}<div class="recon-list notice-list"><div class="bank-setup">
     <p class="hint">連結你自己部署的 Cloudflare Worker（<code>bank-agent/worker</code>）。銀行帳密只存在你自己的 Cloudflare Secrets，帳小簿不會儲存銀行密碼。網址會隨「偏好同步」同步到你的手機與電腦。</p>
@@ -1102,6 +1221,9 @@ document.addEventListener('click', async e => {
   if ((b = c('[data-bank-sync-one]'))) { s.workerCfg = false; await bankWorkerSync(b.dataset.bankSyncOne); return; }
   if (c('[data-bank-cancel]')) { await bankWorkerCancel(); return; }
   if (c('[data-bank-run-dismiss]')) { const w = bankWork(); w.dismissedRunId = w.run?.id || ''; w.error = ''; renderBank(); return; }
+  if (c('[data-bank-trace-toggle]')) { const w = bankWork(); w.traceOpen = !w.traceOpen; renderBank(); return; }
+  if (c('[data-bank-trace-copy]')) { const w = bankWork(); const ok = await bankCopyText(bankFormatTraceText(w.run, w.obs, w.status?.banks)); toast(ok ? '已複製同步耗時紀錄' : '複製失敗，請改點「查看耗時紀錄」手動複製'); return; }
+  if (c('[data-bank-trace-copy-last]')) { const w = bankWork(); const ok = await bankCopyText(bankFormatTraceText(null, null, w.status?.banks)); toast(ok ? '已複製上次耗時紀錄' : '複製失敗'); return; }
   if ((b = c('[data-bank-resume]'))) { await bankWorkerResume(b.dataset.bankResume, false); return; }
   if ((b = c('[data-bank-resume-sync]'))) { s.workerCfg = false; await bankWorkerResume(b.dataset.bankResumeSync, true); return; }
   if (c('[data-bank-ctbc-approve]')) { s.workerCfg = false; await bankCtbcApproveStart(); return; }

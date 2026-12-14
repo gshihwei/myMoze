@@ -524,3 +524,228 @@ test('Worker 驗證碼錯誤重試前自動補回被銀行清空的密碼欄（�
   assert.equal(doLoginCalls, 2);
   assert.equal(pwRestored, 2, '每次送出前皆會檢查並補回被清空的密碼欄');
 });
+
+function fakeSyncStateNamespace(SyncState) {
+  const store = new Map();
+  const ctx = {
+    storage: {
+      get: async k => store.get(k),
+      put: async (k, v) => { store.set(k, v); },
+      delete: async k => { store.delete(k); },
+    },
+  };
+  const instance = new SyncState(ctx);
+  const stub = { fetch: req => instance.fetch(req) };
+  return {
+    store,
+    getByName: () => stub,
+    idFromName: () => 'default',
+    get: () => stub,
+  };
+}
+
+test('SyncState Durable Object：強一致即時喚醒驗證碼回覆與取消、不消耗 KV 寫入額度', async () => {
+  const { createWorker, SyncState } = await workerMod();
+  const { CHALLENGE_KEY, waitForUserReply } = await import(
+    pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'manual-login.mjs')).href
+  );
+  const kv = fakeKV(), queue = fakeQueue();
+  let kvWrites = 0;
+  const origPut = kv.put;
+  kv.put = async (k, v) => { kvWrites++; return origPut(k, v); };
+  const syncState = fakeSyncStateNamespace(SyncState);
+  const env = { STATE: kv, SYNC_STATE: syncState, SYNC_QUEUE: queue, ZXB_BANKS: 'fubon', ...allEightSecrets() };
+  const w = createWorker({ verifyJwt: async () => true, cloud: async () => ({}) });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+
+  // POST /sync writes run to SyncState DO, not KV
+  const rSync = await w.fetch(new Request('https://w.workers.dev/sync?bank=fubon', { method: 'POST', headers: auth }), env);
+  assert.equal(rSync.status, 202);
+  const { run } = await rSync.json();
+  assert.equal(kvWrites, 0, '即時 run 狀態寫入 SyncState DO，不消耗 KV 每日寫入額度');
+
+  // Put challenge into SyncState DO and start waiting for reply; submit from another "PoP" wakes up immediately
+  const ch = {
+    id: 'cap-do-1', runId: run.id, bank: 'fubon', name: '台北富邦銀行', kind: 'captcha',
+    hint: '6 位數字', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  await syncState.getByName('default').fetch(new Request('https://sync-state.internal/kv', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: CHALLENGE_KEY, value: JSON.stringify(ch), expirationTtl: 180 }),
+  }));
+
+  const t0 = Date.now();
+  const waitP = waitForUserReply(env, 'cap-do-1', { cancelKey: `cancel:${run.id}`, waitMs: 5000 });
+  setTimeout(() => {
+    void w.fetch(new Request('https://w.workers.dev/challenge', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ id: 'cap-do-1', action: 'submit', code: '888999' }),
+    }), env);
+  }, 30);
+  const reply = await waitP;
+  assert.deepEqual(reply, { action: 'submit', code: '888999' });
+  assert.ok(Date.now() - t0 < 1000, '透過 SyncState DO 長輪詢即時喚醒，無須等待 KV 60 秒快取');
+
+  // POST /cancel also wakes waitForUserReply immediately
+  const t1 = Date.now();
+  const waitCancelP = waitForUserReply(env, 'cap-do-2', { cancelKey: `cancel:${run.id}`, waitMs: 5000 });
+  setTimeout(() => {
+    void w.fetch(new Request('https://w.workers.dev/cancel', { method: 'POST', headers: auth }), env);
+  }, 30);
+  const cancelRes = await waitCancelP;
+  assert.equal(cancelRes.action, 'skip');
+  assert.equal(cancelRes.cancelled, true);
+  assert.ok(Date.now() - t1 < 1000, '按下停止後立即喚醒等待中的驗證碼流程以釋放瀏覽器');
+  assert.equal(kvWrites, 0);
+});
+
+test('Browser Run 每日額度止血與 20 秒冷卻保護：每日 10 分鐘用盡不重試並停止剩餘瀏覽器銀行（保留純 API 中信）；略過與取消重跑維持 20 秒冷卻', async () => {
+  const { createWorker, SyncState, BROWSER_CHAIN_DELAY_S, API_CHAIN_DELAY_S } = await workerMod();
+  const { isDailyBrowserQuotaError } = await import(
+    pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'browser.mjs')).href
+  );
+  assert.equal(isDailyBrowserQuotaError('429: Browser time limit exceeded for today'), true);
+  assert.equal(isDailyBrowserQuotaError('429 Too Many Requests'), false);
+
+  // 1) Daily quota exhausted fails fast without retrying, skips remaining browser banks, still runs pure-API ctbc
+  const kv = fakeKV(), queue = fakeQueue(), syncState = fakeSyncStateNamespace(SyncState);
+  const env = { STATE: kv, SYNC_STATE: syncState, SYNC_QUEUE: queue, ZXB_BANKS: 'sinopac,taishin,ctbc,fubon', ...allEightSecrets() };
+  let clock = Date.parse('2026-12-14T02:00:00Z');
+  const ran = [];
+  const w = createWorker({
+    verifyJwt: async () => true,
+    cloud: async () => ({ update: async () => ({}) }),
+    now: () => clock,
+    syncBank: async (_env, _supa, bank) => {
+      ran.push(bank);
+      if (bank === 'sinopac') {
+        return {
+          bank, at: new Date(clock).toISOString(), ok: false,
+          error: 'Cloudflare Browser Run 今日免費額度（10 分鐘）已用完',
+          errorCode: 'BROWSER_QUOTA_DAILY', needUser: false, paused: false, accounts: 0, tx: 0,
+        };
+      }
+      if (bank === 'taishin') {
+        return { bank, at: new Date(clock).toISOString(), ok: false, error: '已略過', errorCode: 'CAPTCHA_SKIPPED', skipped: true, needUser: true, paused: false, accounts: 0, tx: 0 };
+      }
+      return { bank, at: new Date(clock).toISOString(), ok: true, error: '', errorCode: '', needUser: false, paused: false, accounts: 1, tx: 2 };
+    },
+  });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+
+  // Directly deliver a custom-ordered run where sinopac hits daily quota before taishin, ctbc, fubon
+  const runId = 'quota-run-1';
+  const msg0 = { type: 'sync-bank', runId, index: 0, bank: 'sinopac', banks: ['sinopac', 'taishin', 'ctbc', 'fubon'], startedAt: new Date(clock).toISOString(), full: false, attempt: 0 };
+  await w.queue({ messages: [{ body: msg0, ack: () => {} }] }, env);
+  assert.equal(queue.sent.length, 1, '直接跳過剩餘瀏覽器銀行，只排入純 API 的 ctbc');
+  assert.equal(queue.sent[0].body.bank, 'ctbc');
+  assert.equal(queue.sent[0].opts.delaySeconds, API_CHAIN_DELAY_S);
+  const stMid = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  assert.equal(stMid.run.items.sinopac.state, 'error');
+  assert.equal(stMid.run.items.taishin.state, 'error');
+  assert.equal(stMid.run.items.fubon.state, 'error');
+  assert.equal(stMid.run.items.ctbc.state, 'queued');
+
+  // 2) Skipped browser bank (taishin) keeps 20s cooldown before next browser bank (fubon)
+  const queue2 = fakeQueue();
+  const env2 = { ...env, SYNC_QUEUE: queue2, SYNC_STATE: fakeSyncStateNamespace(SyncState) };
+  const msgSkip = { type: 'sync-bank', runId: 'skip-run-1', index: 0, bank: 'taishin', banks: ['taishin', 'fubon'], startedAt: new Date(clock).toISOString(), full: false, attempt: 0 };
+  await w.queue({ messages: [{ body: msgSkip, ack: () => {} }] }, env2);
+  assert.equal(queue2.sent.length, 1);
+  assert.equal(queue2.sent[0].body.bank, 'fubon');
+  assert.equal(queue2.sent[0].opts.delaySeconds, BROWSER_CHAIN_DELAY_S, '略過驗證碼已開過瀏覽器，必須維持 20 秒冷卻避免撞 429');
+
+  // 3) Re-sync right after a recent browser launch respects remaining 20s cooldown
+  const env3 = { ...env, SYNC_QUEUE: fakeQueue(), SYNC_STATE: fakeSyncStateNamespace(SyncState) };
+  await env3.SYNC_STATE.getByName('default').fetch(new Request('https://sync-state.internal/kv', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: 'browser:last-launch', value: String(clock - 6000), expirationTtl: 120 }),
+  }));
+  const rCool = await w.fetch(new Request('https://w.workers.dev/sync?bank=fubon', { method: 'POST', headers: auth }), env3);
+  assert.equal(rCool.status, 202);
+  assert.equal(env3.SYNC_QUEUE.sent[0].opts?.delaySeconds, 14, '距離上次開瀏覽器僅 6 秒，首則任務自動延後 14 秒避開 20 秒限流');
+});
+
+test('同步進度時間軸與耗時診斷：Worker 記錄各階段時間／瀏覽器耗時／代發統計並遮罩敏感數字；App 顯示耗時並可格式化複製', async () => {
+  const { createBankTrace, runWithTrace, currentTrace, sanitizeTraceDetail } = await import(
+    pathToFileURL(path.join(root, 'bank-agent', 'worker', 'src', 'trace.mjs')).href
+  );
+  const { createWorker, SyncState } = await workerMod();
+
+  // Sensitive ID / long account digits are masked in trace details
+  assert.equal(sanitizeTraceDetail('身分證 A123456789 帳號 00012345678901'), '身分證 [身分證已遮罩] 帳號 [號碼已遮罩]');
+
+  // createBankTrace + AsyncLocalStorage tracks queue wait, browser launch/close, egress stats and per-step dt
+  let t = Date.parse('2026-12-14T01:21:20.000Z');
+  const tr = createBankTrace({ bank: 'fubon', name: '台北富邦銀行', queuedAt: new Date(t - 800).toISOString(), now: () => t });
+  await runWithTrace(tr, async () => {
+    assert.equal(currentTrace(), tr);
+    t += 400; tr.mark('cloud_signin', '雲端帳號登入完成');
+    t += 100; tr.browserLaunching();
+    t += 3200; tr.browserLaunched();
+    t += 5000; tr.mark('captcha_sent', '已送出驗證碼圖（第 1 次）');
+    t += 8000; tr.mark('captcha_reply', '收到回覆：submit');
+    t += 12000; tr.browserClosed({ proxied: 18, cached: 24, aborted: 31, failed: 0 });
+  });
+  const sum = tr.summary({ finished: true });
+  assert.equal(sum.queueWaitMs, 800);
+  assert.equal(sum.browserLaunchMs, 3200);
+  assert.equal(sum.browserMs, 25000);
+  assert.deepEqual(sum.egressStats, { proxied: 18, cached: 24, aborted: 31, failed: 0 });
+  assert.ok(sum.trace.some(e => e.step === 'queued' && e.at === '09:21:19.200'));
+  assert.ok(sum.trace.some(e => e.step === 'browser_launch' && e.dt === 3200));
+
+  // Worker attaches timing to run.items[bank] through processQueueMessage and exposes via GET /status
+  const kv = fakeKV(), queue = fakeQueue(), syncState = fakeSyncStateNamespace(SyncState);
+  const env = { STATE: kv, SYNC_STATE: syncState, SYNC_QUEUE: queue, ZXB_BANKS: 'fubon', ...allEightSecrets() };
+  let clock = Date.parse('2026-12-14T02:00:00Z');
+  const w = createWorker({
+    verifyJwt: async () => true,
+    cloud: async () => ({ update: async () => ({}) }),
+    now: () => clock,
+    syncBank: async (_env, _supa, bank) => {
+      const cur = currentTrace();
+      clock += 1500; cur?.browserLaunching();
+      clock += 2500; cur?.browserLaunched();
+      clock += 6000; cur?.browserClosed({ proxied: 10, cached: 12, aborted: 5, failed: 0 });
+      return { bank, at: new Date(clock).toISOString(), ok: true, error: '', errorCode: '', needUser: false, paused: false, accounts: 2, tx: 9 };
+    },
+  });
+  const auth = { origin: 'https://gshihwei.github.io', authorization: 'Bearer jwt' };
+  const r = await w.fetch(new Request('https://w.workers.dev/sync?bank=fubon', { method: 'POST', headers: auth }), env);
+  assert.equal(r.status, 202);
+  clock += 1000;
+  await w.queue({ messages: [{ body: queue.sent[0].body, ack: () => {} }] }, env);
+  const st = await (await w.fetch(new Request('https://w.workers.dev/status', { headers: auth }), env)).json();
+  const itemTiming = st.run.items.fubon.timing;
+  assert.ok(itemTiming);
+  assert.equal(itemTiming.queueWaitMs, 1000);
+  assert.equal(itemTiming.browserMs, 6000);
+  assert.equal(itemTiming.egressStats.proxied, 10);
+
+  // Frontend formats trace text (including App observations) and renders timing + toggle/copy buttons
+  const b = bundle({ accounts: [], projects: [], budgets: [], loans: [], recurring: [], transactions: [], categories: [] });
+  b.run(`
+    window.MozeSync = { isLoggedIn: () => true };
+    window.__bankWork = {
+      status: { configured: ['fubon'], banks: { fubon: { name: '台北富邦銀行', configured: true, paused: false, last: { ok: true, accounts: 2, tx: 9, timing: ${JSON.stringify(itemTiming)} } } } },
+      run: ${JSON.stringify(st.run)},
+      challenge: null, capBusy: false, busy: false, error: '', timer: null, doneCount: 1, dismissedRunId: '', ctbcApprove: false, ctbcMsg: '', traceOpen: true,
+      obs: { runId: ${JSON.stringify(st.run.id)}, syncClickedAt: 1000, pulledAt: 13200, banks: { fubon: { captchaShownAt: 4200, captchaSubmittedAt: 9200, fetchingAt: 10500, finishedAt: 12500 } } },
+    };
+  `);
+  const runHtml = b.run('bankRunHTML()');
+  assert.match(runHtml, /瀏覽器合計 6\.0s/);
+  assert.match(runHtml, /data-bank-trace-toggle/);
+  assert.match(runHtml, /data-bank-trace-copy/);
+  assert.match(runHtml, /收合耗時紀錄/);
+  assert.match(runHtml, /proxied=10 cached=12/);
+  const txt = b.run('bankFormatTraceText(window.__bankWork.run, window.__bankWork.obs, window.__bankWork.status.banks)');
+  assert.match(txt, /=== 帳小簿銀行同步耗時紀錄 ===/);
+  assert.match(txt, /\[台北富邦銀行\]/);
+  assert.match(txt, /\[App 觀測\] 送出→見圖 3\.2s｜送圖→讀取中 1\.3s｜送出→App顯示完成 11\.5s｜雲端拉回 700ms/);
+});

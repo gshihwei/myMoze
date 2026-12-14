@@ -622,18 +622,24 @@ async function openContentPage(s, target) {
 // The home page in txnFrame lists every function page as a dispatcher link (with this session's ParamValue); it is gone once
 // another page opens, so all links are read once right after login.
 async function collectMenuHrefs(s) {
+  const targets = Object.values(PAGES);
+  const scan = async () => {
+    const main = s.page.mainFrame();
+    for (const f of [...s.page.frames().filter(f => f !== main), main]) {
+      const left = targets.filter(t => !s.menuHrefs.has(t.menuId)); if (!left.length) break;
+      const found = await f.evaluate(pageMenuHrefs, left.map(({ menuId, taskId }) => ({ menuId, taskId }))).catch(() => ({}));
+      for (const [menuId, href] of Object.entries(rec(found))) if (str(href).startsWith(`${ORIGIN}/B2C/dispatcher?`)) s.menuHrefs.set(menuId, href);
+    }
+  };
   const end = Date.now() + s.homeWaitMs;
   while (Date.now() < end) {
+    await scan();
+    if (s.menuHrefs.size >= targets.length) return;
     const home = s.page.frames().find(f => pathOf(f.url()) === HOME_PATH);
     if (home && (await home.evaluate(pageReady).catch(() => false))) break;
     await delay(s.pollMs);
   }
-  const main = s.page.mainFrame(), targets = Object.values(PAGES);
-  for (const f of [...s.page.frames().filter(f => f !== main), main]) {
-    const left = targets.filter(t => !s.menuHrefs.has(t.menuId)); if (!left.length) break;
-    const found = await f.evaluate(pageMenuHrefs, left.map(({ menuId, taskId }) => ({ menuId, taskId }))).catch(() => ({}));
-    for (const [menuId, href] of Object.entries(rec(found))) if (str(href).startsWith(`${ORIGIN}/B2C/dispatcher?`)) s.menuHrefs.set(menuId, href);
-  }
+  await scan();
 }
 const frameHtml = f => f.evaluate(pageHtml);
 
@@ -705,9 +711,11 @@ async function fetchFubon(s, now) {
       log(`${what}讀取失敗，已略過（${e instanceof BankError ? e.message : str(e?.name || 'Error')}）`); return undefined;
     }
   };
+  log('讀取存款總覽');
   const overview = await attempt('存款總覽', async () => { const f = await openContentPage(s, PAGES.depositOverview), html = await frameHtml(f); return { html, parsed: parseFubonDepositOverview(html) }; });
   const depositTransactions = [], twd = (overview?.parsed.accounts ?? []).filter(a => a.currency === 'TWD');
   if (twd.length) {
+    log(`讀取臺幣交易明細（${twd.length} 戶）`);
     let frame; const who = a => `臺幣帳戶末四碼 ${a.accountNo.slice(-4)}`;
     const selection = await attempt('臺幣交易明細', async () => {
       frame = await openContentPage(s, PAGES.depositTransactions);
@@ -732,10 +740,12 @@ async function fetchFubon(s, now) {
       if (pages) depositTransactions.push({ accountNo: account.accountNo, currency: 'TWD', pages });
     }
   }
+  log('讀取信用卡額度與繳款');
   const statusHtml = await attempt('信用卡額度與繳款', async () => frameHtml(await openContentPage(s, PAGES.cardStatus)));
   let noCard = false; if (statusHtml !== undefined) { try { noCard = parseFubonCardStatus(statusHtml).hasCreditCard === false; } catch { noCard = false; } }
   let card;
   if (noCard) { log('沒有信用卡，略過帳單與未出帳消費'); card = { hasCreditCard: false }; } else {
+    log('讀取信用卡帳單');
     const billHtmls = []; let billFrame;
     for (const period of s.full ? FULL_BILL_PERIODS : BILL_PERIODS) {
       let mismatch = false;
@@ -756,6 +766,7 @@ async function fetchFubon(s, now) {
       }
       billHtmls.push(html);
     }
+    log('讀取信用卡未出帳消費');
     const unbilledHtml = await attempt('信用卡未出帳消費', async () => frameHtml(await openContentPage(s, PAGES.cardUnbilled)));
     card = { hasCreditCard: true, statusHtml, billHtmls, unbilledHtml };
   }
@@ -804,6 +815,7 @@ export function createFubon({ log, onRaw, launch = launchBankBrowser, loginTimeo
         step(log, '登入成功，讀取存款與信用卡（請不要關閉視窗）');
         const s = { page, browser, log, full, menuHrefs: new Map(), pollMs, pageTimeoutMs, markerGraceMs, homeWaitMs };
         await collectMenuHrefs(s);
+        step(log, `選單就緒（找到 ${s.menuHrefs.size} 個功能連結）`);
         raw = maskIdentity(await fetchFubon(s, now), [cfg.userId]); // bank pages only: no ID, password or cookies
       } catch (e) {
         if (e?.needUser || e instanceof BankError) throw e;

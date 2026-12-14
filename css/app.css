@@ -928,6 +928,8 @@ html[data-framed] body::before{content:'為了安全，帳小簿不能在其他�
 .bank-run-pill{padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap}
 .bank-run-pill.wait{background:rgba(255,255,255,.1);color:var(--muted)}.bank-run-pill.run{background:#1d3550;color:#8cc4ff}.bank-run-pill.ok{background:#1d3a2a;color:#a9cf89}.bank-run-pill.err{background:#3a1f26;color:#f3c1cb}
 .bank-run-err{display:block;margin-top:3px;color:#f3c1cb;font-size:12px;line-height:1.4;white-space:pre-line}
+.bank-run-meta{display:block;margin-top:2px;color:var(--muted);font-size:11px}
+.bank-trace-pre{margin:8px 0 0;padding:8px 10px;border-radius:8px;background:#0d1a27;border:1px solid var(--line);color:#cfe0f0;font:11px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;user-select:text}
 .bank-worker-form{display:grid;gap:10px;margin:10px 0;padding:12px;border-radius:12px;background:#142638}
 .bank-wf{display:grid;gap:4px;font-size:13px;color:var(--muted)}.bank-wf input,.bank-otp-row input{background:#101f2e;border:1px solid #30485d;color:#eef4fa;border-radius:10px;padding:8px 12px;font:inherit;font-size:14px;outline:none;width:100%;box-sizing:border-box}.bank-wf input:focus,.bank-otp-row input:focus{border-color:var(--blue)}
 .bank-worker-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}

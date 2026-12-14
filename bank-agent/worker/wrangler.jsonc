@@ -14,13 +14,18 @@
 	"browser": {
 		"binding": "BROWSER"
 	},
-	// 台北富邦網銀會重設 Browser Run TLS 連線，改由 SQLite Durable Object（免費方案可用）代發 Worker fetch()，
-	// 讓每筆代發擁有獨立子請求額度，避免撞上免費方案單次 50 個對外子請求上限，並快取 .js/.css 靜態資源。
+	// 1) FubonEgress：台北富邦網銀會重設 Browser Run TLS 連線，由 SQLite DO 代發 Worker fetch() 並快取 .js/.css。
+	// 2) SyncState：強一致性 SQLite DO 存放即時同步進度、驗證碼挑戰與回覆（支援長輪詢即時喚醒），
+	//    徹底消除 Workers KV 60 秒邊緣快取／負快取造成的驗證碼卡頓與 Browser Run 每日 10 分鐘額度空燒。
 	"durable_objects": {
 		"bindings": [
 			{
 				"name": "FUBON_EGRESS",
 				"class_name": "FubonEgress"
+			},
+			{
+				"name": "SYNC_STATE",
+				"class_name": "SyncState"
 			}
 		]
 	},
@@ -29,6 +34,12 @@
 			"tag": "v1",
 			"new_sqlite_classes": [
 				"FubonEgress"
+			]
+		},
+		{
+			"tag": "v2",
+			"new_sqlite_classes": [
+				"SyncState"
 			]
 		}
 	],

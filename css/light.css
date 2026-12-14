@@ -738,6 +738,7 @@ html[data-theme="light"][data-framed] body::before{color:#171f26}
 :root[data-theme="light"] .bank-run-pill.ok{background:#f1f7f3;color:#62913b}
 :root[data-theme="light"] .bank-run-pill.err{background:#f6f1f2;color:#352024}
 :root[data-theme="light"] .bank-run-err{color:#352024}
+:root[data-theme="light"] .bank-trace-pre{background:#f5f7f9;color:#1d2831}
 :root[data-theme="light"] .bank-worker-form{background:#f2f5f7}
 :root[data-theme="light"] .bank-wf input,:root[data-theme="light"] .bank-otp-row input{background:#f4f6f8;border:1px solid #eaeff3;color:#141b22}
 :root[data-theme="light"] .bank-cap-box{border-color:#4d8fd6;background:#f1f3f6}

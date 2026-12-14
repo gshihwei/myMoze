@@ -5,19 +5,22 @@
 //   3. 支援「送出（submit）」、「換一張（refresh）」、「略過這家（skip）」；輸錯驗證碼會換新圖讓使用者重打（最多 3 次）。
 //   4. 任何帳密錯誤、鎖定訊息或不明畫面一律立刻停止並暫停該銀行；使用者略過或逾時則不暫停。
 import { NeedUserError } from '../../lib/util.mjs';
+import { createHotStore } from './sync-state.mjs';
+import { currentTrace } from './trace.mjs';
 
 export const CHALLENGE_KEY = 'challenge:current';
 export const challengeReplyKey = id => `challenge:reply:${id}`;
 
 const MAX_SUBMITS = 3;
 const MAX_REFRESHES = 8;
-const WAIT_USER_MS = 180_000;
+const WAIT_USER_MS = 120_000;
 const USER_POLL_MS = 2_000;
+const WAIT_SLICE_MS = 20_000;
 const READY_WAIT_MS = 15_000;
 const READY_POLL_MS = 400;
 const RESULT_WAIT_MS = 35_000;
 const RESULT_POLL_MS = 1_000;
-const CHALLENGE_TTL_S = 240;
+const CHALLENGE_TTL_S = 180;
 
 // 各銀行驗證碼欄位、圖片與登入按鈕選擇器（未命中時退回以名稱與距離尋找）。
 export const MANUAL_SPECS = {
@@ -172,14 +175,28 @@ async function fillCode(box, code) {
   }, code);
 }
 
-export async function waitForUserReply(env, id, { isCancelled, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS } = {}) {
+export async function waitForUserReply(env, id, { isCancelled, cancelKey = '', store, waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS } = {}) {
+  const hot = store || createHotStore(env);
   const key = challengeReplyKey(id);
   const deadline = Date.now() + waitMs;
+  if (typeof hot.wait === 'function') {
+    while (Date.now() < deadline) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const hit = await hot.wait(key, { cancelKey, consume: true, timeoutMs: Math.min(WAIT_SLICE_MS, left) }).catch(() => null);
+      if (hit?.key && cancelKey && hit.key === cancelKey) return { action: 'skip', cancelled: true };
+      if (hit?.key === key && hit.value) {
+        try { return JSON.parse(hit.value); } catch { return { action: 'skip' }; }
+      }
+      if (!cancelKey && await isCancelled?.()) return { action: 'skip', cancelled: true };
+    }
+    return { action: 'timeout' };
+  }
   let tick = 0;
   while (Date.now() < deadline) {
-    const raw = await env.STATE.get(key);
+    const raw = await hot.get(key);
     if (raw) {
-      await env.STATE.delete(key);
+      await hot.delete(key);
       try { return JSON.parse(raw); } catch { return { action: 'skip' }; }
     }
     if (tick++ % 2 === 0 && await isCancelled?.()) return { action: 'skip', cancelled: true };
@@ -319,19 +336,23 @@ async function submitCathayOtpInput(page, rawCode) {
   return { ok: true };
 }
 
-async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, log, waitMs, pollMs, resultWaitMs, resultPollMs }) {
+async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, cancelKey, store, log, waitMs, pollMs, resultWaitMs, resultPollMs }) {
+  const hot = store || createHotStore(env);
+  const tracer = currentTrace();
   let screen = await detectCathayOtpScreen(page);
   if (!screen) return null;
   if (!screen.hasInput && screen.hasSend) {
     const chId = crypto.randomUUID();
-    await env.STATE.put(CHALLENGE_KEY, JSON.stringify({
+    await hot.put(CHALLENGE_KEY, JSON.stringify({
       id: chId, runId, bank: 'cathay', name: '國泰世華銀行', kind: 'otp_channel',
       hint: '請選擇 Email 或簡訊接收雙重驗證碼', error: '', attempt: 1, maxAttempts: MAX_SUBMITS, submitting: false,
       expiresAt: new Date(Date.now() + waitMs).toISOString(),
     }), { expirationTtl: CHALLENGE_TTL_S });
+    tracer?.mark('otp_channel_sent', '等待選擇 Email／簡訊驗證');
     await onPhase?.('waiting_captcha');
     log?.('國泰世華銀行：需要雙重驗證，等待使用者選擇 Email 或簡訊寄送驗證碼…');
-    const choice = await waitForUserReply(env, chId, { isCancelled, waitMs, pollMs });
+    const choice = await waitForUserReply(env, chId, { isCancelled, cancelKey, store: hot, waitMs, pollMs });
+    tracer?.mark('otp_channel_reply', `使用者選擇 ${choice.action}`);
     if (choice.action === 'timeout') throw new NeedUserError('國泰世華銀行等待選擇驗證方式逾時，下次需要時再重新同步即可。', 'CAPTCHA_TIMEOUT');
     if (choice.action === 'skip') throw new NeedUserError('已略過國泰世華銀行的雙重驗證。', 'CAPTCHA_SKIPPED');
     const channel = choice.action === 'sms' ? 'sms' : 'email';
@@ -346,14 +367,16 @@ async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancell
     const hintText = screen?.hint
       ? `${sanitizeNotice([screen.hint])}，請輸入後 6 位數字（英文前綴可省略）`
       : '請輸入收到的簡訊／Email 驗證碼後 6 位數字（英文前綴可省略）';
-    await env.STATE.put(CHALLENGE_KEY, JSON.stringify({
+    await hot.put(CHALLENGE_KEY, JSON.stringify({
       id, runId, bank: 'cathay', name: '國泰世華銀行', kind: 'otp',
       hint: hintText, error: otpError, attempt: tries + 1, maxAttempts: MAX_SUBMITS, submitting: false,
       expiresAt: new Date(Date.now() + waitMs).toISOString(),
     }), { expirationTtl: CHALLENGE_TTL_S });
+    tracer?.mark('otp_sent', `第 ${tries + 1} 次等待輸入雙重驗證碼`);
     await onPhase?.('waiting_captcha');
     log?.(`國泰世華銀行：等待使用者輸入雙重驗證碼（${hintText}）…`);
-    const reply = await waitForUserReply(env, id, { isCancelled, waitMs, pollMs });
+    const reply = await waitForUserReply(env, id, { isCancelled, cancelKey, store: hot, waitMs, pollMs });
+    tracer?.mark('otp_reply', `收到回覆 ${reply.action}`);
     if (reply.action === 'timeout') throw new NeedUserError('國泰世華銀行等待輸入驗證碼逾時，下次需要時再重新同步即可。', 'CAPTCHA_TIMEOUT');
     if (reply.action === 'skip') throw new NeedUserError('已略過國泰世華銀行的雙重驗證。', 'CAPTCHA_SKIPPED');
     await onPhase?.('verifying');
@@ -364,6 +387,7 @@ async function handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancell
       await dismissCathayPasswordNotice(page);
       const ok = await Promise.resolve().then(check).catch(() => undefined);
       if (ok) {
+        tracer?.mark('login_ok', '雙重驗證登入完成');
         log?.(`國泰世華銀行：雙重驗證登入完成（目前頁面：${safeUrlPath(page.url?.())}）`);
         await onPhase?.('fetching');
         return ok;
@@ -407,8 +431,9 @@ async function waitForLoginElements(page, target, spec, bank, { readyWaitMs = RE
   }
 }
 
-export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, log, password = '', waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
+export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, cancelKey = '', store, log, password = '', waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
   const spec = MANUAL_SPECS[bank];
+  const hot = store || createHotStore(env);
   return async ({ page, target = page, check, filled = true }) => {
     if (!filled) throw stop(spec, '找不到完整的登入欄位');
     const dialogs = [];
@@ -426,6 +451,8 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
         const ready = await waitForLoginElements(page, activeTarget, spec, bank, { readyWaitMs, readyPollMs });
         activeTarget = ready.target || activeTarget;
         const found = ready.found;
+        const tracer = currentTrace();
+        if (submits === 0 && refreshes === 0) tracer?.mark('login_form_ready', '登入表單就緒');
         if (!found.button && bank !== 'cathay') {
           if (found.labels?.length) log?.(`${spec.name}：畫面按鈕清單：${found.labels.join('、')}`);
           const detailParts = [
@@ -465,11 +492,13 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
             submitting: false,
             expiresAt: new Date(Date.now() + waitMs).toISOString(),
           };
-          await env.STATE.put(CHALLENGE_KEY, JSON.stringify(challenge), { expirationTtl: CHALLENGE_TTL_S });
+          await hot.put(CHALLENGE_KEY, JSON.stringify(challenge), { expirationTtl: CHALLENGE_TTL_S });
+          tracer?.mark('captcha_sent', `已送出驗證碼圖（第 ${submits + 1} 次）`);
           await onPhase?.('waiting_captcha');
           log?.(`${spec.name}：已傳送驗證碼圖片至帳小簿，等待使用者輸入（最多 ${Math.round(waitMs / 1000)} 秒）…`);
 
-          const reply = await waitForUserReply(env, id, { isCancelled, waitMs, pollMs });
+          const reply = await waitForUserReply(env, id, { isCancelled, cancelKey, store: hot, waitMs, pollMs });
+          tracer?.mark('captcha_reply', `收到回覆：${reply.cancelled ? 'cancelled' : reply.action}`);
           if (reply.action === 'timeout') {
             throw new NeedUserError(`${spec.name}等待輸入驗證碼逾時，下次需要時再重新同步即可。`, 'CAPTCHA_TIMEOUT');
           }
@@ -496,7 +525,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
             lastError = '請輸入有效的驗證碼';
             continue;
           }
-          await env.STATE.put(CHALLENGE_KEY, JSON.stringify({ ...challenge, submitting: true, error: '' }), { expirationTtl: 60 });
+          await hot.put(CHALLENGE_KEY, JSON.stringify({ ...challenge, submitting: true, error: '' }), { expirationTtl: 60 });
           await onPhase?.('verifying');
           const box = await activeTarget.$('[data-zxb="code"]');
           await fillCode(box, code);
@@ -556,6 +585,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           await (await activeTarget.$('[data-zxb="button"]')).click();
         }
         submits++;
+        tracer?.mark('login_submitted', `已送出登入（第 ${submits} 次）`);
         await Promise.race([nav || Promise.resolve(), sleep(1500)]);
 
         let wrong = false;
@@ -565,7 +595,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           await sleep(resultPollMs);
           if (bank === 'cathay') {
             await dismissCathayPasswordNotice(page);
-            const otpOk = await handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, log, waitMs, pollMs, resultWaitMs, resultPollMs });
+            const otpOk = await handleCathayOtpFlow(env, page, check, { runId, onPhase, isCancelled, cancelKey, store: hot, log, waitMs, pollMs, resultWaitMs, resultPollMs });
             if (otpOk) return otpOk;
           }
           let ok = await Promise.resolve().then(check).catch(() => undefined);
@@ -573,6 +603,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
             if (await isSinopacPostLoginDone(page)) ok = true;
           }
           if (ok) {
+            tracer?.mark('login_ok', '登入完成');
             log?.(`${spec.name}：登入完成（目前頁面：${safeUrlPath(page.url?.())}）`);
             await onPhase?.('fetching');
             return ok;
@@ -605,7 +636,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
       throw stop(spec, `登入頁面和預期的不一樣（${String(e?.name || 'Error')}）`);
     } finally {
       page.off?.('dialog', onDialog);
-      await env.STATE.delete(CHALLENGE_KEY).catch(() => undefined);
+      await hot.delete(CHALLENGE_KEY).catch(() => undefined);
     }
   };
 }
