@@ -2,13 +2,19 @@
 // 台北富邦網銀（ebank.taipeifubon.com.tw）會重設 Cloudflare Browser Run 出口的 TLS 連線（net::ERR_CONNECTION_RESET），
 // 但接受 Cloudflare Worker fetch()。因此在瀏覽器端以 CDP Fetch 攔截請求，改由 Worker fetch() 代發並把狀態碼、
 // 標頭（含多筆 Set-Cookie）與內容以原生 Buffer base64 回填給瀏覽器；其他網站與非驗證碼圖片／字型／媒體一律中止。
+// 永豐行動網銀（m.sinopac.com）有相同的連線重設，共用這條通道；各銀行只能連到 EGRESS_SITES 裡自己的網域。
 // Ported from ALL SET / 不用記帳 (github.com/TedLin1993/all-set-tw, MIT License, apps/worker/src/sources/fubon/egress.ts).
 
 export const FUBON_EGRESS_ORIGIN = 'https://ebank.taipeifubon.com.tw';
 export const FUBON_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 const FUBON_HOST = new URL(FUBON_EGRESS_ORIGIN).hostname;
-const CAPTCHA_PATH = '/B2C/captchaImage';
+// 可代發的銀行：網域與唯一放行的圖片（驗證碼）路徑。
+export const EGRESS_SITES = {
+  fubon: { name: '台北富邦', host: FUBON_HOST, captchaPath: '/B2C/captchaImage' },
+  sinopac: { name: '永豐', host: 'm.sinopac.com', captchaPath: '/Share/OnlineService/ValidateNumber.ashx' },
+};
+const EGRESS_HOSTS = new Set(Object.values(EGRESS_SITES).map(s => s.host));
 const CLICK_TRACKING_PATH = '/B2C/click';
 const PROXIED_TYPES = new Set(['document', 'script', 'xhr', 'fetch', 'stylesheet']);
 const ALLOWED_METHODS = new Set(['GET', 'POST']);
@@ -32,11 +38,11 @@ const DO_UNSTORED_HEADERS = new Set([
 const staticCache = new Map();
 let staticCacheBytes = 0;
 
-export function isFubonEgressUrl(value) {
+export function isEgressUrl(value) {
   try {
     const url = new URL(value);
     return url.protocol === 'https:'
-      && url.hostname === FUBON_HOST
+      && EGRESS_HOSTS.has(url.hostname)
       && (url.port === '' || url.port === '443')
       && url.username === ''
       && url.password === '';
@@ -84,9 +90,9 @@ export function createFubonStaticCache(storage, now = Date.now) {
   };
 }
 
-/** Durable Object 內代發台北富邦網銀 GET／POST 請求；每個 DO 請求擁有獨立對外子請求額度，不受免費方案單次 50 上限卡住。 */
+/** Durable Object 內代發台北富邦／永豐網銀 GET／POST 請求；每個 DO 請求擁有獨立對外子請求額度，不受免費方案單次 50 上限卡住。 */
 export async function proxyFubonEgress(request, outbound = fetch, cache) {
-  if (!ALLOWED_METHODS.has(String(request.method || '').toUpperCase()) || !isFubonEgressUrl(request.url)) {
+  if (!ALLOWED_METHODS.has(String(request.method || '').toUpperCase()) || !isEgressUrl(request.url)) {
     return new Response(null, { status: 403 });
   }
   const cacheable = Boolean(cache && request.method === 'GET' && /\.(?:js|css)$/i.test(new URL(request.url).pathname));
@@ -118,22 +124,22 @@ export class FubonEgress {
   }
 }
 
-export function createFubonEgressFetcher(namespace) {
+export function createFubonEgressFetcher(namespace, bank = 'fubon') {
   const stub = typeof namespace.getByName === 'function'
-    ? namespace.getByName('fubon', { locationHint: 'apac' })
-    : namespace.get(namespace.idFromName('fubon'), { locationHint: 'apac' });
+    ? namespace.getByName(bank, { locationHint: 'apac' })
+    : namespace.get(namespace.idFromName(bank), { locationHint: 'apac' });
   return request => stub.fetch(request);
 }
 
-export function classifyFubonRequest(url, resourceType, method) {
+export function classifyFubonRequest(url, resourceType, method, site = EGRESS_SITES.fubon) {
   let parsed;
   try { parsed = new URL(url); } catch { return 'abort'; }
-  if (parsed.protocol !== 'https:' || parsed.hostname !== FUBON_HOST || (parsed.port !== '' && parsed.port !== '443')) {
+  if (parsed.protocol !== 'https:' || parsed.hostname !== site.host || (parsed.port !== '' && parsed.port !== '443')) {
     return 'abort';
   }
   if (!ALLOWED_METHODS.has(String(method || '').toUpperCase())) return 'abort';
   const type = String(resourceType || '').toLowerCase();
-  if (type === 'image') return parsed.pathname === CAPTCHA_PATH ? 'proxy' : 'abort';
+  if (type === 'image') return parsed.pathname === site.captchaPath ? 'proxy' : 'abort';
   return PROXIED_TYPES.has(type) ? 'proxy' : 'abort';
 }
 
@@ -207,11 +213,12 @@ export function clearFubonStaticCache() {
   staticCacheBytes = 0;
 }
 
-export async function enableFubonEgress(page, outbound = fetch) {
+export async function enableFubonEgress(page, outbound = fetch, bank = 'fubon') {
+  const site = EGRESS_SITES[bank];
   const stats = { proxied: 0, cached: 0, aborted: 0, failed: 0 };
   const session = await page.createCDPSession();
   session.on('Fetch.requestPaused', event => {
-    void handlePaused(session, event, outbound, stats);
+    void handlePaused(session, event, outbound, stats, site);
   });
   await session.send('Fetch.enable', {
     patterns: [{ urlPattern: '*', requestStage: 'Request' }],
@@ -219,7 +226,7 @@ export async function enableFubonEgress(page, outbound = fetch) {
   return stats;
 }
 
-async function handlePaused(session, event, outbound, stats) {
+async function handlePaused(session, event, outbound, stats, site) {
   const { requestId, request } = event;
   const url = request.url;
   const method = String(request.method || 'GET').toUpperCase();
@@ -234,7 +241,7 @@ async function handlePaused(session, event, outbound, stats) {
     await session.send('Fetch.fulfillRequest', { requestId, responseCode: 204 }).catch(() => undefined);
     return;
   }
-  if (classifyFubonRequest(url, type, method) === 'abort') {
+  if (classifyFubonRequest(url, type, method, site) === 'abort') {
     stats.aborted++;
     await session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => undefined);
     return;
@@ -280,9 +287,10 @@ async function handlePaused(session, event, outbound, stats) {
       responseHeaders: headers,
       body,
     });
-  } catch {
+  } catch (e) {
     if (!fulfilled) {
       stats.failed++;
+      console.log(`${site.name}代發失敗：${method} ${new URL(url).pathname}（${String(e?.message || e).slice(0, 120)}）`);
       await session.send('Fetch.failRequest', { requestId, errorReason: 'ConnectionFailed' }).catch(() => undefined);
     }
   }

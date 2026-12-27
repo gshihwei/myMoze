@@ -3,7 +3,7 @@
 // (no profile, no stored cookies); close() ends the session at once instead of waiting for keep_alive.
 import puppeteer from '@cloudflare/puppeteer';
 import { BankError } from '../../lib/util.mjs';
-import { createFubonEgressFetcher, enableFubonEgress, FUBON_USER_AGENT } from './fubon-egress.mjs';
+import { createFubonEgressFetcher, EGRESS_SITES, enableFubonEgress, FUBON_USER_AGENT } from './fubon-egress.mjs';
 import { createHotStore, LAST_BROWSER_LAUNCH_KEY } from './sync-state.mjs';
 import { currentTrace } from './trace.mjs';
 
@@ -55,7 +55,7 @@ export function browserRunLauncher(env) {
     const close = async () => {
       if (closed) return;
       closed = true;
-      if (egressStats) console.log(`台北富邦代發統計：${JSON.stringify(egressStats)}`);
+      if (egressStats) console.log(`${EGRESS_SITES[name].name}代發統計：${JSON.stringify(egressStats)}`);
       await browser.close().catch(() => undefined);
       tracer?.browserClosed(egressStats);
     };
@@ -67,8 +67,10 @@ export function browserRunLauncher(env) {
         if (!userAgent) await page.setUserAgent(FUBON_USER_AGENT);
         // 富邦檢核「起迄日不可晚於今日」採瀏覽器時區；Browser Run 預設 UTC，台灣 00:00–08:00 會誤判。
         await page.emulateTimezone?.('Asia/Taipei').catch(() => undefined);
-        // 富邦會重設 Browser Run 出口的 TLS 連線（net::ERR_CONNECTION_RESET），改以 CDP Fetch + FubonEgress DO 代發。
-        egressStats = await enableFubonEgress(page, env?.FUBON_EGRESS ? createFubonEgressFetcher(env.FUBON_EGRESS) : fetch);
+      }
+      // 富邦與永豐會重設 Browser Run 出口的 TLS 連線（net::ERR_CONNECTION_RESET），改以 CDP Fetch + FubonEgress DO 代發。
+      if (EGRESS_SITES[name]) {
+        egressStats = await enableFubonEgress(page, env?.FUBON_EGRESS ? createFubonEgressFetcher(env.FUBON_EGRESS, name) : fetch, name);
       }
       return { browser, page, close };
     } catch (e) { await close(); throw e; }

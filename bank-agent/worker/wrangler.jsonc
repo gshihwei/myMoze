@@ -14,7 +14,7 @@
 	"browser": {
 		"binding": "BROWSER"
 	},
-	// 1) FubonEgress：台北富邦網銀會重設 Browser Run TLS 連線，由 SQLite DO 代發 Worker fetch() 並快取 .js/.css。
+	// 1) FubonEgress：台北富邦與永豐網銀會重設 Browser Run TLS 連線，由 SQLite DO 代發 Worker fetch() 並快取 .js/.css。
 	// 2) SyncState：強一致性 SQLite DO 存放即時同步進度、驗證碼挑戰與回覆（支援長輪詢即時喚醒），
 	//    徹底消除 Workers KV 60 秒邊緣快取／負快取造成的驗證碼卡頓與 Browser Run 每日 10 分鐘額度空燒。
 	"durable_objects": {

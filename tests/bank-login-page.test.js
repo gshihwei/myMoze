@@ -71,3 +71,25 @@ test('Worker：已暫停的銀行再同步時保留當時的原因；舊版只�
     assert.equal(m.get('paused:fubon'), raw);
   }
 });
+
+test('Worker 永豐代發通道：只放行 m.sinopac.com 必要資源與驗證碼圖，並帶上 Cookie、回填 Set-Cookie', async () => {
+  const eg = await mod('worker/src/fubon-egress.mjs'), host = 'https://m.sinopac.com', site = eg.EGRESS_SITES.sinopac;
+  const kind = (u, type, method = 'GET') => eg.classifyFubonRequest(u, type, method, site);
+  assert.equal(kind(host + '/m/member/login/m_login.aspx', 'Document'), 'proxy');
+  assert.equal(kind(host + '/ws/member/login/ws_loginflag.ashx', 'XHR', 'POST'), 'proxy');
+  assert.equal(kind(host + '/Share/OnlineService/ValidateNumber.ashx?1', 'Image'), 'proxy');
+  assert.equal(kind(host + '/img/banner.png', 'Image'), 'abort');
+  assert.equal(kind('https://ebank.taipeifubon.com.tw/B2C/a.js', 'Script'), 'abort', '永豐分頁不能連到富邦');
+  assert.equal((await eg.proxyFubonEgress(new Request('https://m.sinopac.com.evil.example/'), async () => new Response('x'))).status, 403);
+
+  const sent = [], got = []; let paused;
+  const session = { on: (n, fn) => { paused = fn; }, send: async (method, p) => { sent.push({ method, p }); return method === 'Network.getCookies' ? { cookies: [{ name: 'sid', value: '1', path: '/' }] } : {}; } };
+  const outbound = createdFor => async req => { got.push([createdFor, req.method, req.url, req.headers.get('cookie'), await req.text()]); return new Response('ok', { headers: { 'set-cookie': 'a=b; Path=/' } }); };
+  const names = [], ns = { getByName: n => { names.push(n); return { fetch: outbound(n) }; } };
+  const stats = await eg.enableFubonEgress({ createCDPSession: async () => session }, eg.createFubonEgressFetcher(ns, 'sinopac'), 'sinopac');
+  paused({ requestId: 'r1', resourceType: 'XHR', request: { url: host + '/ws/x.ashx', method: 'POST', headers: {}, postData: 'q=1' } });
+  for (let i = 0; i < 50 && !sent.some(s => s.method === 'Fetch.fulfillRequest'); i++) await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual([names, got], [['sinopac'], [['sinopac', 'POST', host + '/ws/x.ashx', 'sid=1', 'q=1']]]);
+  const done = sent.find(s => s.method === 'Fetch.fulfillRequest').p;
+  assert.ok(done.responseHeaders.some(h => h.name === 'set-cookie' && h.value === 'a=b; Path=/')); assert.equal(stats.proxied, 1);
+});
