@@ -49,6 +49,22 @@ test('分卡對應時，沒有卡號的繳款屬於主帳戶：不算帳戶未�
   b.run("bankApply(bankItemById('esun:d1'))"); assert.equal(kinds(b).p1, 'done', '銀行那筆入帳成轉到這張卡後仍對得上'); assert.equal(b.J("state.transactions.at(-1).toAccount"), 'cardA');
   b.run("acct('cash').type='card';acct('cash').bankLink='esun:card'"); assert.equal(kinds(b).p2, 'todo', '整戶已對應時照舊');
 });
+test('沒有卡號的明細依名稱歸到唯一相符的卡；分不出來、只寫銀行名稱或繳款的留在主帳戶', () => {
+  const link = c => ({ type: 'card', balance: 0, bankLink: 'esun:card:' + c, bankFrom: '2026-01-01' }), accts = [{ id: 'jp', name: 'J Point', ...link('0935') }, { id: 'op', name: 'Open Possible 虛擬', ...link('3419') }];
+  const c = (id, amount, desc, o) => row(id, '2026-09-18', amount, { acct: 'esun:card', desc, ...o });
+  const f = feed([c('r', 15, 'OPEN POSSIBLE聯名卡現金回饋退款'), c('j', 8, 'Ｊ　ＰＯＩＮＴ卡回饋'), c('x', 5, '玉山信用卡現金回饋'), c('p', 900, 'Open Possible 自動轉帳扣繳'), c('n', -70, 'OPEN POSSIBLE 商店', { card: '0935' })]);
+  f.bank.accounts[1].name = '玉山信用卡（末四碼 0935）';
+  const make = a => bundle(base([], JSON.parse(JSON.stringify(f)), a)), to = b => b.J('Object.fromEntries(bankItems().map(i=>[i.x.id.slice(5),i.a?.id??null]))');
+  const b = make(accts); assert.deepEqual(to(b), { r: 'op', j: 'jp', x: null, p: null, n: 'jp' }, '有卡號的只看卡號');
+  assert.deepEqual(b.J('bankTodo(bankItems()).map(i=>i.x.id.slice(5))'), ['r', 'j', 'n']);
+  const h = b.run('bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[1])'); assert.match(h, /用於 1 筆未標示卡號/); assert.match(h, /末四碼 3419<\/b><small>1 筆明細/); assert.match(h, /末四碼 0935<\/b><small>2 筆明細/);
+  const from = (x, id) => x.J(`bankRowFrom(bankItemById('esun:${id}'))`), none = make([]);
+  assert.equal(from(b, 'x'), '玉山信用卡　主帳戶（無卡號）', '不顯示整戶名稱裡的卡號'); assert.match(b.run("bankViewHTML({tab:'out'})[1]"), /・玉山信用卡　主帳戶（無卡號）<\/small>/);
+  assert.equal(from(none, 'x'), '玉山信用卡（無卡號）', '沒有分卡時'); assert.equal(from(none, 'n'), '玉山信用卡'); assert.match(none.run("bankViewHTML({tab:'all'})[1]"), /・玉山信用卡・卡 0935/);
+  assert.equal(to(make([...accts, { id: 'op2', name: 'Open Possible 實體', ...link('7777') }])).r, null, '兩張同名的卡不猜');
+  assert.equal(to(make([{ ...accts[0], name: '玉山' }, { ...accts[1], name: '信用卡' }])).x, null, '只有銀行名稱不算');
+  assert.equal(to(make([...accts, { id: 'all', name: '整戶', type: 'card', balance: 0, bankLink: 'esun:card' }])).r, 'all', '主帳戶已對應時照舊');
+});
 test('取消對應會記住「不是這筆」；已不存在的銀行明細不佔用記錄；略過會記在帳戶上', () => {
   const b = bundle(base([tx('t1', '2026-11-02', 300, { bankId: 'esun:gone' })], feed([row('a', '2026-11-01', -300), row('b', '2026-11-03', -20)])));
   assert.deepEqual(b.J('bankAutoPairs().map(([i,t])=>[i.x.id,t.id])'), [['esun:a', 't1']], 'bankId 指向的明細已經不在了，記錄可以再配對');

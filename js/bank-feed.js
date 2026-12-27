@@ -7,7 +7,23 @@ function bankFeeds() { return (state?.categories || []).filter(c => c?.kind === 
 function bankLinked(id) { return (state.accounts || []).find(a => a.bankLink === id) || null; }
 // A consolidated card account's row belongs to `<acct>:<末四碼>` when that card is mapped on its own, else to the account.
 function bankKey(acctId, card) { const k = `${acctId}:${card}`; return /^\d{4}$/.test(String(card || '')) && bankLinked(k) ? k : acctId; }
-function bankLinkedFor(acctId, card) { return bankLinked(bankKey(acctId, card)); }
+// The words that tell a card apart in a bank row: its 帳小簿 name without the bank, digits and 卡／虛擬／實體…, and the full name.
+// Too short, or simply part of the bank's own account name, tells nothing.
+function bankCardWords(f, b, a) {
+  const flat = s => bankNormText(s).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, ''), full = flat(a?.name), w = bankWords(f?.source), own = flat(b?.name);
+  const core = (w ? full.replace(new RegExp(w.source, 'gi'), '') : full).replace(/銀行|聯名卡|信用卡|虛擬|實體|附卡|正卡|末四碼|\d{4,}|卡/g, '');
+  return [...new Set([core, full])].filter(s => s.length >= (/[^\x00-\x7f]/.test(s) ? 2 : 3) && !own.includes(s));
+}
+// The key a row belongs to. A row without a card number (回饋, 年費) on an account mapped card by card goes to the one card its
+// words name (OPEN POSSIBLE聯名卡現金回饋); none or several named → stays with the main account. Payments always do.
+function bankRowKey(f, x) {
+  const k = bankKey(x.acct, x.card); if (k !== x.acct || /^\d{4}$/.test(String(x.card || '')) || bankLinked(k)) return k;
+  const b = (f?.accounts || []).find(y => y.id === x.acct); if (b?.type !== 'card' || bankIsMainPay(f, b, x)) return k;
+  const subs = (state.accounts || []).filter(a => !a.archived && String(a.bankLink || '').startsWith(`${b.id}:`)); if (!subs.length) return k;
+  const txt = bankNormText(`${x.desc || ''} ${x.party || ''}`).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  const hit = subs.filter(a => bankCardWords(f, b, a).some(w => txt.includes(w)));
+  return hit.length === 1 ? hit[0].bankLink : k;
+}
 // Last four digits of the cards behind one card account (its rows, its name, existing links);
 // empty unless there are two or more, or one is already mapped on its own.
 function bankCardCodes(f, b) {
@@ -397,7 +413,7 @@ function bankDayDiff(a, b) { const x = invDayNum(a), y = invDayNum(b); return x 
 // Each record's effect on each account (the same numbers the balances use), indexed by account.
 function bankIndex() {
   const by = new Map(), ids = new Set(), acctOf = new Map(), rowOf = new Map(), groups = new Map();
-  for (const f of bankFeeds()) for (const x of f.tx) { ids.add(x.id); acctOf.set(x.id, bankKey(x.acct, x.card)); rowOf.set(x.id, x); }
+  for (const f of bankFeeds()) for (const x of f.tx) { ids.add(x.id); acctOf.set(x.id, bankRowKey(f, x)); rowOf.set(x.id, x); }
   const used = new Map();
   for (const t of state.transactions || []) {
     for (const k of bankTxIds(t)) if (ids.has(k) && !used.has(k)) used.set(k, t);
@@ -446,7 +462,7 @@ function bankUnlinkTx(t, bankId) {
 }
 function bankItems(ix = bankIndex()) {
   const out = [];
-  for (const f of bankFeeds()) for (const x of f.tx) { const a = bankLinkedFor(x.acct, x.card); out.push({ f, x, a, t: ix.used.get(x.id) || null, skip: !!a && (a.bankSkip || []).includes(x.id), early: !!a && !!a.bankFrom && x.date < a.bankFrom }); }
+  for (const f of bankFeeds()) for (const x of f.tx) { const a = bankLinked(ix.acctOf.get(x.id)); out.push({ f, x, a, t: ix.used.get(x.id) || null, skip: !!a && (a.bankSkip || []).includes(x.id), early: !!a && !!a.bankFrom && x.date < a.bankFrom }); }
   bankMainPays(out, ix);
   return out;
 }
@@ -535,7 +551,7 @@ function bankFree(t, x, ix) {
   if ((t.bankNo || []).includes(x.id)) return false;
   const active = bankTxIds(t).filter(k => k !== x.id && ix.ids.has(k));
   if (!active.length) return true;
-  if (t.kind === 'transfer') return !active.some(k => ix.acctOf?.get(k) === bankKey(x.acct, x.card));
+  if (t.kind === 'transfer') return !active.some(k => ix.acctOf?.get(k) === (ix.acctOf?.get(x.id) ?? bankKey(x.acct, x.card)));
   return false;
 }
 function bankCandFree(e, x, ix) { return (e.group || [e.t]).every(m => bankFree(m, x, ix)); }
@@ -985,7 +1001,7 @@ function bankMapHTML(f, key, a, opts, label, note = '', title = '對應帳戶') 
   return `<div class="bank-map"><label class="bank-f"><span>${title}</span><select data-bank-map="${esc(key)}" data-bank-src="${esc(f.source)}" aria-label="${label}"><option value="">不對應</option>${opts.map(x => `<option value="${esc(x.id)}"${a && String(a.id) === String(x.id) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">＋ 建立新帳戶</option></select></label>${a ? `<label class="bank-f"><span>起對帳日</span><input type="date" readonly data-dp="1" data-bank-from="${esc(a.id)}" value="${esc(a.bankFrom || '')}" aria-label="從這天起的銀行明細才需要記帳"></label>` : ''}${note}</div>`;
 }
 function bankSubcardHTML(f, b, code, opts) {
-  const key = `${b.id}:${code}`, a = bankLinked(key), n = (f.tx || []).filter(x => x.acct === b.id && String(x.card || '') === code).length;
+  const key = `${b.id}:${code}`, a = bankLinked(key), n = (f.tx || []).filter(x => x.acct === b.id && (String(x.card || '') === code || (a && bankRowKey(f, x) === key))).length;
   const sug = a ? '' : bankSugHTML(f, { id: key, name: `${b.name} ${code}`, type: 'card', currency: b.currency });
   return `<div class="bank-subcard"><div class="day-main"><b>末四碼 ${code}</b><small>${n} 筆明細${sug}</small></div>${bankMapHTML(f, key, a, opts, `末四碼 ${code} 對應的帳小簿帳戶`)}</div>`;
 }
@@ -999,7 +1015,7 @@ function bankSumCmpHTML(b, list, fut) {
 function bankAcctHTML(f, b, fut) {
   const a = bankLinked(b.id), opts = bankMapOpts(b), n = (f.tx || []).filter(x => x.acct === b.id).length;
   const codes = bankCardCodes(f, b), subs = codes.map(c => bankLinked(`${b.id}:${c}`)).filter(Boolean);
-  const uncarded = codes.length ? (f.tx || []).filter(x => x.acct === b.id && !/^\d{4}$/.test(String(x.card || '')) && !bankIsMainPay(f, b, x)).length : 0, pays = codes.length ? (f.tx || []).filter(x => bankIsMainPay(f, b, x)).length : 0;
+  const uncarded = codes.length ? (f.tx || []).filter(x => x.acct === b.id && !/^\d{4}$/.test(String(x.card || '')) && bankRowKey(f, x) === b.id && !bankIsMainPay(f, b, x)).length : 0, pays = codes.length ? (f.tx || []).filter(x => bankIsMainPay(f, b, x)).length : 0;
   const bl = bankBillClean(b.bill), bm = v => acctMoney(v, { currency: bankCur(b.currency) });
   const bill = bl && bl.amount != null ? `　本期帳單 ${bm(bl.amount)}${bl.min != null ? `（最低應繳 ${bm(bl.min)}）` : ''}${bl.closing ? `，${esc(fmtDate(bl.closing))} 結帳` : ''}${bl.due ? `，${esc(fmtDate(bl.due))} 前繳` : ''}${bl.paid ? '（已繳）' : ''}` : '';
   let cmp = '';
@@ -1011,7 +1027,7 @@ function bankAcctHTML(f, b, fut) {
   } else if (!a) cmp = `<small class="hint">${n ? `${n} 筆明細，` : ''}${codes.length ? '請在下方依末四碼選擇對應的帳小簿帳戶' : `選擇對應的帳小簿帳戶後才能比對餘額、記帳${bankSugHTML(f, b)}`}</small>`;
   const showParent = !codes.length || a || uncarded > 0;
   // the main account is not one more card: its title counts the cards listed below instead of repeating their numbers
-  const title = codes.length ? `${String(b.name || '信用卡').replace(/\s*（末四碼[^）]*）/, '')}　主帳戶（${codes.length} 張卡）` : b.name;
+  const title = codes.length ? `${bankBaseName(b)}　主帳戶（${codes.length} 張卡）` : b.name;
   const note = codes.length && showParent ? `<small class="hint">${uncarded ? `這一欄用於 ${uncarded} 筆未標示卡號的明細，以及下面還沒對應的卡` : '這一欄用於未標示卡號的明細，以及下面還沒對應的卡'}</small>` : '';
   return `<div class="bank-acct"><div class="day-main"><b>${esc(title)}</b><small>銀行 ${b.balance != null ? acctMoney(Number(b.balance), { currency: bankCur(b.currency) }) : '—'}${bill}</small>${cmp}</div>
     ${showParent ? bankMapHTML(f, b.id, a, opts, codes.length ? '未標示卡號的明細對應的帳小簿帳戶' : '對應的帳小簿帳戶', note, codes.length ? '無卡號明細' : undefined) : ''}${pays ? `<small class="hint">${pays} 筆主帳戶繳款（從銀行帳戶扣款）不需對應信用卡</small>` : ''}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
@@ -1111,9 +1127,16 @@ async function bankLoanApply(i, loan) {
   bankAutoMatch(); await save(); render(); toast(`已${actLabel}並連結：${title}`);
   return true;
 }
+// A bank account's name without the card numbers the last sync happened to see.
+function bankBaseName(b) { return String(b?.name || (b?.type === 'card' ? '信用卡' : '')).replace(/\s*（末四碼[^）]*）/, ''); }
+// Where an unmapped row comes from. The numbers in a card account's name are not this row's card, so they are left out.
+function bankRowFrom(i) {
+  const b = (i.f.accounts || []).find(y => y.id === i.x.acct); if (b?.type !== 'card') return b?.name || '';
+  return `${bankBaseName(b)}${i.x.card ? '' : `${bankCardCodes(i.f, b).length ? '　主帳戶' : ''}（無卡號）`}`;
+}
 function bankRowHTML(i, view, ix) {
   const k = bankKind(i), mixed = view === 'all' || view === 'out', kind = mixed ? (['unmapped', 'early', 'pay'].includes(k) || (k === 'done' && !i.t) ? 'none' : k) : view === 'done' && !i.t ? 'none' : view, chip = mixed ? `<span class="bank-chip bank-${k}">${bankKindName(k)}</span>` : '';
-  const x = i.x, cls = x.amount < 0 ? 'expense-text' : 'income-text', sub = [`${fmtDate(x.date)}${x.time ? ' ' + x.time : ''}`, i.a ? i.a.name : (i.f.accounts.find(b => b.id === x.acct)?.name || ''), x.card ? `卡 ${x.card}` : '', x.status === 'pending' ? '未入帳' : ''].filter(Boolean).join('・');
+  const x = i.x, cls = x.amount < 0 ? 'expense-text' : 'income-text', sub = [`${fmtDate(x.date)}${x.time ? ' ' + x.time : ''}`, i.a ? i.a.name : bankRowFrom(i), x.card ? `卡 ${x.card}` : '', x.status === 'pending' ? '未入帳' : ''].filter(Boolean).join('・');
   const plan = kind === 'todo' && i.a ? bankClassify(i, ix) : null, xid = esc(x.id);
   const txs = kind === 'todo' ? bankTxCands(i, ix) : [];
   const txHtml = txs.length ? `<div class="bank-inv-cands">${txs.map(e => `<button type="button" class="ghost bank-inv-btn exact" data-bank-pick="${esc(e.t.id)}" data-bank-row="${xid}">${esc(bankTxLabel(e, i))}</button>`).join('')}</div>` : '';
