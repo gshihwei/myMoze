@@ -11,7 +11,7 @@
 // no loans, no stored sessions, no extra npm packages (hashes with node:crypto, hand-written response checks), output in 帳小簿's feed shape.
 // See bank-agent/LICENSE-ALLSET.txt.
 import { createHash } from 'node:crypto';
-import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
+import { assertLoginPageAvailable, launchBankBrowser, openLoginPage, waitForManualLogin } from './browser.mjs';
 import { arr, BankError, hasText, hhmm, isoDate, isRecord, NeedUserError, num, rec, str, taipeiNow, uniqueId } from './util.mjs';
 
 export const ORIGIN = 'https://www.cathaybk.com.tw';
@@ -610,7 +610,7 @@ async function fillLogin(page, cfg) {
 
 // onRaw(raw): called with the bank's own responses before parsing (for output/raw-cathay.json); never gets the login, ID, JWT
 // or cookies. launch and the timings are for tests; the default opens a visible Edge window with a throw-away profile.
-export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 100, pageTimeoutMs = 60000, queryTimeoutMs = 60000, optionalTimeoutMs = 8000, settleQuietMs = 500, settleTimeoutMs = 10000, billSettleMs = 2000, dialogWaitMs = DIALOG_WAIT_MS, logoutTimeoutMs = 12000, full = false, autoLogin } = {}) {
+export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTimeoutMs = LOGIN_WAIT_MS, loginPollMs = 1200, pollMs = 100, pageTimeoutMs = 60000, queryTimeoutMs = 60000, optionalTimeoutMs = 8000, settleQuietMs = 500, settleTimeoutMs = 10000, billSettleMs = 2000, dialogWaitMs = DIALOG_WAIT_MS, logoutTimeoutMs = 12000, retryDelayMs, full = false, autoLogin } = {}) {
   return {
     id: 'cathay', name: '國泰世華銀行', manual: true,
     async sync(cfg, now = new Date()) {
@@ -618,9 +618,10 @@ export function createCathay({ log, onRaw, launch = launchBankBrowser, loginTime
       const { browser, page, close } = await launch('cathay', { headless: false, viewport: VIEWPORT });
       let loggedIn = false, raw;
       try {
-        step(log, '開啟網路銀行'); await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        step(log, '開啟網路銀行'); await openLoginPage(page, LOGIN_URL, '國泰世華銀行', { log, browser, retryDelayMs });
         await Promise.all(LOGIN_FIELDS.map(sel => page.waitForSelector?.(sel, { timeout: LOGIN_FORM_MS })?.catch(() => undefined)));
         const filled = (await fillLogin(page, cfg)) === true;
+        if (!filled) await assertLoginPageAvailable(page, '國泰世華銀行');
         if (!filled) step(log, '還沒看到登入欄位（可能被公告擋住），請在視窗中自行輸入身分證字號、使用者代號與網銀密碼');
         log?.('國泰世華銀行：請在剛開啟的 Edge 視窗中確認帳密並按登入（若有 Email／簡訊驗證或系統提示也請在視窗中完成，等待最多 3 分鐘）…');
         await (autoLogin ? autoLogin({ page, check: () => isCathayAuthenticatedUrl(page.url()), filled }) : waitForManualLogin(browser, () => isCathayAuthenticatedUrl(page.url()), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '國泰世華銀行' }));

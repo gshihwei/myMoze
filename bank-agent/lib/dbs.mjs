@@ -1,7 +1,7 @@
 // 帳小簿銀行同步 — 星展銀行 (DBS Taiwan) connector: logs in to https://internet-banking.dbs.com.tw/digitw/ in an
 // isolated Edge window with username and password (no picture captcha), reads deposit accounts/transactions and
 // credit card summaries via the web bank's own API calls in the same window, then logs out and closes.
-import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
+import { assertLoginPageAvailable, launchBankBrowser, openLoginPage, waitForManualLogin } from './browser.mjs';
 import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, last4, maskDigits, NeedUserError, num, rec, str, taipeiDate, taipeiNow, uniqueId } from './util.mjs';
 
 export const ORIGIN = 'https://internet-banking.dbs.com.tw';
@@ -199,7 +199,12 @@ export function parseDbs(raw, { full = false } = {}) {
 }
 
 async function fillLoginForm(page, cfg) {
-  await page.waitForSelector('input[type="password"]', { timeout: 25000 });
+  try { await page.waitForSelector('input[type="password"]', { timeout: 25000 }); } catch (e) {
+    if (e?.name !== 'TimeoutError') throw e;
+    await assertLoginPageAvailable(page, '星展銀行');
+    const seen = str(await page.evaluate(() => `${document.title}：${document.body?.innerText || ''}`.replace(/\s+/g, ' ').slice(0, 160)).catch(() => ''));
+    throw new BankError(`星展登入頁等不到密碼欄位，沒有送出帳號密碼，請稍後再試。（畫面：${maskDbsIdentity(seen) || '空白'}）`, 'DBS_FORM');
+  }
   await page.waitForFunction(() => [...document.querySelectorAll('input')].filter(i => { const r = i.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !/^(hidden|checkbox|radio|submit|button)$/.test(i.type); }).length >= 2, { timeout: 15000 }).catch(() => undefined);
 
   // Tag the visible username input, password input, and exact 登入 button inside the same form/container.
@@ -278,7 +283,8 @@ export function createDbs({ log, show = false, onRaw, full = false, launch = lau
       page.on('response', onResp);
 
       try {
-        await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await openLoginPage(page, LOGIN_URL, '星展銀行', { log, browser });
+        await assertLoginPageAvailable(page, '星展銀行', { blockedOnly: true });
         await fillLoginForm(page, cfg);
 
         const waitLogin = async ms => {

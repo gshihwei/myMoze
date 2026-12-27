@@ -9,7 +9,7 @@
 // verification-code path was left out on purpose), no stored cookies, no loans, no zod or node-forge, output in 帳小簿's feed
 // shape. See bank-agent/LICENSE-ALLSET.txt.
 import { randomUUID } from 'node:crypto';
-import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
+import { assertLoginPageAvailable, launchBankBrowser, openLoginPage, waitForManualLogin } from './browser.mjs';
 import { addDays, arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, shiftMonths, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
 
 export const MOBILE_HOST = 'https://m.sinopac.com';
@@ -517,10 +517,11 @@ export function createSinopac({ log, onRaw, launch = launchBankBrowser, fetch: f
   async function login(cfg) {
     const { browser, page, close } = await launch('sinopac', { headless: false, viewport: VIEWPORT, userAgent: ANDROID_USER_AGENT });
     try {
-      step(log, '開啟行動網銀'); await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      step(log, '開啟行動網銀'); await openLoginPage(page, LOGIN_URL, '永豐銀行', { log, browser, retryDelayMs });
       await page.waitForSelector?.(USER_ID_SELECTOR, { timeout: 30000 }).catch(() => undefined);
       await pageReady(page); // the login page's own ready handlers would undo or miss an earlier fill
       const filled = await fillLogin(page, cfg).catch(() => ({}));
+      if (!filled.userId && !filled.account && !filled.password) await assertLoginPageAvailable(page, '永豐銀行');
       if (!filled.userId || !filled.account || !filled.password) step(log, '找不到完整的登入欄位，請在視窗中自行輸入身分證字號、使用者代碼與網路密碼');
       log?.('永豐銀行：請在剛開啟的 Edge 視窗中輸入圖形驗證碼並按登入（等待最多 3 分鐘）…');
       await (autoLogin ? autoLogin({ page, check: () => isLoggedIn(page), filled: Boolean(filled.userId && filled.account && filled.password) }) : waitForManualLogin(browser, () => isLoggedIn(page), { timeoutMs: loginTimeoutMs, pollMs: loginPollMs, label: '永豐銀行' }));

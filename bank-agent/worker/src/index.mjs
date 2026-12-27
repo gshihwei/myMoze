@@ -77,6 +77,10 @@ const UNKNOWN_LOGIN = 'AUTO_LOGIN_UNKNOWN';
 // 中信需要使用者核准或改密碼：同樣暫停，避免重複觸發通知。
 const NEEDS_USER_FIRST = new Set(['CTBC_TWO_STAGE', 'CTBC_VERIFY_IN_APP', 'CTBC_PASSWORD_CHANGE', 'CTBC_VERIFICATION_EXPIRED']);
 const pausedKey = bank => `paused:${bank}`;
+// 暫停紀錄：{ at, reason }；舊版只存時間字串，沒有原因。
+function pausedReason(raw) {
+  try { return String(JSON.parse(raw)?.reason || ''); } catch { return ''; }
+}
 const statusKey = bank => `status:${bank}`;
 const otpKey = bank => `otp:${bank}`;
 
@@ -248,8 +252,10 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
       }
     }
   };
-  if (await env.STATE.get(pausedKey(bank))) {
-    error = `${b.name}上次登入被銀行拒絕或需要你先處理，為了避免網銀被鎖住，已暫停自動登入。確認可以登入後再解除暫停重試。`;
+  const pausedRaw = await env.STATE.get(pausedKey(bank));
+  if (pausedRaw) {
+    const reason = pausedReason(pausedRaw);
+    error = `${b.name}上次登入被銀行拒絕或需要你先處理，為了避免網銀被鎖住，已暫停自動登入。確認可以登入後再解除暫停重試。${reason ? `\n當時的原因：${reason}` : ''}`;
     needUser = true;
     paused = true;
     log(`${b.name}：已暫停`);
@@ -279,7 +285,7 @@ async function defaultSyncBank(env, supa, bank, { full = false, approve = false,
       }
       if (e?.code === 'CTBC_TWO_STAGE') error = '中國信託要求在 App 或 Email 確認 Worker 這個登入裝置：請在銀行同步頁點「核准中信裝置」，或在電腦執行 node approve-ctbc.mjs。';
       if (LOGIN_REJECTED.has(e?.code) || NEEDS_USER_FIRST.has(e?.code) || e?.code === UNKNOWN_LOGIN) {
-        await env.STATE.put(pausedKey(bank), new Date().toISOString());
+        await env.STATE.put(pausedKey(bank), JSON.stringify({ at: new Date().toISOString(), reason: error }));
         paused = true;
         error += `\n為了避免網銀被鎖住，Worker 之後不會再自動登入${b.name}，直到解除暫停。`;
       }
