@@ -95,7 +95,10 @@ test('bundle txRow()：交易名稱、商家、帳戶、分類圖示不會變成
 test('app.js：使用者文字欄位放進 HTML 前都經過 esc()', () => {
   const src = ['app.js', 'analysis.js', 'budgets.js', 'categories.js', 'search.js', 'projects.js', 'accounts.js', 'settings.js', 'entry-assist.js', 'installments.js', 'bulk.js', 'backup.js', 'health.js', 'lock.js'].map(f => fs.readFileSync(path.join(root, 'js', f), 'utf8')).join('\n')
     .replace(/(?:alert|confirm)\(`[^`]*`|name:`[^`]*`/g, ''); // plain-text contexts, not HTML
-  const raw = [...src.matchAll(/\$\{([^{}]*(?:\.name|\.note|\.person|\.merchant|\.icon|\.tags|\.time)\b[^{}]*)\}/g)]
+  // 還款記錄的 k 只用來排序，接著的 .map(({p})=> 就不再帶著它，不會進 HTML；整段比對，寫法一變就重新檢查
+  const sortOnly = "({p,i,k:`${p.date||''}\\t${(!loan.historicalOnly&&loanPaymentTx(loan,p)?.time)||''}`})).sort((a,b)=>b.k.localeCompare(a.k)||b.i-a.i).map(({p})=>";
+  assert.equal(src.split(sortOnly).length, 2);
+  const raw = [...src.replace(sortOnly, '').matchAll(/\$\{([^{}]*(?:\.name|\.note|\.person|\.merchant|\.icon|\.tags|\.time)\b[^{}]*)\}/g)]
     .map(m => m[1]).filter(e => !/^esc\(/.test(e));
   assert.deepEqual(raw, []);
 });

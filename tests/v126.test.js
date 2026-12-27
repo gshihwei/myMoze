@@ -107,7 +107,7 @@ test('多卡信用卡：各末四碼有自己的建議與對應選單，只對�
   assert.doesNotMatch(cardHTML(bundle(base([], fOnly, [{ id: 'cardA', name: 'A', type: 'card', balance: 0 }]))), /data-bank-map="esun:card"/);
   assert.doesNotMatch(h, /合計帳小簿|data-bank-from/);
   const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8'); for (const s of ['.bank-subcards{', '.bank-subcard+.bank-subcard{']) assert.ok(css.includes(s), s);
-  b.run("localStorage={getItem:()=>JSON.stringify(['esun']),setItem(){}}");
+  b.run("localStorage={getItem:()=>'[]',setItem(){}}"); // 沒有展開任何銀行（V26.176 起預設收合），標題列才會顯示還沒對應的數量
   const view = () => b.run("bankViewHTML({tab:'all'})[1]");
   assert.match(view(), /2 個帳戶，2 個還沒對應/);
   b.run("bankMap('esun:card:9844','cardA',bankFeeds()[0])"); assert.match(view(), /2 個帳戶，1 個還沒對應/);
