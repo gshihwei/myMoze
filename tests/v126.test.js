@@ -32,6 +32,22 @@ test('分頁數量加總等於全部明細：起對帳日前與帳戶未對應�
   const o = view('out'); assert.match(o, /早於起對帳日 2 筆、帳戶未對應 1 筆/); assert.equal((o.match(/class="bank-chip /g) || []).length, 3); assert.doesNotMatch(o, /data-bank-unskip/);
   b.run("bankFeeds()[0].tx=bankFeeds()[0].tx.filter(x=>x.id==='esun:t')"); assert.doesNotMatch(view('todo'), /data-bank-tab="out"/);
 });
+test('分卡對應時，沒有卡號的繳款屬於主帳戶：不算帳戶未對應，並找出銀行扣款或轉帳', () => {
+  const accts = [{ id: 'esun', name: 'Richart', type: 'bank', balance: 0, bankLink: 'esun:dep:1234', bankFrom: '2026-10-01' }, { id: 'cardA', name: '飛狗', type: 'card', balance: 0, bankLink: 'esun:card:3106' }];
+  const c = (id, date, amount, desc, o) => row(id, date, amount, { acct: 'esun:card', desc, ...o });
+  const make = (extra = []) => bundle(base([{ id: 'm', date: '2026-11-21', kind: 'transfer', amount: 700, account: 'cash', toAccount: 'cardA', name: '繳卡費', tags: [] }], feed([
+    row('d1', '2026-11-26', -35137, { desc: '信用卡款' }), row('d2', '2026-12-01', -10, { desc: '全家便利商店' }),
+    c('p1', '2026-11-27', 35137, '台新銀行帳戶自動轉帳扣繳台新信用卡款'), c('p2', '2026-12-01', 10, '自動轉帳扣繳'), c('p3', '2026-11-20', 700, 'Richart數位銀行繳款'),
+    c('r', '2026-11-20', 50, '繳款退款'), c('s', '2026-11-20', -90, '刷卡'), c('k', '2026-11-20', -80, '刷卡', { card: '3106' }), ...extra]), [...accts, { id: 'cash', name: '錢包', type: 'cash', balance: 0 }]));
+  const b = make(), kinds = x => x.J('Object.fromEntries(bankItems().map(i=>[i.x.id.slice(5),bankKind(i)]))');
+  assert.deepEqual(kinds(b), { d1: 'todo', d2: 'todo', p1: 'done', p2: 'pay', p3: 'done', r: 'unmapped', s: 'unmapped', k: 'todo' }, '10 元的便利商店消費不是卡費扣款');
+  const done = b.run("bankViewHTML({tab:'done'})[1]"); assert.match(done, /↔ 主帳戶繳款：Richart/); assert.match(done, /↔ 主帳戶繳款：錢包/); assert.doesNotMatch(done, /data-bank-unlink/);
+  const o = b.run("bankViewHTML({tab:'out'})[1]"); assert.match(o, /帳戶未對應 2 筆、主帳戶繳款 1 筆/); assert.match(o, /bank-pay">主帳戶繳款/);
+  const h = b.run('bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[1])'); assert.match(h, /用於 2 筆未標示卡號/); assert.match(h, /3 筆主帳戶繳款（從銀行帳戶扣款）不需對應信用卡/);
+  assert.equal(kinds(make([c('p1b', '2026-11-27', 35137, '自動轉帳扣繳')])).p1, 'pay', '兩筆同額繳款分不出來就不猜');
+  b.run("bankApply(bankItemById('esun:d1'))"); assert.equal(kinds(b).p1, 'done', '銀行那筆入帳成轉到這張卡後仍對得上'); assert.equal(b.J("state.transactions.at(-1).toAccount"), 'cardA');
+  b.run("acct('cash').type='card';acct('cash').bankLink='esun:card'"); assert.equal(kinds(b).p2, 'todo', '整戶已對應時照舊');
+});
 test('取消對應會記住「不是這筆」；已不存在的銀行明細不佔用記錄；略過會記在帳戶上', () => {
   const b = bundle(base([tx('t1', '2026-11-02', 300, { bankId: 'esun:gone' })], feed([row('a', '2026-11-01', -300), row('b', '2026-11-03', -20)])));
   assert.deepEqual(b.J('bankAutoPairs().map(([i,t])=>[i.x.id,t.id])'), [['esun:a', 't1']], 'bankId 指向的明細已經不在了，記錄可以再配對');
