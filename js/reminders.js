@@ -48,14 +48,25 @@ function remindDaysBetween(iso, today) {
   const mid = new Date(today.getFullYear(), today.getMonth(), today.getDate()), d = new Date(String(iso) + 'T00:00:00');
   return Math.round((d - mid) / 864e5);
 }
+// 同一所屬銀行（且同幣別）的多張卡併成一列：金額加總、日期取最早到期的一張，cards 保留各卡明細。
+function mergeCardReminders(rows) {
+  const groups = new Map();
+  for (const x of rows) { const k = x.bank ? `b:${x.bank}|${x.cur}` : `c:${x.id}`; groups.set(k, [...(groups.get(k) || []), x]); }
+  return [...groups.values()].map(g => {
+    if (g.length < 2) return g[0];
+    const cards = g.slice().sort((a, b) => a.days - b.days || a.name.localeCompare(b.name));
+    return { ...cards[0], title: `${cards[0].bank} 信用卡繳款`, amount: Math.round(cards.reduce((s, x) => s + x.amount, 0) * 100) / 100, cards: cards.map(x => ({ name: x.name, date: x.date, amount: x.amount })) };
+  });
+}
 function reminderList(today, lead) { return withTxIndex(() => reminderListRun(today, lead)); }
 function reminderListRun(today, lead) {
-  const base = today ? new Date(today) : new Date(), n = Number.isFinite(Number(lead)) ? Number(lead) : 3, out = [];
+  const base = today ? new Date(today) : new Date(), n = Number.isFinite(Number(lead)) ? Number(lead) : 3, out = [], due = [];
   for (const card of (state.accounts || [])) {
     if (card.type !== 'card' || card.archived) continue;
     const info = creditDueInfo(card, base);
-    if (info && info.days <= n) out.push({ type: 'card', id: String(card.id), title: `${card.name} 信用卡繳款`, date: info.dueDate, days: info.days, amount: info.owed });
+    if (info && info.days <= n) due.push({ type: 'card', id: String(card.id), name: String(card.name || ''), bank: String(card.bank || '').trim(), cur: acctCur(card), title: `${card.name} 信用卡繳款`, date: info.dueDate, days: info.days, amount: info.owed });
   }
+  out.push(...mergeCardReminders(due));
   for (const a of (state.accounts || [])) if (lowBalanceHit(a)) out.push({ type: 'low', id: String(a.id), title: `${a.name} 餘額不足`, date: '', days: 0, amount: Number(a.balance || 0), limit: Number(a.lowBalance) });
   for (const a of (state.accounts || [])) if (creditLowAvailHit(a)) { const u = creditUsage(a); out.push({ type: 'low', id: String(a.id), title: `${a.name} 可用額度不足`, date: '', days: 0, amount: u.available, limit: Number(a.lowAvail) }); }
   for (const r of budgetRows(periodKeyOf(isoDate(base)), base)) if (Number(r.budget.alertPct) > 0 && r.limit && r.remaining < r.limit * r.budget.alertPct / 100) out.push({ type: 'low', id: String(r.budget.id), title: `${r.title} 預算${r.remaining < 0 ? '已超支' : '剩餘不足'}`, date: '', days: 0, amount: r.remaining, limit: Math.round(r.limit * r.budget.alertPct / 100) });
@@ -72,7 +83,7 @@ function reminderDayText(days) { return days < 0 ? `逾期 ${-days} 天` : days 
 function reminderBarHTML(list) {
   const shown = list.slice(0, 6), more = list.length - shown.length;
   return `<div class="reminder-head"><b>🔔 提醒 ${list.length} 項</b><button type="button" class="ghost" id="reminderSnooze">今天不再提醒</button></div>` +
-    shown.map(x => `<div class="reminder-row ${x.days < 0 ? 'overdue' : x.days <= 1 ? 'soon' : ''}"><span>${esc(x.title)}</span><small>${x.type === 'low' ? `低於 ${money(x.limit)}` : `${esc(x.date)} · ${reminderDayText(x.days)}`}</small><b>${x.kind === 'income' ? '+' : ''}${money(x.amount)}</b></div>`).join('') +
+    shown.map(x => `<div class="reminder-row ${x.days < 0 ? 'overdue' : x.days <= 1 ? 'soon' : ''}"><span>${esc(x.title)}${x.cards ? `<em class="reminder-sub">${x.cards.map(c => `${esc(c.name)} ${esc(c.date.slice(5).replace('-', '/'))} ${money(c.amount)}`).join('、')}</em>` : ''}</span><small>${x.type === 'low' ? `低於 ${money(x.limit)}` : `${esc(x.date)} · ${reminderDayText(x.days)}`}</small><b>${x.kind === 'income' ? '+' : ''}${money(x.amount)}</b></div>`).join('') +
     (more > 0 ? `<div class="hint">還有 ${more} 項…</div>` : '');
 }
 function renderReminders() {

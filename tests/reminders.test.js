@@ -60,6 +60,18 @@ test('reminderList：信用卡繳款與週期交易依到期日排序，範圍�
   assert.equal(wide[3].amount, 3000);
 });
 
+test('reminderList：同銀行的卡合併成一列，日期取最早、金額加總並列出明細', () => {
+  const { J } = bundle({ categories: [], recurring: [],
+    accounts: [card({ name: 'gogo', bank: '台新' }), card({ id: 'c2', name: '飛<狗', bank: ' 台新 ', due: 1 }), card({ id: 'c3', name: '玉山卡', bank: '玉山' }), card({ id: 'c4', name: '無銀行A' }), card({ id: 'c5', name: '無銀行B' }), card({ id: 'c6', name: '美元卡', bank: '台新', currency: 'USD' })],
+    transactions: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'].map((account, i) => exp('2026-10-20', 1000 + i, { account, id: account })) });
+  const l = J(`reminderList('2026-12-08T09:00:00', 3)`), m = l.find(x => x.title === '台新 信用卡繳款');
+  assert.deepEqual(l.map(x => x.title).sort(), ['台新 信用卡繳款', '玉山卡 信用卡繳款', '無銀行A 信用卡繳款', '無銀行B 信用卡繳款', '美元卡 信用卡繳款'].sort());
+  assert.equal(m.amount, 2001); assert.equal(m.date, '2026-12-01'); assert.equal(m.days, -7);
+  assert.deepEqual(m.cards.map(c => [c.name, c.date, c.amount]), [['飛<狗', '2026-12-01', 1001], ['gogo', '2026-12-05', 1000]]);
+  const html = J(`reminderBarHTML(reminderList('2026-12-08T09:00:00', 3))`);
+  assert.match(html, /提醒 5 項/); assert.match(html, /飛&lt;狗 12\/01/); assert.doesNotMatch(html, /飛<狗/);
+});
+
 test('renderReminders 摘要：文字與逾期標示', () => {
   const { J } = bundle({ accounts: [], categories: [], transactions: [], recurring: [] });
   assert.equal(J(`reminderDayText(-2)`), '逾期 2 天');
