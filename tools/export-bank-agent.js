@@ -29,7 +29,7 @@ export function exportBankAgent(targetDir) {
   fs.writeFileSync(path.join(out, '.gitignore'), 'node_modules/\noutput/\n*.tmp\nworker/.dev.vars\nworker/.wrangler/\n');
 
   // Adapt .github/workflows/*.yml to run from repo root
-  for (const name of ['bank-sync.yml', 'baozhang-sync.yml']) {
+  for (const name of ['baozhang-sync.yml']) {
     const wfSrc = path.join(ROOT, '.github', 'workflows', name);
     if (fs.existsSync(wfSrc)) {
       const wfOutDir = path.join(out, '.github', 'workflows');
@@ -47,5 +47,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   console.log('\n接下來只要：');
   console.log(`  cd "${out}"`);
   console.log('  git init && git add . && git commit -m "init bank-agent"');
-  console.log('  # 推送到你的 Private GitHub Repo，並在 Settings → Secrets 設定 ZXB_EMAIL / ZXB_PASSWORD 與銀行帳密即可');
+  console.log('  # 推送到你的 Private GitHub Repo，並在 Settings → Secrets 設定 ZXB_EMAIL / ZXB_PASSWORD 與 GSHEET_WEBAPP_URL / GSHEET_WEBAPP_TOKEN，即可每日同步報帳紀錄');
 }
