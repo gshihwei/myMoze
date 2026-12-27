@@ -1432,7 +1432,7 @@ test('星展銀行：parseDbs 解析存款／外幣／信用卡／明細與去�
   assert.match(cli, /dbs: \{ name: '星展銀行', fields: \[\['account', '使用者名稱'\], \['password', '網銀密碼'\]\] \}/);
   assert.match(cli, /DBS_LOGIN/);
 });
-test('GitHub Actions / 環境變數模式：支援 ZXB_* 讀取銀行帳密且 ZXB_NO_STORE 不寫檔', async () => {
+test('環境變數模式：支援 ZXB_* 讀取銀行帳密且 ZXB_NO_STORE 不寫檔', async () => {
   const s = await lib('secure-store.mjs');
   const prev = { ...process.env };
   try {
@@ -1450,11 +1450,6 @@ test('GitHub Actions / 環境變數模式：支援 ZXB_* 讀取銀行帳密且 Z
     for (const k of Object.keys(process.env)) if (!(k in prev)) delete process.env[k];
     Object.assign(process.env, prev);
   }
-  const wf = fs.readFileSync(path.join(root, '.github', 'workflows', 'bank-sync.yml'), 'utf8');
-  assert.match(wf, /runs-on:\s*windows-latest/);
-  assert.match(wf, /workflow_dispatch:/);
-  assert.doesNotMatch(wf, /schedule:|cron:/); // 改為手動同步，不排程
-  assert.match(wf, /ZXB_EMAIL/);
 });
 test('一鍵匯出獨立版 bank-agent：不需 js/sync-config.js 也能讀到 Supabase 設定與 workflow', async () => {
   const { exportBankAgent } = await import('../tools/export-bank-agent.js');
@@ -1463,7 +1458,7 @@ test('一鍵匯出獨立版 bank-agent：不需 js/sync-config.js 也能讀到 S
   assert.equal(fs.existsSync(path.join(out, 'cli.mjs')), true);
   assert.equal(fs.existsSync(path.join(out, 'sync-config.json')), true);
   assert.equal(fs.existsSync(path.join(out, '.gitignore')), true);
-  const wf = fs.readFileSync(path.join(out, '.github', 'workflows', 'bank-sync.yml'), 'utf8');
+  const wf = fs.readFileSync(path.join(out, '.github', 'workflows', 'baozhang-sync.yml'), 'utf8');
   assert.doesNotMatch(wf, /working-directory:\s*bank-agent/);
   // readSyncConfig inside the exported folder reads sync-config.json without js/sync-config.js
   const { pathToFileURL } = await import('node:url');

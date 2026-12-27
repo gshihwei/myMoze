@@ -129,25 +129,6 @@
 - 台北富邦部分查詢有每日次數上限；銀行回覆已達上限時會停止同步，請隔天再試。
 - **每天自動同步（`schedule` 設定的 `sync --auto`）會略過聯邦、台新、永豐、台北富邦與國泰世華**，不會登入、不會覆蓋雲端資料，也不算失敗；記得偶爾手動執行 `node cli.mjs sync ubot`／`node cli.mjs sync taishin`／`node cli.mjs sync sinopac`／`node cli.mjs sync fubon`／`node cli.mjs sync cathay`。`node cli.mjs status` 會標示「手動驗證碼」。
 
-## 用 GitHub Actions 同步（手動觸發）
-
-專案已內建 `.github/workflows/bank-sync.yml`（沒有排程，只能於 Actions 頁面手動觸發，在 `windows-latest` 執行 `sync --auto`），可同步**玉山、中信、星展**。
-
-> **安全建議**：公開 repo 的 Actions log 會對外可見，若 `myMoze` 本身開著 GitHub Pages（需維持 Public），請在根目錄執行：
-> ```
-> node tools/export-bank-agent.js ../moze-bank-agent
-> ```
-> 即可一鍵匯出完全獨立、不需 `js/sync-config.js` 的資料夾（含 `sync-config.json` 與已調整為根目錄執行的 `.github/workflows/bank-sync.yml`），再推到你自己的 **Private Repo** 並設定 Secrets 即可。
-
-在 GitHub Repository 的 **Settings → Secrets and variables → Actions → New repository secret** 設定以下 Secrets（未用到的銀行留空不設即可）：
-
-- 帳小簿雲端帳號（必填）：`ZXB_EMAIL`、`ZXB_PASSWORD`
-- 玉山銀行：`ZXB_ESUN_USERID`、`ZXB_ESUN_ACCOUNT`、`ZXB_ESUN_PASSWORD`
-- 中國信託：`ZXB_CTBC_USERID`、`ZXB_CTBC_ACCOUNT`、`ZXB_CTBC_PASSWORD`
-- 星展銀行：`ZXB_DBS_ACCOUNT`、`ZXB_DBS_PASSWORD`
-
-> 若銀行對 GitHub 海外機房 IP 觸發簡訊或裝置驗證，改回台灣電腦的 Windows 排程執行即可。
-
 ## 用 Cloudflare Worker 每天自動同步（免開電腦，玉山、星展）
 
 `bank-agent/worker/` 是 Cloudflare Worker 版：每天用 Cloudflare Browser Run 登入玉山、星展，寫進同一份帳小簿雲端資料。帳密改存在你的 Cloudflare Secrets。部署方式與安全須知見 [`worker/README.md`](worker/README.md)。
