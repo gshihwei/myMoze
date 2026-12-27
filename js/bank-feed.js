@@ -450,7 +450,7 @@ function bankItems(ix = bankIndex()) {
   return out;
 }
 function bankTodo(l) { return l.filter(i => i.a && !i.t && !i.skip && !i.early); }
-// What a bank row is waiting for, shown in the 「全部明細」 list.
+// What a bank row is waiting for, shown in the 「全部明細」 and 「未列入」 lists. Every row has exactly one kind, so the tab counts add up.
 function bankKind(i) { return i.t ? 'done' : !i.a ? 'unmapped' : i.skip ? 'skip' : i.early ? 'early' : 'todo'; }
 function bankNewest(l) { return l.slice().sort((p, q) => (q.x.date + (q.x.time || '')).localeCompare(p.x.date + (p.x.time || ''))); }
 // 帳小簿 accounts a bank account can map to: cards to cards, everything else to non-cards.
@@ -1077,7 +1077,7 @@ async function bankLoanApply(i, loan) {
   return true;
 }
 function bankRowHTML(i, view, ix) {
-  const k = bankKind(i), kind = view === 'all' ? (k === 'unmapped' || k === 'early' ? 'none' : k) : view, chip = view === 'all' ? `<span class="bank-chip bank-${k}">${bankKindName(k)}</span>` : '';
+  const k = bankKind(i), mixed = view === 'all' || view === 'out', kind = mixed ? (k === 'unmapped' || k === 'early' ? 'none' : k) : view, chip = mixed ? `<span class="bank-chip bank-${k}">${bankKindName(k)}</span>` : '';
   const x = i.x, cls = x.amount < 0 ? 'expense-text' : 'income-text', sub = [`${fmtDate(x.date)}${x.time ? ' ' + x.time : ''}`, i.a ? i.a.name : (i.f.accounts.find(b => b.id === x.acct)?.name || ''), x.card ? `卡 ${x.card}` : '', x.status === 'pending' ? '未入帳' : ''].filter(Boolean).join('・');
   const plan = kind === 'todo' && i.a ? bankClassify(i, ix) : null, xid = esc(x.id);
   const txs = kind === 'todo' ? bankTxCands(i, ix) : [];
@@ -1138,7 +1138,7 @@ function bankViewHTML(s) {
   const fut = acctFuture(), allRaw = bankItems(ix), hasW = !!bankWorkerUrl(), w = bankWork(), running = bankRunActive(w.run) || w.busy;
   if (s.bank && !feeds.some(f => f.source === s.bank)) s.bank = '';
   const byBank = l => (s.bank ? l.filter(i => i.f.source === s.bank) : l);
-  const all = byBank(allRaw), todo = byBank(bankTodo(allRaw)), done = byBank(allRaw.filter(i => i.t)), skip = byBank(allRaw.filter(i => i.skip && !i.t)), unmapped = all.filter(i => !i.a).length;
+  const all = byBank(allRaw), todo = byBank(bankTodo(allRaw)), done = byBank(allRaw.filter(i => i.t)), skip = byBank(allRaw.filter(i => i.skip && !i.t)), out = all.filter(i => ['unmapped', 'early'].includes(bankKind(i))), unmapped = out.filter(i => !i.a).length, early = out.length - unmapped;
   const opened = bankOpened(), heads = feeds.map(f => {
     const shut = !opened.includes(f.source), l = f.accounts || [], open = l.filter(b => !bankFeedMapped(f, b)).length;
     const wst = w.status?.banks?.[f.source], isPaused = !!wst?.paused;
@@ -1154,12 +1154,14 @@ function bankViewHTML(s) {
     ${errHtml}
     ${shut ? `<small class="bank-sum">${l.length} 個帳戶${open ? `，${open} 個還沒對應` : ''}</small>` : l.map(b => bankAcctHTML(f, b, fut)).join('')}</div>`;
   }).join('');
-  const list = bankNewest(s.tab === 'done' ? done : s.tab === 'skip' ? skip : s.tab === 'all' ? all : todo);
-  const tabs = `<div class="entry-tabs">${[['todo', `待處理 ${todo.length || ''}`], ['done', `已對應 ${done.length || ''}`], ['skip', `已略過 ${skip.length || ''}`], ['all', `全部明細 ${all.length || ''}`]].map(([k, l]) => `<button type="button" data-bank-tab="${k}" class="${k === s.tab ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+  const list = bankNewest(s.tab === 'done' ? done : s.tab === 'skip' ? skip : s.tab === 'out' ? out : s.tab === 'all' ? all : todo);
+  const tabs = `<div class="entry-tabs">${[['todo', `待處理 ${todo.length || ''}`], ['done', `已對應 ${done.length || ''}`], ['skip', `已略過 ${skip.length || ''}`], ...(out.length || s.tab === 'out' ? [['out', `未列入 ${out.length || ''}`]] : []), ['all', `全部明細 ${all.length || ''}`]].map(([k, l]) => `<button type="button" data-bank-tab="${k}" class="${k === s.tab ? 'active' : ''}">${l}</button>`).join('')}</div>`;
   const bankBar = feeds.length > 1 ? `<div class="bank-filter">${[['', '全部銀行'], ...feeds.map(f => [f.source, f.name])].map(([k, l]) => `<button type="button" data-bank-src-filter="${esc(k)}" class="${(s.bank || '') === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>` : '';
   const ready = s.tab === 'todo' ? todo.filter(i => bankClassify(i, ix).ready) : [];
-  const hint = s.tab === 'todo' ? `<p class="hint">同一個帳戶、金額相同、前後 3 天內只有一筆的記錄，會自動對應。${unmapped ? `還有 ${unmapped} 筆明細的帳戶沒有對應，請先在上面選擇帳小簿帳戶。` : ''}</p>${ready.length ? `<div class="bank-auto-bar"><span>已辨識 <b>${ready.length}</b> 筆可一鍵入帳</span><button type="button" class="primary bank-auto-btn" data-bank-apply-all>全部一鍵入帳</button></div>` : ''}` : '';
-  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${runHtml}${heads}${tabs}${bankBar}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}</div></div>`];
+  const hint = s.tab === 'todo' ? `<p class="hint">同一個帳戶、金額相同、前後 3 天內只有一筆的記錄，會自動對應。${unmapped ? `還有 ${unmapped} 筆明細的帳戶沒有對應，請先在上面選擇帳小簿帳戶。` : ''}</p>${ready.length ? `<div class="bank-auto-bar"><span>已辨識 <b>${ready.length}</b> 筆可一鍵入帳</span><button type="button" class="primary bank-auto-btn" data-bank-apply-all>全部一鍵入帳</button></div>` : ''}`
+    : s.tab === 'out' ? `<p class="hint">這些明細不列入待處理：${[early ? `早於起對帳日 ${early} 筆` : '', unmapped ? `帳戶未對應 ${unmapped} 筆` : ''].filter(Boolean).join('、') || '沒有'}。要處理的話，請在上面把起對帳日往前調，或選擇對應的帳小簿帳戶。</p>` : '';
+  const more = list.length > 300 ? `<p class="hint">只顯示最新 300 筆，共 ${list.length} 筆。</p>` : '';
+  return ['list', `<div class="recon-sheet">${head}<div class="recon-list notice-list">${runHtml}${heads}${tabs}${bankBar}${hint}${list.slice(0, 300).map(i => bankRowHTML(i, s.tab, ix)).join('') || '<div class="recon-empty">沒有項目</div>'}${more}</div></div>`];
 }
 function bankListTop() { return document.querySelector?.('#bankBg .recon-list')?.scrollTop || 0; }
 // Banks expanded on this device (default collapsed), kept in localStorage only.

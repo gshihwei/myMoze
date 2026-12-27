@@ -21,6 +21,17 @@ test('卡費繳款用轉帳的轉入方比對；未對應的帳戶不列入待�
   assert.deepEqual(b.J('bankAutoPairs().map(([i,t])=>[i.x.id,t.id])'), [['esun:k', 'p1']]);
   assert.deepEqual(b.J('bankTodo(bankItems()).map(i=>i.x.id)'), ['esun:k'], '11/01 在對帳起始日前；other:1 沒有對應帳戶');
 });
+test('分頁數量加總等於全部明細：起對帳日前與帳戶未對應的列在「未列入」', () => {
+  const accts = [{ id: 'esun', name: '玉山', type: 'bank', balance: 0, bankLink: 'esun:dep:1234', bankFrom: '2026-11-10', bankSkip: ['esun:s', 'esun:os'] }];
+  const un = (id, date) => row(id, date, -10, { acct: 'esun:card' });
+  const b = bundle(base([tx('t1', '2026-11-12', 300, { bankId: 'esun:d' }), tx('t2', '2026-11-12', 10, { bankId: 'esun:ud' })],
+    feed([row('d', '2026-11-12', -300), row('s', '2026-11-13', -20), row('os', '2026-11-01', -20), row('t', '2026-11-14', -30), row('o1', '2026-11-01', -40), row('o2', '2026-11-02', -50), un('u', '2026-11-15'), un('ud', '2026-11-12')]), accts));
+  const view = tab => b.run(`bankViewHTML({tab:'${tab}'})[1]`), n = (h, k) => Number(new RegExp(`data-bank-tab="${k}"[^>]*>[^<\\d]*(\\d*)`).exec(h)[1]);
+  const h = view('todo'); assert.deepEqual(['todo', 'done', 'skip', 'out', 'all'].map(k => n(h, k)), [1, 2, 2, 3, 8]);
+  assert.match(h, /還有 1 筆明細的帳戶沒有對應/, '已對應到記錄的不重複計算');
+  const o = view('out'); assert.match(o, /早於起對帳日 2 筆、帳戶未對應 1 筆/); assert.equal((o.match(/class="bank-chip /g) || []).length, 3); assert.doesNotMatch(o, /data-bank-unskip/);
+  b.run("bankFeeds()[0].tx=bankFeeds()[0].tx.filter(x=>x.id==='esun:t')"); assert.doesNotMatch(view('todo'), /data-bank-tab="out"/);
+});
 test('取消對應會記住「不是這筆」；已不存在的銀行明細不佔用記錄；略過會記在帳戶上', () => {
   const b = bundle(base([tx('t1', '2026-11-02', 300, { bankId: 'esun:gone' })], feed([row('a', '2026-11-01', -300), row('b', '2026-11-03', -20)])));
   assert.deepEqual(b.J('bankAutoPairs().map(([i,t])=>[i.x.id,t.id])'), [['esun:a', 't1']], 'bankId 指向的明細已經不在了，記錄可以再配對');
