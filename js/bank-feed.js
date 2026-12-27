@@ -981,8 +981,8 @@ function bankSugHTML(f, b) {
   return sug ? `　<button type="button" class="ghost bank-adj" data-bank-sug="${esc(b.id)}" data-bank-src="${esc(f.source)}" data-bank-to="${esc(sug.id)}">對應到「${esc(sug.name)}」</button>` : '';
 }
 // The account select (and start date once mapped) for the bank account or card `key`.
-function bankMapHTML(f, key, a, opts, label, note = '') {
-  return `<div class="bank-map"><label class="bank-f"><span>對應帳戶</span><select data-bank-map="${esc(key)}" data-bank-src="${esc(f.source)}" aria-label="${label}"><option value="">不對應</option>${opts.map(x => `<option value="${esc(x.id)}"${a && String(a.id) === String(x.id) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">＋ 建立新帳戶</option></select></label>${a ? `<label class="bank-f"><span>起對帳日</span><input type="date" readonly data-dp="1" data-bank-from="${esc(a.id)}" value="${esc(a.bankFrom || '')}" aria-label="從這天起的銀行明細才需要記帳"></label>` : ''}${note}</div>`;
+function bankMapHTML(f, key, a, opts, label, note = '', title = '對應帳戶') {
+  return `<div class="bank-map"><label class="bank-f"><span>${title}</span><select data-bank-map="${esc(key)}" data-bank-src="${esc(f.source)}" aria-label="${label}"><option value="">不對應</option>${opts.map(x => `<option value="${esc(x.id)}"${a && String(a.id) === String(x.id) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">＋ 建立新帳戶</option></select></label>${a ? `<label class="bank-f"><span>起對帳日</span><input type="date" readonly data-dp="1" data-bank-from="${esc(a.id)}" value="${esc(a.bankFrom || '')}" aria-label="從這天起的銀行明細才需要記帳"></label>` : ''}${note}</div>`;
 }
 function bankSubcardHTML(f, b, code, opts) {
   const key = `${b.id}:${code}`, a = bankLinked(key), n = (f.tx || []).filter(x => x.acct === b.id && String(x.card || '') === code).length;
@@ -1010,9 +1010,11 @@ function bankAcctHTML(f, b, fut) {
     else cmp = `<small>帳小簿 ${acctMoney(acctNow(a, fut), a)}　${Math.abs(d) < 1 ? '<span class="income-text">✓ 餘額一致</span>' : `<span class="expense-text">相差 ${acctMoney(Math.abs(d), a)}</span> <button type="button" class="ghost bank-adj" data-bank-adj="${esc(b.id)}" data-bank-src="${esc(f.source)}">調成銀行餘額</button>`}</small>`;
   } else if (!a) cmp = `<small class="hint">${n ? `${n} 筆明細，` : ''}${codes.length ? '請在下方依末四碼選擇對應的帳小簿帳戶' : `選擇對應的帳小簿帳戶後才能比對餘額、記帳${bankSugHTML(f, b)}`}</small>`;
   const showParent = !codes.length || a || uncarded > 0;
-  const note = codes.length && showParent ? `<small class="hint">${uncarded ? `上面這一欄用於 ${uncarded} 筆未標示卡號／共用帳單項目，或整戶對應` : '上面這一欄用於未標示卡號／共用帳單項目，或整戶對應'}</small>` : '';
-  return `<div class="bank-acct"><div class="day-main"><b>${esc(b.name)}</b><small>銀行 ${b.balance != null ? acctMoney(Number(b.balance), { currency: bankCur(b.currency) }) : '—'}${bill}</small>${cmp}</div>
-    ${showParent ? bankMapHTML(f, b.id, a, opts, '對應的帳小簿帳戶', note) : ''}${pays ? `<small class="hint">${pays} 筆主帳戶繳款（從銀行帳戶扣款）不需對應信用卡</small>` : ''}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
+  // the main account is not one more card: its title counts the cards listed below instead of repeating their numbers
+  const title = codes.length ? `${String(b.name || '信用卡').replace(/\s*（末四碼[^）]*）/, '')}　主帳戶（${codes.length} 張卡）` : b.name;
+  const note = codes.length && showParent ? `<small class="hint">${uncarded ? `這一欄用於 ${uncarded} 筆未標示卡號的明細，以及下面還沒對應的卡` : '這一欄用於未標示卡號的明細，以及下面還沒對應的卡'}</small>` : '';
+  return `<div class="bank-acct"><div class="day-main"><b>${esc(title)}</b><small>銀行 ${b.balance != null ? acctMoney(Number(b.balance), { currency: bankCur(b.currency) }) : '—'}${bill}</small>${cmp}</div>
+    ${showParent ? bankMapHTML(f, b.id, a, opts, codes.length ? '未標示卡號的明細對應的帳小簿帳戶' : '對應的帳小簿帳戶', note, codes.length ? '無卡號明細' : undefined) : ''}${pays ? `<small class="hint">${pays} 筆主帳戶繳款（從銀行帳戶扣款）不需對應信用卡</small>` : ''}${codes.length ? `<div class="bank-subcards">${codes.map(c => bankSubcardHTML(f, b, c, opts)).join('')}</div>` : ''}</div>`;
 }
 function bankKindName(k) { return { done: '已對應', unmapped: '帳戶未對應', pay: '主帳戶繳款', skip: '已略過', early: '對帳起始日前', todo: '待處理' }[k] || ''; }
 function bankTimeMin(t) { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }

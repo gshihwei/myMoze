@@ -43,7 +43,8 @@ test('分卡對應時，沒有卡號的繳款屬於主帳戶：不算帳戶未�
   assert.deepEqual(kinds(b), { d1: 'todo', d2: 'todo', p1: 'done', p2: 'pay', p3: 'done', r: 'unmapped', s: 'unmapped', k: 'todo' }, '10 元的便利商店消費不是卡費扣款');
   const done = b.run("bankViewHTML({tab:'done'})[1]"); assert.match(done, /↔ 主帳戶繳款：Richart/); assert.match(done, /↔ 主帳戶繳款：錢包/); assert.doesNotMatch(done, /data-bank-unlink/);
   const o = b.run("bankViewHTML({tab:'out'})[1]"); assert.match(o, /帳戶未對應 2 筆、主帳戶繳款 1 筆/); assert.match(o, /bank-pay">主帳戶繳款/);
-  const h = b.run('bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[1])'); assert.match(h, /用於 2 筆未標示卡號/); assert.match(h, /3 筆主帳戶繳款（從銀行帳戶扣款）不需對應信用卡/);
+  const h = b.run('bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[1])'); assert.match(h, /用於 2 筆未標示卡號/); assert.match(h, /主帳戶（1 張卡）/); assert.match(h, /<span>無卡號明細<\/span>/);
+  b.run("bankFeeds()[0].accounts[1].name='台北富邦信用卡（末四碼 3106）'"); const h2 = b.run('bankAcctHTML(bankFeeds()[0],bankFeeds()[0].accounts[1])'); assert.match(h2, /<b>台北富邦信用卡　主帳戶（1 張卡）<\/b>/, '主帳戶標題不重複卡號'); assert.match(h2, /<b>末四碼 3106<\/b>/); assert.match(h, /3 筆主帳戶繳款（從銀行帳戶扣款）不需對應信用卡/);
   assert.equal(kinds(make([c('p1b', '2026-11-27', 35137, '自動轉帳扣繳')])).p1, 'pay', '兩筆同額繳款分不出來就不猜');
   b.run("bankApply(bankItemById('esun:d1'))"); assert.equal(kinds(b).p1, 'done', '銀行那筆入帳成轉到這張卡後仍對得上'); assert.equal(b.J("state.transactions.at(-1).toAccount"), 'cardA');
   b.run("acct('cash').type='card';acct('cash').bankLink='esun:card'"); assert.equal(kinds(b).p2, 'todo', '整戶已對應時照舊');
@@ -128,7 +129,7 @@ test('多卡信用卡：各末四碼有自己的建議與對應選單，只對�
   assert.match(h, /<div class="bank-subcards"><div class="bank-subcard">/); assert.equal(h.split('class="bank-subcard"').length - 1, 3);
   for (const c of ['9844', '6194', '0945']) assert.match(h, new RegExp(`<select data-bank-map="esun:card:${c}" data-bank-src="esun"[\\s\\S]*?＋ 建立新帳戶`), c);
   assert.match(h, /末四碼 9844<\/b><small>2 筆明細[^\n]*?data-bank-sug="esun:card:9844" data-bank-src="esun" data-bank-to="cardA">對應到「玉山 Unicard 9844」/);
-  assert.match(h, /末四碼 0945<\/b><small>0 筆明細<\/small>/); assert.match(h, /1 筆未標示卡號／共用帳單項目/);
+  assert.match(h, /末四碼 0945<\/b><small>0 筆明細<\/small>/); assert.match(h, /1 筆未標示卡號的明細/);
   // when every row has a card number and parent is unmapped, the parent select is hidden
   const fOnly = cardFeed(); fOnly.bank.tx = fOnly.bank.tx.filter(x => x.card);
   assert.doesNotMatch(cardHTML(bundle(base([], fOnly, [{ id: 'cardA', name: 'A', type: 'card', balance: 0 }]))), /data-bank-map="esun:card"/);
