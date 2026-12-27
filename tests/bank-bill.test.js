@@ -36,7 +36,8 @@ test('銀行同步頁顯示最低應繳與結帳日', () => {
   const { J } = bundle(base(BILL)), h = J("bankAcctHTML(bankFeeds()[0], bankFeeds()[0].accounts[0], new Map())");
   assert.ok(h.includes('本期帳單') && h.includes('最低應繳') && h.includes('結帳') && h.includes('前繳'));
 });
-test('信用卡明細頁：同一期顯示銀行帳單區塊，其他期不顯示', () => {
+test('信用卡明細頁：同一期顯示銀行帳單區塊，其他期不顯示', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 20, 12) }); // 固定在截止日前，否則過了 12/10 會變成「已逾期」
   const { J } = bundle(base(BILL));
   assert.ok(J("!!cardViewBank(acct('c'),{start:'2026-10-16',end:'2026-11-15'})")); assert.ok(!J("!!cardViewBank(acct('c'),{start:'2026-11-16',end:'2026-12-15'})"));
   const h = J("cardViewBankHTML(acct('c'),cardViewBank(acct('c'),{start:'2026-10-16',end:'2026-11-15'}),{paid:1000,payable:500})");

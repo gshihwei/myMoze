@@ -11,7 +11,8 @@ test('攤還表：本金合計正確、三種方式、零利率、寬限期', ()
   assert.equal(sum(J("loanSchedule(1000,3,0,'annuity',0)"), 'interest'), 0); assert.deepEqual(J("loanSchedule(1000,3,0,'annuity',0)").map(x => x.principal), [334, 333, 333]);
   const g = J("loanSchedule(1200,12,12,'principal',0,6)"); assert.deepEqual(g.slice(0, 6).map(x => x.principal), [0, 0, 0, 0, 0, 0]); assert.equal(sum(g, 'principal'), 1200);
 });
-test('帳單分期：本期清零、下期含本金利息、總欠款不變、可取消', () => {
+test('帳單分期：本期清零、下期含本金利息、總欠款不變、可取消', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 20, 12) }); // stmtInstCreate() 會依今天自動入帳，固定在只有第 1 期利息到期的時候
   const { J, run } = bundle(base()); const D = 'new Date(2026,10,25)';
   const r = J(`stmtInstCreate(state.accounts[0],${D},0,{amount:1000,n:4,rate:12,method:'principal'})`); assert.equal(r.plan.length, 4);
   assert.equal(J(`creditStmt(state.accounts[0],${D},0).owed`), 0);
