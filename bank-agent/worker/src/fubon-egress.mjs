@@ -28,6 +28,7 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   'connection', 'keep-alive', 'alt-svc',
 ]);
 
+const GET_TIMEOUT_MS = 12_000;
 const STATIC_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const DO_STATIC_TTL_MS = 12 * 60 * 60 * 1000;
 const DO_STATIC_MAX_ENTRY_BYTES = 1024 * 1024;
@@ -268,6 +269,8 @@ async function handlePaused(session, event, outbound, stats, site) {
       headers: buildForwardHeaders(request.headers, cookieHeader(cookies)),
       body: requestBody,
       redirect: 'manual',
+      // 單一資源卡住會讓整頁一直不觸發 load（永豐要等 load 才載入驗證碼）；POST 可能是登入，不設時限。
+      ...(method === 'GET' ? { signal: AbortSignal.timeout(GET_TIMEOUT_MS) } : {}),
     }));
     stats.proxied++;
     const headers = buildBrowserResponseHeaders(response);

@@ -4,7 +4,7 @@
 //   2. 帳小簿 App 透過 GET /status 取得圖片並顯示輸入框；使用者輸入後由 POST /challenge 寫入 challenge:reply:<id>。
 //   3. 支援「送出（submit）」、「換一張（refresh）」、「略過這家（skip）」；輸錯驗證碼會換新圖讓使用者重打（最多 3 次）。
 //   4. 任何帳密錯誤、鎖定訊息或不明畫面一律立刻停止並暫停該銀行；使用者略過或逾時則不暫停。
-import { NeedUserError } from '../../lib/util.mjs';
+import { BankError, NeedUserError } from '../../lib/util.mjs';
 import { createHotStore } from './sync-state.mjs';
 import { currentTrace } from './trace.mjs';
 
@@ -431,6 +431,39 @@ async function waitForLoginElements(page, target, spec, bank, { readyWaitMs = RE
   }
 }
 
+const PAGE_LOAD_WAIT_MS = 25_000;
+const IMAGE_WAIT_MS = 10_000;
+const IMAGE_RELOADS = 2;
+
+async function refreshPicture(target, picture, bank) {
+  const src = { fubon: ['#m1_captchaImage', '/B2C/captchaImage?timestamp='], sinopac: ['img[name="imgCode"]', '/Share/OnlineService/ValidateNumber.ashx?'] }[bank];
+  if (src) await target.evaluate((sel, url) => { const img = document.querySelector(sel); if (img) img.src = url + Date.now(); }, ...src).catch(() => undefined);
+  else await picture.click().catch(() => undefined);
+}
+
+// 確認驗證碼圖真的載入後才回傳，避免把破圖傳給使用者。此時帳密還沒送出，載入失敗不需暫停銀行。
+async function loadedPicture(target, spec, bank, log) {
+  const wait = (fn, timeout) => {
+    const p = target.waitForFunction?.(fn, { timeout });
+    return p ? p.then(() => true, () => false) : Promise.resolve(true);
+  };
+  // 永豐在 window load 時才放上驗證碼；太早自行載入的圖會被它換掉，和使用者看到的不一致。
+  if (bank === 'sinopac' && !(await wait(() => document.readyState === 'complete', PAGE_LOAD_WAIT_MS))) {
+    throw new BankError(`${spec.name}登入頁載入太慢，還沒有送出帳號密碼，請稍後再試。`, 'CAPTCHA_IMAGE');
+  }
+  for (let reloads = 0; ; reloads++) {
+    const ok = await wait(() => {
+      const e = document.querySelector('[data-zxb="image"]');
+      return e && (e.tagName !== 'IMG' || (e.complete && e.naturalWidth > 0));
+    }, IMAGE_WAIT_MS);
+    const picture = await target.$('[data-zxb="image"]');
+    if (ok && picture) return picture;
+    if (reloads >= IMAGE_RELOADS || !picture) throw new BankError(`${spec.name}的驗證碼圖片載入失敗，還沒有送出這次登入，請稍後再試。`, 'CAPTCHA_IMAGE');
+    log?.(`${spec.name}：驗證碼圖片沒有載入，重新載入（第 ${reloads + 1} 次）`);
+    await refreshPicture(target, picture, bank);
+  }
+}
+
 export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled, cancelKey = '', store, log, password = '', waitMs = WAIT_USER_MS, pollMs = USER_POLL_MS, readyWaitMs = READY_WAIT_MS, readyPollMs = READY_POLL_MS, resultWaitMs = RESULT_WAIT_MS, resultPollMs = RESULT_POLL_MS } = {}) {
   const spec = MANUAL_SPECS[bank];
   const hot = store || createHotStore(env);
@@ -470,11 +503,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
               : '';
             throw stop(spec, `找不到驗證碼欄位或圖片${detail}`);
           }
-          await activeTarget.waitForFunction?.(() => {
-            const e = document.querySelector('[data-zxb="image"]');
-            return e && (e.tagName !== 'IMG' || (e.complete && e.naturalWidth > 0));
-          }, { timeout: 10_000 }).catch(() => undefined);
-          const picture = await activeTarget.$('[data-zxb="image"]');
+          const picture = await loadedPicture(activeTarget, spec, bank, log);
           const bytes = await picture.screenshot({ type: 'png' });
           const imageDataUrl = `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
           const id = crypto.randomUUID();
@@ -508,14 +537,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
           if (reply.action === 'refresh') {
             refreshes++;
             lastError = '';
-            if (bank === 'fubon') {
-              await activeTarget.evaluate(() => {
-                const img = document.querySelector('#m1_captchaImage');
-                if (img) img.src = `/B2C/captchaImage?timestamp=${Date.now()}`;
-              }).catch(() => undefined);
-            } else {
-              await picture.click().catch(() => undefined);
-            }
+            await refreshPicture(activeTarget, picture, bank);
             await sleep(1500);
             continue;
           }
@@ -632,7 +654,7 @@ export function createManualLogin(env, bank, { runId = '', onPhase, isCancelled,
       }
       throw new NeedUserError(`${spec.name}驗證碼嘗試次數已達上限，請稍後再同步。`, 'CAPTCHA_FAILED');
     } catch (e) {
-      if (e?.needUser) throw e;
+      if (e?.needUser || e?.code === 'CAPTCHA_IMAGE') throw e;
       throw stop(spec, `登入頁面和預期的不一樣（${String(e?.name || 'Error')}）`);
     } finally {
       page.off?.('dialog', onDialog);

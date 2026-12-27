@@ -93,3 +93,21 @@ test('Worker 永豐代發通道：只放行 m.sinopac.com 必要資源與驗證�
   const done = sent.find(s => s.method === 'Fetch.fulfillRequest').p;
   assert.ok(done.responseHeaders.some(h => h.name === 'set-cookie' && h.value === 'a=b; Path=/')); assert.equal(stats.proxied, 1);
 });
+
+test('Worker 驗證碼圖沒載入時重新載入，仍失敗就說明原因：不傳破圖給使用者、不暫停', async () => {
+  const { createManualLogin, CHALLENGE_KEY } = await mod('worker/src/manual-login.mjs');
+  const run = async okAfter => {
+    let reloads = 0, shots = 0; const sent = [];
+    const page = {
+      on() {}, off() {}, frames: () => [], url: () => 'https://m.sinopac.com/m/member/login/m_login.aspx',
+      evaluate: async (fn, a) => { if (a === 'img[name="imgCode"]') { reloads++; return undefined; } return { code: true, image: true, button: true, labels: [] }; },
+      waitForFunction: async fn => { if (/naturalWidth/.test(String(fn)) && reloads < okAfter) throw new Error('timeout'); },
+      $: async () => ({ screenshot: async () => { shots++; return Buffer.from('png'); }, click: async () => undefined }),
+    };
+    const store = { get: async () => null, delete: async () => undefined, put: async (k, v) => { if (k === CHALLENGE_KEY) sent.push(JSON.parse(v)); }, wait: async k => ({ key: k, value: JSON.stringify({ action: 'skip' }) }), mget: async () => ({}) };
+    const err = await createManualLogin({}, 'sinopac', { store, waitMs: 50, pollMs: 1 })({ page, check: () => false }).then(() => null, e => e);
+    return { err, reloads, shots, sent };
+  };
+  const ok = await run(1); assert.deepEqual([ok.reloads, ok.shots, ok.sent.length], [1, 1, 1]);
+  const bad = await run(99); assert.deepEqual([bad.reloads, bad.shots, bad.sent.length], [2, 0, 0]); assert.ok(notPaused('CAPTCHA_IMAGE')(bad.err), String(bad.err));
+});
