@@ -76,6 +76,35 @@ test('txSearchSummary()：外幣換算，未入帳待完成另計', () => {
   assert.deepEqual(s, { count: 8, out: 120 + 3000 + 80 + 100, inc: 50000, net: 50000 - 3300, pending: 1 });
 });
 
+test('上方月份切換：交易頁清單跟著換月，其他頁不動篩選', () => {
+  const txRange = { value: 'all' }, view = { on: true, classList: { contains: () => view.on } };
+  const { run, J } = bundle(base(), { txRange, 'view-transactions': view });
+  run('render=()=>{};calendarMonth=new Date(2026,5,1);txLimit=900');
+  const shown = () => J('txSearchRun(txFilterState()).map(t=>t.id)');
+  assert.equal(shown().length, 8);
+  run('shiftPeriod(-1)');
+  assert.equal(txRange.value, 'period');
+  assert.deepEqual(shown(), [2]);
+  assert.equal(run('selectedDate'), '2026-05-01');
+  assert.equal(run('txLimit'), 300);
+  run('shiftPeriod(1)');
+  assert.deepEqual(shown(), [8, 7, 6, 5, 4, 3, 1]);
+  run('calendarMonth=new Date(2026,11,1);shiftPeriod(1)');
+  assert.equal(run('monthKey()'), '2027-01');
+  assert.deepEqual(shown(), []);
+  run('txClearAdvanced()');
+  assert.equal(shown().length, 8);
+  view.on = false; run('shiftPeriod(-1)');
+  assert.equal(txRange.value, 'all');
+});
+
+test('月份按鈕只在內容會跟著換月的頁面顯示', () => {
+  const periodNav = { hidden: false }, { run } = bundle(base(), { periodNav, pageTitle: {} });
+  const shown = v => { run(`nav('${v}')`); return !periodNav.hidden; };
+  for (const v of ['overview', 'transactions', 'budgets']) assert.equal(shown(v), true, v);
+  for (const v of ['accounts', 'analysis', 'recurring', 'projects', 'categories', 'loans', 'settings']) assert.equal(shown(v), false, v);
+});
+
 test('進階篩選選單：標籤去重排序、專案含「無專案」，名稱跳脫', () => {
   const txTag = { value: 'all', innerHTML: '' }, txProject = { value: 'all', innerHTML: '' }, txRange = { value: 'custom' }, txCustomRange = { hidden: true };
   const st = base(); st.transactions.push({ id: 9, kind: 'expense', amount: 1, account: 'a', date: '2026-06-11', tags: ['<b>', '公司'] }); st.projects.push({ id: 'q', name: '<i>x' });

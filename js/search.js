@@ -17,10 +17,21 @@ function txFilterState() {
 
 function txRangeBounds(f, today = new Date()) {
   if (!f.range || f.range === 'all') return null;
+  if (f.range === 'period') return periodBounds(monthKey());
   if (f.range === 'custom' && !f.from && !f.to) return null;
   if (f.range === 'custom') return { start: f.from || '0000-01-01', end: f.to || '9999-12-31' };
   const R = anRange(f.range, f.from, f.to, today);
   return { start: R.start, end: R.end };
+}
+
+// Top bar ‹ ›: move the viewed month. On the transactions page this also switches the range filter
+// to that month; the default stays "all" so a plain search still covers every transaction.
+function shiftPeriod(n) {
+  calendarMonth.setMonth(calendarMonth.getMonth() + n);
+  selectedDate = monthKey(calendarMonth) + '-01';
+  const range = document.getElementById('txRange');
+  if (range && document.getElementById('view-transactions')?.classList.contains('active')) { range.value = 'period'; txLimit = 300; }
+  render();
 }
 
 // One transaction against the filters (pure; covered by tests/search.test.js).
