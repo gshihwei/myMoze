@@ -437,3 +437,20 @@ test('單張卡建立新帳戶：名稱帶末四碼、餘額 0、明天起對帳
   b.run("bankFeeds()[0].accounts[1].name='很長的卡片名稱'.repeat(9)");
   assert.equal(b.J("bankMap('esun:card:6194','__new',bankFeeds()[0]).name").length, 40);
 });
+
+test('外幣帳戶扣的卡費：列出同銀行的台幣卡（幣倍卡優先），點了開啟轉帳表單，不一鍵入帳', () => {
+  const st = base([{ ...row('fx', 'esun:dep:9:USD', '2026-04-08', -38.52, '換匯卡費'), currency: 'USD' }, dep('tw', '2026-04-08', -500, '信用卡費')], { accounts: [...accts(),
+    { id: 'usd', name: '玉山外幣活存', type: 'foreign', currency: 'USD', balance: 100, bankLink: 'esun:dep:9:USD', bankFrom: '2026-01-01' },
+    { id: 'dual', name: '幣倍<卡', type: 'card', balance: 0 }, { id: 'old', name: '玉山舊卡', type: 'card', balance: 0, archived: true }, { id: 'jpy', name: '玉山日圓卡', type: 'card', currency: 'JPY', balance: 0 }] });
+  const b = bundle(st), p = plan(b, 'fx');
+  assert.equal(p.ready, false); assert.equal(p.label, '繳卡費（請選信用卡）');
+  assert.deepEqual(b.J("bankPayCards(bankItemById('esun:fx')).map(a=>a.id)"), ['dual', 'card'], '別家銀行、封存、其他外幣的卡不列');
+  const h = b.run("bankRowHTML(bankItemById('esun:fx'),'todo')");
+  assert.match(h, /data-bank-paycard="dual" data-bank-row="esun:fx">💳 繳卡費 → 幣倍&lt;卡</); assert.doesNotMatch(h, /data-bank-apply|幣倍<卡/);
+  assert.doesNotMatch(b.run("bankRowHTML(bankItemById('esun:tw'),'todo')"), /data-bank-paycard/, '已辨識的台幣卡費不變');
+  b.run("var __o=[];window.openTx=(k,v)=>__o.push([k,v]);sheetEl=()=>({hidden:false});bankRecord(bankItemById('esun:fx'),acct('dual'))");
+  const [k, v] = b.J('__o')[0]; assert.deepEqual([k, v.account, v.toAccount, v.amount, v.date], ['transfer', 'usd', 'dual', 38.52, '2026-04-08']); assert.equal(v.toAmount, undefined, '台幣金額由表單換算');
+  // the saved cross-currency transfer pairs with the USD row
+  b.run("state.transactions.push({id:'n',kind:'transfer',date:'2026-04-08',amount:38.52,account:'usd',toAccount:'dual',toAmount:1230,toBalanceEffect:1230,tags:[]});bankAutoMatch()");
+  assert.equal(b.J("bankItemById('esun:fx').t.id"), 'n');
+});

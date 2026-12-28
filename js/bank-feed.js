@@ -658,6 +658,17 @@ function bankFindCard(txt, feedSrc, from, cur) {
   }
   return null;
 }
+// Cards to offer when a bank-side card payment has no clear card. A foreign-currency account may also pay a card kept in TWD
+// (雙幣卡, 永豐幣倍卡); those need the entry form, as the TWD amount is not in the bank row.
+function bankPayCards(i) {
+  const cur = acctCur(i.a), fx = cur !== 'TWD', hit = bankHit(`${i.x.desc || ''} ${i.x.party || ''}`), fid = String(i.a.id), src = i.f?.source || '';
+  const dual = a => fx && /幣倍|雙幣|多幣/.test(String(a.name || '')), payer = a => a.payFrom != null && String(a.payFrom) === fid;
+  const paid = new Set((state.transactions || []).filter(t => t?.kind === 'transfer' && String(t.account) === fid).map(t => String(t.toAccount)));
+  const rank = a => (paid.has(String(a.id)) ? 4 : 0) + (dual(a) ? 2 : 0) + (acctCur(a) === cur ? 1 : 0);
+  return (state.accounts || []).filter(a => a.type === 'card' && !a.archived && (acctCur(a) === cur || (fx && acctCur(a) === 'TWD')) && (hit ? bankIsBank(hit, a) : payer(a) || dual(a) || bankIsBank(src, a)))
+    .sort((p, q) => rank(q) - rank(p)).slice(0, 6);
+}
+function bankPayName(card) { return card ? `繳${card.name}${/卡$/.test(card.name) ? '' : '卡'}費` : '繳卡費'; }
 // The account a card payment (seen on the card side) came from; null unless clear.
 function bankFindPayFrom(card, txt, feedSrc, cur) {
   const pool = bankOpenAccts(cur, a => a.type !== 'card');
@@ -759,7 +770,7 @@ function bankRules(i, x, a, amt, out, shop, P, ix) {
   const fee = /手續費|年費|掛失費|服務費/.test(txt), notCredit = /悠遊卡|一卡通|愛金卡|icash|金融卡|簽帳卡|提款卡|debit/i.test(txt);
   if (a.type !== 'card' && out && !fee && !notCredit && (/(信用卡|卡費|卡款|卡扣|刷卡款|繳卡|卡.{0,4}(?:扣款|自扣|扣繳)|credit\s*card)/i.test(txt) || (/(委代扣|委託代扣|代扣繳)/.test(txt) && /卡(?:\s|$|費|款)/.test(txt)))) {
     const card = bankFindCard(txt, src, a, cur);
-    return P({ kind: 'transfer', toAccount: card ? card.id : '', name: card ? `繳${card.name}${/卡$/.test(card.name) ? '' : '卡'}費` : '繳卡費', ready: !!card, label: card ? `繳卡費 → ${card.name}` : '繳卡費（請選信用卡）' });
+    return P({ kind: 'transfer', toAccount: card ? card.id : '', name: bankPayName(card), pickCard: !card, ready: !!card, label: card ? `繳卡費 → ${card.name}` : '繳卡費（請選信用卡）' });
   }
   if (a.type !== 'card' && a.type !== 'cash' && out && !fee && /(現金提|提款|提現|跨提|跨行提|無卡提|atm.*提|cash\s*withdraw)/i.test(txt)) {
     const cash = bankCashAcct(a, cur);
@@ -843,8 +854,9 @@ function bankApplyBatch(items) {
   matched += bankAutoMatch();
   return { added, matched };
 }
-function bankRecord(i) {
-  const x = i.x, plan = bankClassify(i), kind = plan.kind;
+// card: the card picked on the row for a card payment
+function bankRecord(i, card) {
+  const x = i.x, plan = card ? { ...bankClassify(i), kind: 'transfer', account: i.a.id, toAccount: card.id, name: bankPayName(card) } : bankClassify(i), kind = plan.kind;
   const desc = String(x.desc || '').trim(), party = String(x.party || '').trim();
   const bankDetail = !party || desc.includes(party) ? desc : !desc || party.includes(desc) ? party : `${desc} · ${party}`;
   const base = { kind, date: x.date, time: x.time || nowTime(), amount: Math.abs(Number(x.amount)), name: plan.name || '', merchant: plan.merchant || '', tags: [], person: '', note: plan.note || bankDetail, account: plan.account, ...(kind === 'transfer' ? { toAccount: plan.toAccount } : {}) };
@@ -1140,6 +1152,8 @@ function bankRowHTML(i, view, ix) {
   const plan = kind === 'todo' && i.a ? bankClassify(i, ix) : null, xid = esc(x.id);
   const txs = kind === 'todo' ? bankTxCands(i, ix) : [];
   const txHtml = txs.length ? `<div class="bank-inv-cands">${txs.map(e => `<button type="button" class="ghost bank-inv-btn exact" data-bank-pick="${esc(e.t.id)}" data-bank-row="${xid}">${esc(bankTxLabel(e, i))}</button>`).join('')}</div>` : '';
+  const cards = plan?.pickCard ? bankPayCards(i) : [];
+  const cardHtml = cards.length ? `<div class="bank-inv-cands">${cards.map(a => `<button type="button" class="ghost bank-inv-btn exact" data-bank-paycard="${esc(a.id)}" data-bank-row="${xid}">💳 繳卡費 → ${acctName(a)}</button>`).join('')}</div>` : '';
   const loans = kind === 'todo' ? bankLoanCands(i, true) : [];
   const loanHtml = loans.length ? `<div class="bank-inv-cands">${loans.map(c => `<button type="button" class="ghost bank-inv-btn exact" data-bank-loan="${esc(c.loan.id)}" data-bank-row="${xid}">${esc(bankLoanLabel(c))}</button>`).join('')}</div>` : '';
   const invs = kind === 'todo' ? bankInvCands(i).slice(0, 3) : [];
@@ -1147,7 +1161,7 @@ function bankRowHTML(i, view, ix) {
   const guess = plan?.label ? `<small class="bank-guess${plan.ready ? ' ok' : ''}">${plan.reason === 'history' ? '依歷史：' : '建議：'}${esc(plan.label)}</small>` : '';
   const act = kind === 'todo' ? `${plan?.ready ? `<button type="button" class="ghost bank-apply" data-bank-apply="${xid}">一鍵入帳</button><button type="button" class="ghost" data-bank-rec="${xid}">編輯</button>` : `<button type="button" class="ghost" data-bank-rec="${xid}">記帳</button>`}<button type="button" class="ghost" data-bank-link="${xid}">連結</button><button type="button" class="ghost" data-bank-skip="${xid}">略過</button>`
     : kind === 'done' ? `<button type="button" class="ghost" data-bank-unlink="${xid}">取消對應</button>` : `<button type="button" class="ghost" data-bank-unskip="${xid}">恢復</button>`;
-  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${txHtml}${loanHtml}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}${i.from ? `<small class="hint">↔ 主帳戶繳款：${esc(i.from.x ? i.from.a.name : acct(i.from.t.account)?.name || i.from.t.name || '轉帳')}　${fmtDate((i.from.x || i.from.t).date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
+  return `<div class="notice-row bank-row"><div class="day-main"><b>${chip}${esc(x.desc)}</b><small>${esc(sub)}${x.party ? `<br>${esc(x.party)}` : ''}</small>${guess}${cardHtml}${txHtml}${loanHtml}${invHtml}${kind === 'done' && i.t ? `<small class="hint">↔ ${esc(i.t.name || cat(i.t.category)?.name || '記錄')}　${fmtDate(i.t.date)}</small>` : ''}${i.from ? `<small class="hint">↔ 主帳戶繳款：${esc(i.from.x ? i.from.a.name : acct(i.from.t.account)?.name || i.from.t.name || '轉帳')}　${fmtDate((i.from.x || i.from.t).date)}</small>` : ''}</div><div class="day-side"><b class="${cls}">${x.amount < 0 ? '−' : '+'}${acctMoney(Math.abs(x.amount), i.a || { currency: bankCur(x.currency) })}</b></div>${kind === 'none' ? '' : `<span class="bank-act">${act}</span>`}</div>`;
 }
 function bankLinkHTML(i, ix) {
   const amt = Math.round(Number(i.x.amount) * 100), xid = esc(i.x.id);
@@ -1313,6 +1327,7 @@ document.addEventListener('click', async e => {
     s.scroll = bankListTop(); const m = bankAutoMatch(); await save(); render(); renderBank(); toast(`已入帳：${t.name}${m ? `，另自動對應 ${m} 筆` : ''}`); return;
   }
   if ((b = c('[data-bank-rec]'))) { const i = bankItemById(b.dataset.bankRec); if (i?.a) bankRecord(i); return; }
+  if ((b = c('[data-bank-paycard]'))) { const i = bankItemById(b.dataset.bankRow), a = acct(b.dataset.bankPaycard); if (i?.a && !i.t && a.type === 'card') bankRecord(i, a); return; }
   if ((b = c('[data-bank-inv-no]'))) { const i = bankItemById(b.dataset.bankInvRow), inv = typeof invDb === 'function' ? (invDb().list || []).find(x => x.no === b.dataset.bankInvNo) : null; if (i?.a && inv) { s.link = null; await bankInvApply(i, inv); } return; }
   if ((b = c('[data-bank-loan]'))) { const rowId = b.dataset.bankRow || s.link, i = bankItemById(rowId), loan = (state.loans || []).find(l => String(l.id) === String(b.dataset.bankLoan)); if (i?.a && loan) await bankLoanApply(i, loan); renderBank(); return; }
   if ((b = c('[data-bank-link]'))) { s.listScroll = bankListTop(); s.link = b.dataset.bankLink; renderBank(); return; }
