@@ -16,6 +16,8 @@ test('回查期別：照財政部網站的例子（10 月可查 3–10 月），
 
 function dlBundle(failFrom, emptyBefore) {
   const b = bundle(base());
+  // 固定「今天」為 2026-11-26，期別才不會隨執行日期改變
+  b.run('{const D=Date;Date=class extends D{constructor(...a){if(a.length)super(...a);else super(2026,10,26,12)}static now(){return new D(2026,10,26,12).getTime()}}}');
   b.run(`window.__inv={list:[],win:{}};var __P={};prefs=()=>__P;inboxTouch=()=>{};invStore=()=>{};renderInvoices=()=>{};einvLs=()=>null;var __logins=0;
     einvSession=async()=>{__logins++;return{loginSsMe:'K'}};var __asked=[];
     window.MozeSync={invoke:async(n,body)=>{if(body.action==='headers'){if(body.page===1)__asked.push(body.startDate);

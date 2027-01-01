@@ -62,5 +62,32 @@ document.addEventListener('keydown', e => {
   const el = document.getElementById('dpBg'); if (!el || el.hidden) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); dpClose(); }
   else if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); dpCommit(); }
+  else if (dpSt().mode !== 'kb' && dpIsDigit(e)) dpKbStart();
   else if (dpSt().mode === 'day' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); const s = dpSt(), n = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key], v = addDaysIso(s.sel, n); if (dpInRange(v, s.input)) { s.sel = v; s.view = v.slice(0, 7); dpRender(); } }
 }, true);
+// ---- 直接用鍵盤打 8 碼日期（20260224 → 2026/02/24）----
+function dpIsDigit(e) { return /^[0-9]$/.test(e.key || '') && !e.ctrlKey && !e.altKey && !e.metaKey; }
+// 月曆開著時打數字：切到鍵盤輸入並清空；同步取得焦點，這一碼才會直接落進輸入框。
+function dpKbStart() { dpSt().mode = 'kb'; dpRender(); const i = document.getElementById('dpKb'); if (i) { i.value = ''; i.focus(); } }
+function dpTypeSt() { return window.__dpType || (window.__dpType = { input: null, buf: '', held: false, timer: 0 }); }
+// 結束這一輪輸入；沒打滿 8 碼時，把先前攔下的 input／change 補送出去。
+function dpTypeEnd() {
+  const s = dpTypeSt(), i = s.input, held = s.held; clearTimeout(s.timer); Object.assign(s, { input: null, buf: '', held: false });
+  if (held && i) dpTypeFire(i);
+}
+function dpTypeFire(i) { for (const n of ['input', 'change']) i.dispatchEvent(new Event(n, { bubbles: true })); }
+function dpTypeKey(e) {
+  const i = e.target, s = dpTypeSt();
+  if (!i?.matches?.('input[type=date]') || i.disabled || !dpIsDigit(e)) { if (s.input) dpTypeEnd(); return; }
+  if (i.dataset.dp) { dpOpen(i); dpKbStart(); return; }
+  if (i.readOnly) return;
+  if (s.input !== i) { dpTypeEnd(); s.input = i; }
+  s.buf += e.key; clearTimeout(s.timer); s.timer = setTimeout(dpTypeEnd, 1500);
+  if (s.buf.length < 8) return;
+  const v = dpParse(s.buf); if (!v) { dpTypeEnd(); return; }
+  e.preventDefault(); s.held = false; dpTypeEnd(); i.value = v; dpTypeFire(i);
+}
+document.addEventListener('keydown', e => { const el = document.getElementById('dpBg'); if (!el || el.hidden) dpTypeKey(e); }, true);
+// 打到一半時瀏覽器會先送出 0002 年之類的值，畫面若因此重繪會失去焦點，所以先攔下。
+for (const n of ['input', 'change']) document.addEventListener(n, e => { const s = dpTypeSt(); if (e.isTrusted && s.input && e.target === s.input) { s.held = true; e.stopImmediatePropagation(); } }, true);
+document.addEventListener('focusout', e => { if (e.target === dpTypeSt().input) dpTypeEnd(); }, true);
