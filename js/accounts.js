@@ -290,10 +290,14 @@ var selectedBank;   // { key: 'card' | 'foreign', bank } while a bank's detail s
 function withTxIndex(fn) {
   if (window.__txIdx) return fn();
   const own = new Map(), pay = new Map(), add = (m, k, t) => { k = String(k); const l = m.get(k); if (l) l.push(t); else m.set(k, [t]); };
-  for (const t of (state.transactions || [])) { add(own, t.account, t); if (t.cardPayment) add(pay, t.toAccount, t); }
+  for (const t of (state.transactions || [])) { add(own, t.account, t); if (isCardPay(t)) add(pay, t.toAccount, t); }
   window.__txIdx = { own, pay }; try { return fn(); } finally { window.__txIdx = null; }
 }
 function txIndexOf(aid, kind) { const x = window.__txIdx; return x ? x[kind].get(String(aid)) || [] : null; }
+// A card payment: marked as one, or any transfer into a card from an account that is not a card (銀行同步入帳、手動轉帳、匯入).
+function isCardPay(t) { return !!t && (!!t.cardPayment || (t.kind === 'transfer' && !isUnappliedPending(t) && acct(t.toAccount)?.type === 'card' && !!acct(t.account)?.type && acct(t.account).type !== 'card')); }
+// What the payment takes off the card, in the card's currency.
+function cardPayAmt(t) { return Math.abs(Number((t.kind === 'transfer' ? t.toBalanceEffect ?? t.toAmount : undefined) ?? t.amount) || 0); }
 function cardTxDate(t) { return t.postDate || t.date; }
 function cardSpendTxs(card, start, end) {
   return (txIndexOf(card.id, 'own') || state.transactions || []).filter(t => String(t.account) === String(card.id) && !t.cardPayment && (t.kind === 'expense' || (t.kind === 'income' && t.refundOf && !t.offsetKey) || (t.kind === 'balance_adjustment' && t.stmtInst) || (t.kind === 'loan' && t.loanAction === 'lend')) && !isUnappliedPending(t) && cardTxDate(t) >= start && cardTxDate(t) <= end);
@@ -303,7 +307,7 @@ function cardSpendSum(list) { return Math.round(list.reduce((s, t) => s + cardLi
 function creditStmt(card, base, offset) {
   const period = cardPeriod(card, base, offset);
   const spend = cardSpendSum(cardSpendTxs(card, period.start, period.end));
-  const paid = creditStatementPayments(card, period).reduce((s, t) => s + Number(t.amount || 0), 0);
+  const paid = creditStatementPayments(card, period).reduce((s, t) => s + cardPayAmt(t), 0);
   return { period, spend, paid, owed: Math.max(0, Math.round((spend - paid) * 100) / 100) };
 }
 // 新增花費 / 上期欠款 / 應繳 / 已繳 / 剩餘 for the statement `offset` periods back (0 = last closed statement).
@@ -321,7 +325,7 @@ function acctInfoHTML(a) {
   const card = a.type === 'card', n = state.transactions.filter(t => String(t.account) === String(a.id) || String(t.toAccount ?? '') === String(a.id)).length;
   const due = card ? isoDate(cardStatementDueDate(a, cardPeriod(a, new Date(), 0))) : '';
   const payFrom = card && a.payFrom ? (state.accounts.find(x => String(x.id) === String(a.payFrom))?.name || '') : '';
-  const rows = [infoRow('餘額', acctMoney(a.balance, a), Number(a.balance) < 0 ? 'expense-text' : ''), infoRow('記帳筆數', n), infoRow('主幣種', esc(acctCur(a))), infoRow('帳戶分組', esc(a.group || acctTypeLabel(a)))];
+  const rows = [infoRow(card ? (Number(a.balance) > 0 ? '溢繳金額' : '總欠款') : '餘額', acctMoney(card ? Math.abs(Number(a.balance || 0)) : a.balance, a), Number(a.balance) < 0 ? 'expense-text' : ''), infoRow('記帳筆數', n), infoRow('主幣種', esc(acctCur(a))), infoRow('帳戶分組', esc(a.group || acctTypeLabel(a)))];
   if (a.bank) rows.push(infoRow('所屬銀行／主帳戶', esc(a.bank)));
   if (card) rows.push(infoRow('信用額度', a.limit ? money(a.limit) : '尚未設定'), infoRow('結帳日', `每月 ${a.statement || 15} 日`), infoRow('繳款期限', due), infoRow('扣繳帳戶', payFrom ? esc(payFrom) : '無'), infoRow('紅利回饋', a.rewardPct ? `${a.rewardPct}%` : '無'));
   rows.push(infoRow('不計入總資產', a.excludeNet ? '是' : '否'), infoRow('封存帳戶', a.archived ? '是' : '否'));
@@ -375,7 +379,7 @@ function acctCurrencyField(cur, locked) {
 function acctEditFormHTML(a) {
   const locked = acctHasTx(a.id), card = a.type === 'card', bal = Number(a.balance || 0);
   const period = card ? cardPeriod(a, new Date(), 0) : null;
-  return `<div class="acct-edit-top"><div class="account-detail-icon">${svgForAccount(a)}</div><small>餘額 ${esc(acctCur(a))}</small><strong class="${bal < 0 ? 'expense-text' : ''}">${acctMoney(bal, a)}</strong>${period ? `<small>帳單週期 ${period.start} ～ ${period.end}</small>` : ''}</div>
+  return `<div class="acct-edit-top"><div class="account-detail-icon">${svgForAccount(a)}</div>${card ? cardOweHTML(a) : `<small>餘額 ${esc(acctCur(a))}</small><strong class="${bal < 0 ? 'expense-text' : ''}">${acctMoney(bal, a)}</strong>`}${period ? `<small>帳單週期 ${period.start} ～ ${period.end}</small>` : ''}</div>
   ${acctImageFieldHTML(a)}
   <div class="form-grid">
     <label>帳戶名稱<input name="aname" required maxlength="30" value="${esc(a.name || '')}"></label>

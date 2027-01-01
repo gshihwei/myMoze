@@ -22,3 +22,4 @@
 
 ## Commit
 - 發版：`V27.x.y: 中文說明`。其他：`fix(bank-worker): 中文說明` 這種格式。
+- 發版的 commit 推上 `main` 後，在該 commit 打輕量 tag `v27.x.y`（小寫 v），並用 `git push origin v27.x.y` 推上遠端。一般 commit 不打 tag。

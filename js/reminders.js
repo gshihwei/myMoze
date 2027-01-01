@@ -18,7 +18,7 @@ function creditDueInfo(card, today) {
   for (const off of [-1, 0]) {
     const period = cardPeriod(card, mid, off);
     const spend = cardSpendSum(cardSpendTxs(card, period.start, period.end));
-    const paid = creditStatementPayments(card, period).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const paid = creditStatementPayments(card, period).reduce((s, t) => s + cardPayAmt(t), 0);
     const owed = Math.round((spend - paid) * 100) / 100;
     if (owed <= 0) continue;
     const due = cardStatementDueDate(card, period), days = Math.round((due - mid) / 864e5);

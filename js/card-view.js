@@ -20,12 +20,27 @@ function cardViewBankHTML(card, bk, r) {
     b.amount != null && Math.abs(b.amount - r.payable) >= 1 ? infoRow('帳小簿推算應繳', `−${m(r.payable)}（差 ${m(Math.abs(b.amount - r.payable))}）`) : ''];
   return `<section class="cv-bank"><div class="cv-bank-head"><b>🏦 ${esc(bk.f.name || '銀行')}帳單</b><span class="credit-status credit-status-${st[0]}">${st[1]}</span></div>${rows.join('')}</section>`;
 }
+// What a card owes today, split into the billed part still unpaid and 未出帳. The bank's latest bill (銀行同步) decides what is
+// billed; right after a closing date the bank may not have issued the new bill yet, so the previous one still counts for 7 days.
+function cardOwe(card, base) {
+  const now = base || new Date(), bal = acctNow(card), debt = Math.max(0, -bal), sts = [0, -1].map(offset => ({ offset, st: creditStmt(card, now, offset) }));
+  const bk = typeof bankBillOf === 'function' ? bankBillOf(card) : null, hit = bk && bk.bill.amount != null ? billBankMatch(card, bk.bill, sts) : null;
+  const fresh = hit && (hit.offset === 0 || isoDate(now) <= addDaysIso(sts[0].st.period.end, 7));
+  const left = fresh ? (bk.bill.paid === true ? 0 : bk.bill.amount - hit.st.paid) : creditStats(card, now, 0).remaining;
+  const billed = Math.round(Math.min(debt, Math.max(0, left)) * 100) / 100;
+  return { debt, billed, unbilled: Math.round((debt - billed) * 100) / 100, over: Math.max(0, bal) };
+}
+function cardOweHTML(card) {
+  const o = cardOwe(card), cur = esc(acctCur(card));
+  if (o.over) return `<small>溢繳金額 ${cur}</small><strong class="income-text">${acctMoney(o.over, card)}</strong>`;
+  return `<small>未出帳金額 ${cur}</small><strong class="${o.unbilled ? 'expense-text' : ''}">${acctMoney(o.unbilled, card)}</strong>${o.billed ? `<small>已出帳待繳 ${acctMoney(o.billed, card)}・總欠款 ${acctMoney(o.debt, card)}</small>` : ''}`;
+}
 function cardViewHTML(card) {
   const off = creditStatementOffset, r = cardViewRows(card, off), s = cvSt(), neg = v => (v ? `−${acctMoney(v, card)}` : acctMoney(0, card)), due = cardStatementDueDate(card, r.period), status = creditStatementStatus(card, r.period, r.paid, r.payable), u = creditUsage(card);
   const bk = cardViewBank(card, r.period), pays = creditStatementPayments(card, r.period), key = t => cardTxDate(t) + (t.time || ''), tx = reconItems(card, r.period, 'asc').sort((a, b) => (s.asc ? 1 : -1) * key(a).localeCompare(key(b))), cur = r.period.end >= isoDate(new Date());
   const sw = `<select class="acct-switch" data-acct-switch aria-label="切換帳戶">${acctOrdered(state.accounts).filter(x => x.type === 'card').map(x => `<option value="${esc(x.id)}"${x.id === card.id ? ' selected' : ''}>${acctName(x)}</option>`).join('')}</select>`;
   const head = `<div class="detail-close-row"><button type="button" class="secondary" data-close-credit>← 返回帳戶</button></div><div class="cv-head">${sw}<span><button type="button" class="icon" data-acct-history="${esc(card.id)}" aria-label="歷史統計">▤</button><button type="button" class="icon" data-acct-menu="${esc(card.id)}" aria-label="更多功能">⋯</button></span></div><div class="entry-tabs"><button type="button" data-cv-tab="tx" class="${s.tab === 'tx' ? 'active' : ''}">交易明細</button><button type="button" data-cv-tab="info" class="${s.tab === 'info' ? 'active' : ''}">帳戶資訊</button></div>`;
-  if (s.tab === 'info') return `${head}<div class="cv-info"><div class="cv-ico">${svgForAccount(card)}</div><div class="cv-bal"><small>餘額 ${esc(acctCur(card))}</small><strong class="${card.balance < 0 ? 'expense-text' : 'income-text'}">${acctMoney(Math.abs(card.balance), card)}</strong></div>${card.note ? `<p class="hint">${esc(card.note)}</p>` : ''}</div>${acctInfoHTML(card)}${limitGroupHTML(card)}${creditRewardHTML(card, r.spend, r.owed)}`;
+  if (s.tab === 'info') return `${head}<div class="cv-info"><div class="cv-ico">${svgForAccount(card)}</div><div class="cv-bal">${cardOweHTML(card)}</div>${card.note ? `<p class="hint">${esc(card.note)}</p>` : ''}</div>${acctInfoHTML(card)}${limitGroupHTML(card)}${creditRewardHTML(card, r.spend, r.owed)}`;
   const row = t => `<button type="button" class="notice-row" data-tx-open="${esc(t.id)}"><div class="notice-ico">${catIconHTML(cat(t.category))}</div><div class="day-main"><small>${fmtDate(t.date)} ${WEEKDAYS[new Date(t.date + 'T00:00:00').getDay()]} ${esc(t.time || '')}</small><b>${esc(t.name)}</b><small>${esc([t.postDate ? `延後入帳於 ${fmtDate(t.postDate)}` : '', t.installment ? `分期 #${t.installment.n} / ${t.installment.total}` : '', t.merchant].filter(Boolean).join('・'))}</small></div><div class="day-side"><b class="${cardLineAmount(t) < 0 ? 'income-text' : 'expense-text'}">${cardLineAmount(t) < 0 ? '−' : ''}${acctMoney(Math.abs(t.amount), card)}</b><small>${t.recon ? '✓ ' : ''}${esc((state.projects || []).find(p => String(p.id) === String(t.project))?.name || '')}</small></div></button>`;
   return `${head}<div class="credit-period"><button type="button" data-credit-prev aria-label="上一期">‹</button><strong>${fmtDate(r.period.start)} － ${fmtDate(r.period.end)}</strong><button type="button" data-credit-next ${off >= 1 ? 'disabled' : ''} aria-label="下一期">›</button></div>
   <section class="cv-stats">${infoRow('新增花費', neg(r.spend))}${infoRow('上期欠款', neg(r.prev))}${infoRow('應繳金額', neg(r.payable))}${infoRow('已繳金額', r.paid ? `+${acctMoney(r.paid, card)}` : acctMoney(0, card))}${infoRow('帳單分期', r.inst ? `+${acctMoney(r.inst, card)}` : r.owed > 0 ? '<button type="button" class="tx-link" data-cv-inst>進行分期</button>' : '---')}${infoRow('對帳筆數', `${r.done} / ${r.total}${r.total && r.done === r.total ? ' ✅' : ''}`)}${infoRow('剩餘帳款', r.left > 0 ? `<span class="expense-text">−${acctMoney(r.left, card)}</span>` : cur ? acctMoney(0, card) : '✔ 已繳清')}</section>

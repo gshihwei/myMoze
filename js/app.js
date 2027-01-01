@@ -208,7 +208,7 @@ function renderRecent(){recent.innerHTML=state.transactions.slice().sort((a,b)=>
 // V26.3 overview: credit card bills and loan tracking by person.
 function avatarHtml(o){const n=String((o&&typeof o==='object'?o.name:o)||'?');let h=0;for(const ch of n)h=(h*31+ch.codePointAt(0))%360;return `<span class="avatar" style="--h:${h}">${esc([...n.trim()][0]||'?')}</span>`}
 function mdLabel(date){const [,m,d]=String(date).split('-').map(Number);return `${m}/${d}`}
-function cardBill(a,base=new Date()){const p=cardPeriod(a,base,0),bill=cardSpendSum(cardSpendTxs(a,p.start,p.end)),paid=creditStatementPayments(a,p).reduce((s,t)=>s+Math.abs(Number(t.amount||0)),0),status=creditStatementStatus(a,p,paid,bill);return {card:a,period:p,bill:Math.round(bill),paid:Math.round(paid),due:Math.max(0,Math.round(bill-paid)),status}}
+function cardBill(a,base=new Date()){const p=cardPeriod(a,base,0),bill=cardSpendSum(cardSpendTxs(a,p.start,p.end)),paid=creditStatementPayments(a,p).reduce((s,t)=>s+cardPayAmt(t),0),status=creditStatementStatus(a,p,paid,bill);return {card:a,period:p,bill:Math.round(bill),paid:Math.round(paid),due:Math.max(0,Math.round(bill-paid)),status}}
 function cardBills(base=new Date()){return withTxIndex(()=>cardBillsRun(base))}
 function cardBillsRun(base){const order={overdue:0,unpaid:1,partial:1,paid:2};return state.accounts.filter(a=>a.type==='card').map(a=>cardBill(a,base)).sort((x,y)=>(order[x.status.key]-order[y.status.key])||x.status.date.localeCompare(y.status.date))}
 function loanGroups(){const map=new Map();for(const l of (state.loans||[])){if(loanStatus(l)!=='active')continue;const p=l.person||'未指定對象';if(!map.has(p))map.set(p,{person:p,receivable:0,payable:0,net:0,latest:'',firstId:l.id});const g=map.get(p),dir=loanDirection(l),out=loanOutstanding(l);g[dir]+=1;g.net+=(dir==='receivable'?1:-1)*out;const last=[l.date,...(l.payments||[]).map(x=>x.date)].filter(Boolean).sort().pop()||'';if(last>g.latest)g.latest=last}return [...map.values()].sort((a,b)=>Math.abs(b.net)-Math.abs(a.net))}
@@ -269,7 +269,7 @@ function paymentBelongsToPeriod(payment, card, period){
   return payment.date>period.end&&payment.date<=nextEnd;
 }
 function creditStatementPayments(card,period){
-  return (txIndexOf(card.id,'pay')||state.transactions).filter(t=>t.cardPayment&&String(t.toAccount)===String(card.id)&&paymentBelongsToPeriod(t,card,period)).concat((txIndexOf(card.id,'own')||state.transactions).filter(t=>t.offsetKey&&!isUnappliedPending(t)&&t.offsetKey===creditStatementKey(card,period))).sort((a,b)=>b.date.localeCompare(a.date));
+  return (txIndexOf(card.id,'pay')||state.transactions).filter(t=>isCardPay(t)&&String(t.toAccount)===String(card.id)&&paymentBelongsToPeriod(t,card,period)).concat((txIndexOf(card.id,'own')||state.transactions).filter(t=>t.offsetKey&&!isUnappliedPending(t)&&t.offsetKey===creditStatementKey(card,period))).sort((a,b)=>b.date.localeCompare(a.date));
 }
 function creditStatementStatus(card, period, paid, dueAmount){
   const dueDate=cardStatementDueDate(card,period), today=new Date(); today.setHours(0,0,0,0);
@@ -312,7 +312,7 @@ function renderCreditAccountDetail(){
   const unbilled=creditStatementOffset===0?cardSpendTxs(card,period.end,today).filter(t=>cardTxDate(t)>period.end).sort((a,b)=>b.date.localeCompare(a.date)):[];
   const payments=creditStatementPayments(card,period);
   const current=cardSpendSum(statementTx);
-  const paid=payments.reduce((sum,t)=>sum+t.amount,0);
+  const paid=payments.reduce((sum,t)=>sum+cardPayAmt(t),0);
   const due=Math.max(0,current-paid);
   const outstanding=Math.max(0,Math.abs(card.balance));
   const usage=creditUsage(card),limit=usage.limit,available=usage.available,pct=Math.min(100,usage.pct);
@@ -331,7 +331,7 @@ function showInlinePayment(cardId,periodArg=null){
   const wrap=document.getElementById('creditPaymentForm'); if(!wrap)return;
   const card=acct(cardId), period=periodArg||cardPeriod(card,new Date(),creditStatementOffset), payments=creditStatementPayments(card,period);
   const statementTotal=cardSpendSum(cardSpendTxs(card,period.start,period.end));
-  const paid=payments.reduce((s,t)=>s+t.amount,0);
+  const paid=payments.reduce((s,t)=>s+cardPayAmt(t),0);
   const statementDue=Math.max(0,statementTotal-paid);
   const outstanding=Math.max(0,Math.abs(card.balance));
   const maxAmount=Math.min(statementDue,outstanding);

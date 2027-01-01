@@ -15,7 +15,7 @@ function fvHit(t, q, k) {
 function fvTypeOf(t) { return isLoanTx(t) ? ((t.direction || t.loanDirection) === 'payable' ? '應付款項' : '應收款項') : t.kind === 'transfer' ? '轉帳' : t.kind === 'income' ? '收入' : t.kind === 'balance_adjustment' ? '餘額調整' : '支出'; }
 function fvCond(t, f) {
   if (f.from && t.date < f.from) return false; if (f.to && t.date > f.to) return false; const a = Math.abs(Number(t.amount || 0)); if (f.min !== '' && a < Number(f.min)) return false; if (f.max !== '' && a > Number(f.max)) return false;
-  if (f.types.length && !f.types.includes(fvTypeOf(t))) return false; if (f.events.length && !f.events.includes(t.kind === 'loanPayment' || t.cardPayment ? 'repay' : rptEvent(t))) return false; return !f.exec.length || f.exec.includes(rptExec(t));
+  if (f.types.length && !f.types.includes(fvTypeOf(t))) return false; if (f.events.length && !f.events.includes(t.kind === 'loanPayment' || isCardPay(t) ? 'repay' : rptEvent(t))) return false; return !f.exec.length || f.exec.includes(rptExec(t));
 }
 // { list (after field), counts } for the query + conditions.
 function fvRun(s) {
