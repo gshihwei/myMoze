@@ -3,7 +3,7 @@
 // ledgerEffects, isUnappliedPending, render, renderCalendar). Function declarations / var only.
 
 // ---------- app version (V<MAJOR>.<MINOR>.<PATCH>: MINOR for features, PATCH for fixes; keep in step with sw.js, index.html, manifest.json) ----------
-function appVersion() { return 'V27.10.13'; }
+function appVersion() { return 'V27.10.14'; }
 function appReleaseDate() { return '2027-01-02'; }
 function appVersionLabel() { const [y, m, d] = appReleaseDate().split('-').map(Number); return { version: appVersion(), date: `${y}.${String(m).padStart(2, '0')}.${String(d).padStart(2, '0')}` }; }
 // newest app shell cache ('moze-v26.26-shell-v1' → 'V26.26'), compared numerically so V26.26 beats V26.9
@@ -74,6 +74,13 @@ function periodKeyOf(date, d = monthStartDay()) { const dt = typeof date === 'st
 
 // Leading blank cells before day 1 for the configured first weekday (0 = Sunday, 1 = Monday).
 function calendarLead(y, m) { return (new Date(y, m, 1).getDay() - (prefs().weekStart || 0) + 7) % 7; }
+// Parts of 設定／概覽 that show categories, accounts or records. settingsInit() runs before the data is loaded, so the first
+// try may fail (a saved template looks up its category); they are drawn again once it is. One failing part never stops the app.
+function settingsRenderData() {
+  for (const f of [renderFxPrefs, renderTemplates, renderModes, renderCarrier, renderPrefPlus, applyPrefPlus, applyAccent, appBadge, renderQuickAccess, searchHistFill, renderOffline, renderPrefSync, ...(typeof renderReimburseSettings === 'function' ? [renderReimburseSettings] : [])]) {
+    try { f(); } catch (e) { if (state) console.warn('settings', f.name, e); }
+  }
+}
 function settingsInit() {
   const p = prefs();
   renderAppVersion();
@@ -89,12 +96,7 @@ function settingsInit() {
   const rd = document.getElementById('prefRemindDays'); if (rd) { rd.value = String(p.remindDays); rd.onchange = () => { setPref('remindDays', Number(rd.value)); renderReminders(); }; }
   const th = document.getElementById('prefTheme'); if (th) { th.value = p.theme || 'dark'; th.onchange = () => setPref('theme', th.value); }
   if (typeof matchMedia === 'function') { const mq = matchMedia('(prefers-color-scheme: light)'); mq.addEventListener?.('change', () => { if (prefs().theme === 'system') applyTheme(); }); }
-  renderFxPrefs();
-  renderTemplates();
-  renderModes();
-  renderCarrier();
-  renderPrefPlus(); applyPrefPlus(); applyAccent(); appBadge(); renderQuickAccess(); searchHistFill(); renderOffline(); renderPrefSync();
-  if (typeof renderReimburseSettings === 'function') renderReimburseSettings();
+  settingsRenderData();
   const pb = document.getElementById('privacyBtn'); if (pb) pb.textContent = privacyOn() ? '🙈' : '👁';
   lockSettingsRender();
   if (lockEnabled()) lockShow(); else delete document.documentElement.dataset.locked;

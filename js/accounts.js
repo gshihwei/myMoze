@@ -289,13 +289,17 @@ var selectedBank;   // { key: 'card' | 'foreign', bank } while a bank's detail s
 // Read-only work over many cards runs inside withTxIndex(): transactions are grouped by account once instead of scanned per card.
 function withTxIndex(fn) {
   if (window.__txIdx) return fn();
-  const own = new Map(), pay = new Map(), add = (m, k, t) => { k = String(k); const l = m.get(k); if (l) l.push(t); else m.set(k, [t]); };
-  for (const t of (state.transactions || [])) { add(own, t.account, t); if (isCardPay(t)) add(pay, t.toAccount, t); }
+  const types = new Map((state.accounts || []).map(a => [String(a.id), a.type])), typeOf = k => types.get(String(k)), own = new Map(), pay = new Map(), add = (m, k, t) => { k = String(k); const l = m.get(k); if (l) l.push(t); else m.set(k, [t]); };
+  for (const t of (state.transactions || [])) { add(own, t.account, t); if (isCardPay(t, typeOf)) add(pay, t.toAccount, t); }
   window.__txIdx = { own, pay }; try { return fn(); } finally { window.__txIdx = null; }
 }
 function txIndexOf(aid, kind) { const x = window.__txIdx; return x ? x[kind].get(String(aid)) || [] : null; }
 // A card payment: marked as one, or any transfer into a card from an account that is not a card (銀行同步入帳、手動轉帳、匯入).
-function isCardPay(t) { return !!t && (!!t.cardPayment || (t.kind === 'transfer' && !isUnappliedPending(t) && acct(t.toAccount)?.type === 'card' && !!acct(t.account)?.type && acct(t.account).type !== 'card')); }
+// typeOf: account id → type, passed in when many records are checked at once.
+function isCardPay(t, typeOf) {
+  if (!t) return false; if (t.cardPayment) return true; if (t.kind !== 'transfer' || isUnappliedPending(t)) return false;
+  const type = typeOf || (k => acct(k).type), from = type(t.account); return !!from && from !== 'card' && type(t.toAccount) === 'card';
+}
 // What the payment takes off the card, in the card's currency.
 function cardPayAmt(t) { return Math.abs(Number((t.kind === 'transfer' ? t.toBalanceEffect ?? t.toAmount : undefined) ?? t.amount) || 0); }
 function cardTxDate(t) { return t.postDate || t.date; }
