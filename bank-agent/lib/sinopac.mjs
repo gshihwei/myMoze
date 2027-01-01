@@ -10,7 +10,7 @@
 // shape. See bank-agent/LICENSE-ALLSET.txt.
 import { randomUUID } from 'node:crypto';
 import { assertLoginPageAvailable, launchBankBrowser, openLoginPage, waitForManualLogin } from './browser.mjs';
-import { addDays, arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, shiftMonths, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { addDays, arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, shiftMonths, str, taipeiDate, taipeiNow, uniqueId, walkBack, TEXT_TAIL } from './util.mjs';
 
 export const MOBILE_HOST = 'https://m.sinopac.com';
 export const LOGIN_URL = `${MOBILE_HOST}/m/member/login/m_login.aspx`;
@@ -43,7 +43,7 @@ const apiError = (message, transient = false) => Object.assign(new BankError(mes
 // ---- text, numbers, dates ----
 const plain = v => str(v).replace(/<br\s*\/?\s*>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim();
 // Bank text without HTML, ID numbers or long account/card numbers (only the last four digits stay).
-export const sinopacText = v => plain(v).replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, m => `****${m.replace(/\D/g, '').slice(-4)}`);
+export const sinopacText = (v, keep = 4) => plain(v).replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, m => `****${m.replace(/\D/g, '').slice(-keep)}`);
 // Strict deposit amounts: "1,234", -56.7.
 function money(v) { if (typeof v === 'number') return Number.isFinite(v) ? v : undefined; const t = plain(v).replace(/,/g, ''); return /^[+-]?\d+(?:\.\d+)?$/.test(t) ? Number(t) : undefined; }
 // Card amounts as printed: "NT$1,234", "(50)", "-50 元". Percentages are not amounts.
@@ -335,7 +335,7 @@ function parseDeposits(d, used, accounts, tx, cutoff) {
       for (const r of env.SubInfo.filter(isRecord)) {
         const when = plain(r.DataText1), date = isoDate(when), amount = money(r.DataText4);
         if (!date || date < cutoff || amount == null || amount === 0) continue;
-        const time = hhmm(when), desc = sinopacText(r.DataText3) || sinopacText(r.DataText8) || (amount < 0 ? '永豐存款支出' : '永豐存款存入'), memo = sinopacText(r.DataText8);
+        const time = hhmm(when), desc = sinopacText(r.DataText3, TEXT_TAIL) || sinopacText(r.DataText8, TEXT_TAIL) || (amount < 0 ? '永豐存款支出' : '永豐存款存入'), memo = sinopacText(r.DataText8, TEXT_TAIL);
         const base = ['sinopac-dep', ident, cur, date, amount, str(money(r.DataText5)), plain(r.DataText6)].join(':'), o = (occ.get(base) ?? 0) + 1; occ.set(base, o);
         const t = { key: `${base}:${o}`, acct: id, date, time, amount, currency: cur, desc }; if (memo && memo !== desc) t.party = memo;
         tx.push(t);

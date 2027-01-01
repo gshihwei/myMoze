@@ -7,7 +7,7 @@
 // a visible Edge window with a manual login instead of Cloudflare Browser Run (the automatic verification-code path was left
 // out on purpose), no stored cookies, no zod or node-forge, output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack, TEXT_TAIL } from './util.mjs';
 
 export const RWD_URL = 'https://my.taishinbank.com.tw/TIBNetBank/svc/rwd/index.html';
 const BANK_ORIGIN = 'https://my.taishinbank.com.tw';
@@ -38,7 +38,7 @@ const apiError = (message, transient = false) => Object.assign(new BankError(mes
 // ---- text, numbers, dates ----
 const plain = v => str(v).replace(/<br\s*\/?\s*>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;/gi, ' ').replace(/\s+/g, ' ').trim();
 // Bank text without HTML, ID numbers or long account/card numbers (only the last four digits stay).
-export const taishinText = v => plain(v).replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, m => `****${m.replace(/\D/g, '').slice(-4)}`);
+export const taishinText = (v, keep = 4) => plain(v).replace(/[A-Z][12]\d{8}/gi, '[身分證已遮罩]').replace(/\d(?:[ -]?\d){7,}/g, m => `****${m.replace(/\D/g, '').slice(-keep)}`);
 // Strict deposit amounts: "1,234", 56.7.
 function money(v) { if (typeof v === 'number') return Number.isFinite(v) ? v : undefined; const t = plain(v).replace(/,/g, ''); return /^[+-]?\d+(?:\.\d+)?$/.test(t) ? Number(t) : undefined; }
 // Card amounts as printed: "NT$1,234", "(50)", "-50".
@@ -288,8 +288,8 @@ function parseDeposits(d, used, accounts, tx, cutoff) {
         // the bank prints "-" in the unused column: no withdrawal → a deposit, no deposit → a withdrawal
         const noOut = isDash(r.txnamtOut), noIn = isDash(r.txnamtIn), size = Math.abs(money(r.txnamt) ?? money(noOut ? r.txnamtIn : r.txnamtOut) ?? NaN);
         const amount = noOut && !noIn ? size : !noOut && noIn ? -size : (money(r.txnamtOut) ?? 0) > 0 ? -money(r.txnamtOut) : (money(r.txnamtIn) ?? 0) > 0 ? money(r.txnamtIn) : NaN;
-        const desc = taishinText(r.memo) || '台新存款交易', party = taishinText(r.message) || undefined;
-        push({ key: ['taishin-dep', ident, 'TWD', when.date, when.time, amount, str(money(r.newbal)), str(r.procSeq), desc].join(':'), acct: id, date: when.date, time: when.time, amount, currency: 'TWD', desc, party });
+        const desc = taishinText(r.memo, TEXT_TAIL) || '台新存款交易', keyDesc = taishinText(r.memo) || '台新存款交易', party = taishinText(r.message, TEXT_TAIL) || undefined;
+        push({ key: ['taishin-dep', ident, 'TWD', when.date, when.time, amount, str(money(r.newbal)), str(r.procSeq), keyDesc].join(':'), acct: id, date: when.date, time: when.time, amount, currency: 'TWD', desc, party });
       }
     }
   }
@@ -307,8 +307,8 @@ function parseDeposits(d, used, accounts, tx, cutoff) {
       const when = whenOf(r.TRANSACTION_DATE_TIME_DSC) ?? whenOf(r.TRANSACTION_DATE_TIME) ?? whenOf(r.TX_DATE); if (!when) continue;
       const out = isDash(r.DRWAMT), inc = isDash(r.DEPAMT);
       const amount = out && !inc ? Math.abs(money(r.DEPAMT) ?? NaN) : !out && inc ? -Math.abs(money(r.DRWAMT) ?? NaN) : NaN; // both "-": a zero interest row
-      const desc = taishinText(r.REMARKS) || (amount < 0 ? '台新外幣支出' : '台新外幣存入');
-      push({ key: ['taishin-fx', ident, cur, when.date, when.time, amount, str(money(r.ACCT_BAL)), desc].join(':'), acct: id, date: when.date, time: when.time, amount, currency: cur, desc });
+      const none = amount < 0 ? '台新外幣支出' : '台新外幣存入', desc = taishinText(r.REMARKS, TEXT_TAIL) || none, keyDesc = taishinText(r.REMARKS) || none;
+      push({ key: ['taishin-fx', ident, cur, when.date, when.time, amount, str(money(r.ACCT_BAL)), keyDesc].join(':'), acct: id, date: when.date, time: when.time, amount, currency: cur, desc });
     }
   }
 }

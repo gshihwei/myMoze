@@ -126,6 +126,17 @@ test('轉帳兩端的銀行明細：一端入帳後另一端自動對應，批�
   assert.equal(h.run('bankAutoMatch()'), 2); assert.deepEqual(h.J("txById('m').bankIds").sort(), ['esun:cp', 'esun:pay']);
 });
 
+test('備註：自己寫的附言在前，銀行用語與末四碼在後；沒有帳號的明細維持原樣', () => {
+  const b = bundle(base([]));
+  for (const [d, p, want] of [
+    ['跨行轉帳', '****5095爸爸長照險', '爸爸長照險（跨行轉帳 ****5095）'], ['跨行轉帳', '轉給 ****0123', '跨行轉帳 轉給 ****0123'],
+    ['跨行轉帳', '****95095爸爸長照險', '爸爸長照險（跨行轉帳 ****95095）'], ['跨行轉帳', '…95095 房租', '房租（跨行轉帳 …95095）'],
+    ['跨行轉帳', '房租****5095', '房租（跨行轉帳 ****5095）'], ['跨行轉帳', '****5095', '跨行轉帳 ****5095'],
+    ['ACH存入****4632', '', 'ACH存入 ****4632'], ['跨行轉****5095爸爸長照險', '', '爸爸長照險（跨行轉 ****5095）'],
+    ['跨行轉帳', '房租 十二月', '跨行轉帳 · 房租 十二月'], ['現金提', undefined, '現金提'], ['轉帳', '轉帳 房租', '轉帳 房租'], ['轉帳', '****1111 ****2222', '轉帳 · ****1111 ****2222'],
+  ]) assert.equal(b.J(`bankNote(${JSON.stringify(d)},${JSON.stringify(p)})`), want);
+});
+
 test('記帳表單帶入判斷結果；待處理列顯示判斷與一鍵入帳，頁面有「全部一鍵入帳」', () => {
   const b = bundle(base([dep('w1', '2026-11-20', -3000, '現金提'), dep('x2', '2026-11-09', -60, '<img src=x onerror=alert(1)>')]));
   b.run('var __o=[];window.openTx=(k,v)=>__o.push([k,v]);sheetEl=()=>({hidden:false})'); b.run("bankRecord(bankItemById('esun:w1'))");
@@ -133,7 +144,7 @@ test('記帳表單帶入判斷結果；待處理列顯示判斷與一鍵入帳�
   // 銀行明細帶進 note，且轉帳切回收入／支出時帳戶改回該銀行明細的帳戶
   const s2 = bundle(base([{ ...dep('in1', '2026-09-14', 6000, '轉帳存入'), party: '轉出****9095 台南住宿Ｈａｎ' }]));
   s2.run('var __o=[];window.openTx=(k,v)=>__o.push([k,v]);sheetEl=()=>({hidden:false})'); s2.run("bankRecord(bankItemById('esun:in1'))");
-  assert.equal(s2.J('__o[0][1].note'), '轉帳存入 · 轉出****9095 台南住宿Ｈａｎ');
+  assert.equal(s2.J('__o[0][1].note'), '台南住宿Han（轉帳存入 轉出 ****9095）');
   assert.equal(s2.J('window.__bankAcct'), 'esun');
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /wasT&&!isT&&window\.__bankSave&&window\.__bankAcct&&formAccount/);
   const r = b.run("bankRowHTML(bankItemById('esun:w1'),'todo')");
@@ -352,6 +363,7 @@ test('沒寫「A轉B」的轉帳字樣：用銀行名稱、遮罩帳號末四碼
   const b = world([brow('sp', 1, 1200, '連動轉', 'ACH存入****4632')]);
   assert.deepEqual(lab(planAny(b, 'sinopac:1')), ['transfer', 'ctbc', 'sp', '轉帳', true, '轉入 ← 中信活存']);
   assert.equal(b.run("bankFindOtherAcct('ACH存入＊＊＊＊4632',acct('sp'),'TWD').id"), 'ctbc');
+  assert.equal(b.run("bankFindOtherAcct('ACH存入****94632',acct('sp'),'TWD').id"), 'ctbc', '末五碼仍以末四碼認帳戶'); assert.equal(b.run("bankFindOtherAcct('ACH存入****46329',acct('sp'),'TWD')"), null);
   assert.equal(b.run("bankFindOtherAcct('ACH存入****0000',acct('sp'),'TWD')"), null);
   b.run("acct('ubot').bankLink='ubot:dep:4632:TWD'"); assert.equal(b.run("bankFindOtherAcct('ACH存入****4632',acct('sp'),'TWD')"), null, '兩個帳戶同末四碼：不猜');
   for (const desc of ['手機轉帳', '行動自轉', '行動跨轉', 'ＣＤ轉收', 'CD轉入', 'CD轉出', 'ATMF 轉入', 'ATMF 轉出', 'ATMF延轉', '連動轉', 'ACH存入', 'ACH扣款', '轉帳支取', '轉帳存入']) {
@@ -453,4 +465,45 @@ test('外幣帳戶扣的卡費：列出同銀行的台幣卡（幣倍卡優先�
   // the saved cross-currency transfer pairs with the USD row
   b.run("state.transactions.push({id:'n',kind:'transfer',date:'2026-04-08',amount:38.52,account:'usd',toAccount:'dual',toAmount:1230,toBalanceEffect:1230,tags:[]});bankAutoMatch()");
   assert.equal(b.J("bankItemById('esun:fx').t.id"), 'n');
+});
+test('支出分類：「手機轉帳」這類管道用語不當成手機；附言真的寫手機才算；門票歸娛樂', () => {
+  const cats = l => `state.categories=state.categories.filter(c=>String(c.id).startsWith('__')).concat(${JSON.stringify(l.map(([id, name]) => ({ id, name, kind: 'expense' })))})`;
+  const rows = [['手機轉帳', '****3379 大巨蛋棒球門票'], ['手機轉帳', '****3379 手機殼'], ['手機轉帳', '****3379 小明'], ['手機轉帳', undefined], ['ＡＴＭ跨行轉', '演唱會'], ['手機轉接頭', undefined], ['部門票據', undefined]];
+  const mk = l => { const b = world(rows.map(([d, p], k) => brow('ubot', k + 1, -100 - k, d, p))); b.run(cats(l)); return k => planAny(b, 'ubot:' + k); };
+  const got = mk([['el', '電子產品'], ['fun', '娛樂'], ['oth', '其他']]);
+  assert.deepEqual([got(1).kind, got(1).category, got(1).name, got(1).ready], ['expense', 'fun', '大巨蛋棒球門票', true]);
+  assert.deepEqual([got(2).category, got(2).ready], ['el', true]);
+  for (const k of [3, 4]) assert.deepEqual([got(k).category === 'el', got(k).ready], [false, false], 'ubot:' + k);
+  assert.equal(got(5).category, 'fun'); assert.equal(got(6).category, 'el', '不是管道用語'); assert.notEqual(got(7).category, 'fun');
+  const none = mk([['el', '電子產品'], ['oth', '其他']])(1); assert.deepEqual([none.category, none.ready], ['', false], '沒有娛樂類分類就不猜');
+});
+test('帳號只放備註：一鍵入帳與表單的商家、名稱不帶帳號；沒有帳號的明細備註留空給發票品項', () => {
+  const b = world([brow('ubot', 1, -4386, '手機轉帳', '****13379 大巨蛋棒球門票'), brow('ubot', 2, -200, '手機轉帳', '…95095 手機殼'), brow('ubot', 3, -300, '手機轉帳', '演唱會'), brow('ubot', 4, -400, '手機轉帳', '轉給 ****90123'), brow('sp', 5, 1200, '連動轉', 'ACH存入****94632')]);
+  b.run(`state.categories=state.categories.filter(c=>String(c.id).startsWith('__')).concat([{id:'fun',name:'娛樂',kind:'expense'},{id:'el',name:'電子產品',kind:'expense'}])`);
+  const put = k => b.J(`(()=>{const i=bankItemById('${k}'),t=bankApply(i);return [t.kind,t.name,t.merchant,t.note]})()`);
+  assert.equal(planAny(b, 'ubot:4').merchant, '手機轉帳', '只有帳號就用摘要');
+  assert.deepEqual(put('ubot:1'), ['expense', '大巨蛋棒球門票', '大巨蛋棒球門票', '大巨蛋棒球門票（手機轉帳 ****13379）']);
+  assert.deepEqual(put('ubot:2'), ['expense', '手機殼', '手機殼', '手機殼（手機轉帳 …95095）']);
+  assert.deepEqual(put('ubot:3'), ['expense', '演唱會', '演唱會', '']);
+  assert.deepEqual(put('sinopac:5'), ['transfer', '轉帳', '', '連動轉 ACH存入 ****94632']);
+  // 以前記的商家帶帳號：沿用分類時也去掉
+  const h = world([brow('ubot', 1, -100, '手機轉帳', '****13379 棒球隊費')]);
+  h.run(`state.categories.push({id:'fun',name:'娛樂',kind:'expense'});state.transactions.push({id:'o',kind:'expense',date:'2026-01-01',amount:1,account:'ubot',category:'fun',name:'隊費',merchant:'****3379 棒球隊費',bankSig:bankSig('手機轉帳','****3379 棒球隊費')})`);
+  const p = planAny(h, 'ubot:1'); assert.deepEqual([p.reason, p.category, p.merchant], ['history', 'fun', '棒球隊費']);
+});
+test('帳號對應商家：末五碼帶入商家、不當成自己的轉帳；四碼與自己的帳戶不比對；可改名、刪除', () => {
+  const b = world([brow('ubot', 1, -4386, '手機轉帳', '****13379 大巨蛋棒球門票'), brow('ubot', 2, 500, '跨行轉帳', '…13379'), brow('ubot', 3, -70, '手機轉帳', '****3379 小明'), brow('sp', 4, 1200, '連動轉', 'ACH存入****94632'), brow('ubot', 5, -80, '手機轉帳', '****95095 <b>x</b>'), brow('ubot', 6, 90, '轉帳存', '****13379')]);
+  const p = k => planAny(b, k);
+  assert.equal(p('ubot:2').kind, 'transfer', '不在清單：維持原本判斷');
+  assert.match(b.run("bankRowHTML(bankItemById('ubot:5'),'todo')"), /data-bank-payee="95095">＋ 設定 95095 是誰/);
+  assert.equal(b.run("bankPayeeSet('0880-1800013379',' A ')"), true); assert.equal(b.run("bankPayeeSet('3379','B')"), false); b.run("bankPayeeSet('94632','自己')");
+  assert.equal(p('ubot:1').merchant, 'A');
+  for (const k of ['ubot:2', 'ubot:6']) assert.deepEqual([p(k).kind, p(k).merchant, p(k).ready], ['income', 'A', false], k);
+  assert.equal(p('ubot:3').merchant, '小明'); assert.deepEqual(pick(p('sinopac:4')), ['transfer', 'ctbc', 'sp', '', true], '自己的帳戶仍是轉帳');
+  const t = b.J("bankApply(bankItemById('ubot:1'),{...bankClassify(bankItemById('ubot:1')),category:state.categories.find(c=>c.kind==='expense').id,ready:true})");
+  assert.deepEqual([t.merchant, t.note], ['A', '大巨蛋棒球門票（手機轉帳 ****13379）']);
+  b.run("bankPayeeSet('13379','<i>甲</i>')"); assert.deepEqual(b.J('bankPayees().map(x=>x.no)').sort(), ['13379', '94632']);
+  for (const h of [b.run("bankRowHTML(bankItemById('ubot:2'),'todo')"), b.run('bankPayeeHTML({payeeNo:"13379"})')]) { assert.ok(h.includes('&lt;i&gt;甲') && !h.includes('<i>甲')); }
+  assert.equal(b.J("state.categories.filter(c=>c.id==='__payees__').length"), 1); assert.equal(b.J("catMains('expense').some(c=>c.id==='__payees__')"), false);
+  b.run("bankPayeeSet('13379','')"); assert.equal(p('ubot:2').kind, 'transfer'); assert.deepEqual(b.J('bankPayees().map(x=>x.no)'), ['94632']);
 });

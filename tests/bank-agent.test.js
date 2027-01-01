@@ -125,7 +125,7 @@ test('玉山資料解析：歷史已入帳取代即時授權（同一個 id）�
   assert.equal(idOf(pendingOnly), idOf(r), '授權入帳後還是同一筆');
   assert.deepEqual(r.accounts.map(a => [a.id, a.balance]), [['esun:card', -1200], ['esun:dep:1234', 5000]]); assert.equal(r.accounts[0].bill.period, '2026-11');
   const f = buildFeed(null, { source: 'esun', name: '玉山', result: r }).bank, dep = f.tx.find(t => t.acct === 'esun:dep:1234');
-  assert.deepEqual([dep.amount, dep.party], [-1000, '轉給 …0123']); assert.ok(!JSON.stringify(f).includes('12345678901234') && !JSON.stringify(f).includes('0081234567890123'));
+  assert.deepEqual([dep.amount, dep.party], [-1000, '轉給 …90123']); assert.ok(!JSON.stringify(f).includes('12345678901234') && !JSON.stringify(f).includes('0081234567890123'));
 });
 test('玉山資料解析：即時消費與未出帳特店名稱不同時（同日同卡同金額）不重複，保留未出帳名稱與即時消費時間', async () => {
   const { parseEsun } = await lib('esun.mjs');
@@ -541,7 +541,7 @@ test('台新資料解析：臺外幣存款與餘額、明細正負號、信用�
     ['taishin:card', day(5), -400, 'TWD', '餐廳', '', '12:30', '1111'], ['taishin:card', day(6), 50, 'TWD', '退貨', '', '', '1111'],
     ['taishin:card', day(1), -99, 'TWD', '咖啡店', 'pending', '08:00', '1111'], ['taishin:card', day(2), -150, 'TWD', 'Uber', 'pending', '20:00', '2222'],
   ]);
-  assert.equal(r.tx[0].party, '轉給 ****0123');
+  assert.equal(r.tx[0].party, '轉給 ****90123');
   const feed = buildFeed(null, { source: 'taishin', name: '台新', result: r }).bank;
   for (const full of ['20010100123456', '0012345', '20020100654321', '0081234567890123']) assert.ok(!JSON.stringify(feed).includes(full), `不含完整號碼 ${full}`);
   // the authorisation keeps its id when it is listed as unbilled, and again when it moves onto a statement
@@ -705,7 +705,7 @@ test('永豐資料解析：臺外幣存款、明細正負號與近三個月、�
     ['sinopac:card', day(18), 3000, 'TWD', '自扣繳款', '', '', ''], ['sinopac:card', day(10), 50, 'TWD', '退貨', '', '', '2222'],
     ['sinopac:card', day(1), -99, 'TWD', '咖啡店', 'pending', '08:00', '2222'], ['sinopac:card', day(2), 150, 'TWD', '退款 Uber', 'pending', '20:00', '1111'],
   ]);
-  assert.equal(r.tx[0].party, '轉給 ****0123');
+  assert.equal(r.tx[0].party, '轉給 ****90123');
   const feed = buildFeed(null, { source: 'sinopac', name: '永豐', result: r }).bank;
   for (const full of ['10401800123456', '0081234567890123']) assert.ok(!JSON.stringify(feed).includes(full), `不含完整號碼 ${full}`);
   // a pending authorisation keeps its id when the posted row replaces it; the posted row is not duplicated
@@ -912,7 +912,7 @@ test('台北富邦存款解析：臺外幣活存與餘額、略過定存、帳�
     ['fubon:dep:2109:USD', 'bank', 'USD', 100.5, '台北富邦外幣活期存款（USD） 末四碼 2109'],
   ]);
   assert.deepEqual(r.tx.map(t => [t.acct, t.date, t.time, t.amount, t.currency, t.desc, t.party || '']), [
-    ['fubon:dep:8901', day(3), '10:05', -1000, 'TWD', '跨行轉帳', '轉給 ****0123'], ['fubon:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''],
+    ['fubon:dep:8901', day(3), '10:05', -1000, 'TWD', '跨行轉帳', '轉給 ****90123'], ['fubon:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''],
     ['fubon:dep:8901', day(4), '', -2000, 'TWD', 'ATM 提款', ''],
   ], '支出為負、存入為正；太舊與兩欄都有金額的列不收；重疊的頁面不重複');
   assert.ok(r.tx.every(t => /^fubon-dep:[0-9a-f]{16}:1$/.test(t.key)));
@@ -1171,7 +1171,7 @@ test('國泰世華存款解析：臺幣活存帳戶、外幣活存（單一帳�
     ['cathay:dep:1234:USD', 'bank', 'USD', 100.5, '國泰外幣活存（USD） 末四碼 1234'], ['cathay:dep:1234:JPY', 'bank', 'JPY', 12000, '國泰外幣活存（JPY） 末四碼 1234'],
   ]);
   assert.deepEqual(r.tx.map(t => [t.acct, t.date, t.time, t.amount, t.currency, t.desc, t.party || '']), [
-    ['cathay:dep:8901', day(3), '10:05', -1000, 'TWD', '跨行轉帳', '轉給 ****0123'], ['cathay:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''],
+    ['cathay:dep:8901', day(3), '10:05', -1000, 'TWD', '跨行轉帳', '轉給 ****90123'], ['cathay:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''],
     ['cathay:dep:8901', day(2), '', 30000, 'TWD', '薪資', ''], ['cathay:dep:8901', day(4), '', -2000.5, 'TWD', 'ATM 提款', ''],
   ], '太舊與零元略過，支出為負、存入為正');
   assert.ok(r.tx.every(t => /^cathay-dep:[0-9a-f]{16}:[12]$/.test(t.key)));
@@ -1499,4 +1499,30 @@ test('Worker 自動登入：只有明確的「驗證碼錯誤」才重送，帳�
   assert.equal(await recognizeCaptcha(ai('驗證碼是 123456'), new Uint8Array([1]), LOGIN_SPECS.sinopac), null);
   const w = path.join(root, 'bank-agent', 'worker'), cfg = fs.readFileSync(path.join(w, 'wrangler.jsonc'), 'utf8');
   assert.doesNotMatch(/"ZXB_BANKS": "([^"]*)"/.exec(cfg)[1], /sinopac|taishin|fubon|ubot|cathay/);
+});
+test('存款說明留末五碼，識別碼仍以末四碼計算；舊的四碼明細換了識別碼也不會重複', async () => {
+  const { parseTaishin } = await lib('taishin.mjs'), { parseUbot } = await lib('ubot.mjs'), { buildFeed } = await lib('feed.mjs');
+  const f = taishinFixture(), long = JSON.parse(JSON.stringify(f).replaceAll('跨行轉帳', '跨行轉帳 0081234567890123')), t = parseTaishin(long).tx[0];
+  assert.equal(t.desc, '跨行轉帳 ****90123'); assert.ok(t.key.endsWith(':跨行轉帳 ****0123:1'), t.key);
+  const ub = JSON.parse(JSON.stringify(ubDeposits()).replaceAll('跨行轉帳', '跨行轉帳 0081234567890123')), u = parseUbot(ub, new Date()).tx.find(x => x.amount === -500);
+  assert.equal(u.desc, '跨行轉帳 ****90123'); assert.match(u.key, /^ubot-dep:[0-9a-f]{16}:1$/);
+  const row = (key, party) => ({ key, acct: 'x:dep:1', date: day(3), time: '10:05', amount: -500, currency: 'TWD', desc: '跨行轉帳', party });
+  const feed = (prev, tx) => buildFeed(prev, { source: 'x', name: 'x', result: { accounts: [], tx } });
+  const old = feed(null, [row('a', '轉給 …0123')]); assert.deepEqual(feed(old, [row('b', '轉給 0081234567890123')]).bank.tx.map(x => x.party), ['轉給 …90123']);
+  const star = feed(null, [row('a', '轉給 ****0123')]); assert.deepEqual(feed(star, [row('b', '轉給 ****90123')]).bank.tx.length, 1);
+  assert.equal(feed(star, [row('b', '轉給 ****90124')]).bank.tx.length, 2, '不同帳號是兩筆');
+});
+test('玉山備註的對方帳號由末四碼補成末五碼；尾碼不符或沒有完整帳號就維持原樣，識別碼不變', async () => {
+  const { parseEsun } = await lib('esun.mjs'), { buildFeed } = await lib('feed.mjs');
+  const one = (passbookRemark, oppositeAccount) => parseEsun({ hasCard: false, tw: [{ accountNo: '12345678901234', alias: '', currency: 'TWD', balance: 5000, details: [{ txDate: ymd(day(2)), txTime: '09:00:00', detailTitle: '跨行轉帳', amount: 1000, debitCredit: 'DR', passbookRemark, oppositeAccount }] }], fr: [] });
+  const party = (r, a) => one(r, a).tx[0].party;
+  assert.equal(party('****5095爸爸長照險', '0001234567895095'), '****95095爸爸長照險');
+  assert.equal(party('****5095爸爸長照險', '0001234567891111'), '****5095爸爸長照險');
+  for (const a of [undefined, '', '5095', '****5095']) assert.equal(party('****5095爸爸長照險', a), '****5095爸爸長照險');
+  assert.equal(party('中信銀行', '1234567890'), '中信銀行 ****67890', '備註沒有帳號就補上');
+  assert.equal(party('', '1234567890'), '****67890');
+  for (const a of [undefined, '12345678901234', '0000000000']) assert.equal(party('中信銀行', a), '中信銀行', '沒有對方帳號、自己的帳號或全 0');
+  assert.equal(one('****5095爸爸長照險', '0001234567895095').tx[0].key, one('****5095爸爸長照險').tx[0].key);
+  const feed = buildFeed(null, { source: 'esun', name: '玉山', result: one('****5095爸爸長照險', '0001234567895095') });
+  assert.equal(feed.bank.tx[0].party, '****95095爸爸長照險'); assert.ok(!JSON.stringify(feed).includes('0001234567895095'));
 });

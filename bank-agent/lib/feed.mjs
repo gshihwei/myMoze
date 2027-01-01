@@ -1,6 +1,6 @@
 // 帳小簿銀行同步 — turns a connector result into the hidden record the app reads (categories/__bank_<source>__).
 // Only what the app needs is kept: last four digits, dates, amounts, descriptions with long numbers masked. No raw bank payloads.
-import { maskDigits, sha256Hex, str, taipeiDate } from './util.mjs';
+import { maskDigits, sha256Hex, str, taipeiDate, TEXT_TAIL } from './util.mjs';
 
 export const KEEP_DAYS = 120;
 export const MAX_TX = 1500;
@@ -20,7 +20,7 @@ function cleanAccount(a) {
   return out;
 }
 export function cleanTx(source, t) {
-  const desc = maskDigits(t.desc).slice(0, 80) || '銀行交易', party = maskDigits(t.party).slice(0, 80);
+  const desc = maskDigits(t.desc, TEXT_TAIL).slice(0, 80) || '銀行交易', party = maskDigits(t.party, TEXT_TAIL).slice(0, 80);
   const out = { id: `${source}:${sha256Hex(str(t.key)).slice(0, 20)}`, acct: str(t.acct).slice(0, 60), date: str(t.date).slice(0, 10), amount: round(t.amount), currency: /^[A-Z]{3}$/.test(t.currency) ? t.currency : 'TWD', desc };
   if (t.time) out.time = str(t.time).slice(0, 5);
   if (party && party !== desc) out.party = party;
@@ -30,7 +30,9 @@ export function cleanTx(source, t) {
 }
 
 // What a row says, without its id: a bank may change the id of a transaction it already listed (settlement, sequence).
-const txSig = t => [t.acct, t.date, t.time || '', t.amount, t.currency, t.desc, t.party || ''].join('\0');
+// Rows synced before kept four digits of an account number, now five: compared by four.
+const sigText = s => str(s).replace(/(\*{4}|…)\d(\d{4})(?!\d)/g, '$1$2');
+const txSig = t => [t.acct, t.date, t.time || '', t.amount, t.currency, sigText(t.desc), sigText(t.party)].join('\0');
 
 // prev = the record now in the cloud (or null). result = { accounts, tx } on success; error/needUser on failure.
 export function buildFeed(prev, { source, name, result, error, needUser, full = false, now = new Date() }) {

@@ -7,7 +7,7 @@
 // flow follows lib/taishin.mjs. No npm packages beyond the shared browser helpers.
 import { createHash } from 'node:crypto';
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, dateChunks, hasText, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, isoDate, isRecord, NeedUserError, rec, str, taipeiNow, uniqueId, walkBack, TEXT_TAIL } from './util.mjs';
 
 export const ORIGIN = 'https://www.ubot.com.tw';
 export const LOGIN_URL = `${ORIGIN}/?pth=allaccount`;
@@ -40,9 +40,9 @@ const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== 
 
 // ---- text, numbers, dates, currencies ----
 // Bank text without HTML, ID numbers or long account/card numbers (only the last four digits stay).
-export const maskUbotText = v => str(v).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ')
+export const maskUbotText = (v, keep = 4) => str(v).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ')
   .replace(/(?<![A-Z0-9])[A-Z][12]\d{8}(?![0-9])/gi, '[身分證已遮罩]')
-  .replace(/\d[\d*-]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 6 ? `****${d.slice(-4)}` : m; })
+  .replace(/\d[\d*-]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 6 ? `****${d.slice(-keep)}` : m; })
   .replace(/\s+/g, ' ').trim();
 // Takes the user's ID number (the exact value and anything shaped like a Taiwan ID) out of every string kept as raw output.
 export function maskIdentity(value, ids = []) {
@@ -253,9 +253,9 @@ function parseDeposits(p, used, accounts, tx, cutoff) {
       const date = parseUbotDate(r.TraDate) ?? parseUbotDate(r.AccountDate); if (!date || date < cutoff) continue;
       const amount = round2((parseUbotAmount(r.Income) ?? 0) - (parseUbotAmount(r.Expenditure) ?? 0)); if (!amount) continue;
       const time = ubotTime(r.TraTime), balance = parseUbotAmount(r.Balance);
-      const desc = maskUbotText(r.Summary) || maskUbotText(r.TraSum) || maskUbotText(r.PS) || '聯邦存款交易';
-      const party = [...new Set([maskUbotText(r.TraSum), maskUbotText(r.PS)].filter(x => x && x !== desc))].join(' ');
-      push([k, 'TWD', date, time, amount.toFixed(2), str(balance), desc].join('|'), clean({ acct, date, time, amount, currency: 'TWD', desc, party: party || undefined }));
+      const descOf = keep => maskUbotText(r.Summary, keep) || maskUbotText(r.TraSum, keep) || maskUbotText(r.PS, keep) || '聯邦存款交易', desc = descOf(TEXT_TAIL);
+      const party = [...new Set([maskUbotText(r.TraSum, TEXT_TAIL), maskUbotText(r.PS, TEXT_TAIL)].filter(x => x && x !== desc))].join(' ');
+      push([k, 'TWD', date, time, amount.toFixed(2), str(balance), descOf(4)].join('|'), clean({ acct, date, time, amount, currency: 'TWD', desc, party: party || undefined }));
     }
   }
   for (const e of arr(p.fxTransactions).filter(isRecord)) {
@@ -264,8 +264,8 @@ function parseDeposits(p, used, accounts, tx, cutoff) {
       const cur = normalizeUbotCurrency(r.CurrencyEName) ?? normalizeUbotCurrency(r.CurrencyCName), acct = cur && fxIds.get(`${k}:${cur}`); if (!acct) continue;
       const date = parseUbotDate(r.TxnDate); if (!date || date < cutoff) continue;
       const amount = round2((parseUbotAmount(r.Income) ?? 0) - (parseUbotAmount(r.Expenditure) ?? 0)); if (!amount) continue;
-      const balance = parseUbotAmount(r.Balance), desc = maskUbotText(r.TraSum) || maskUbotText(r.Memo) || '聯邦外幣交易', memo = maskUbotText(r.Memo);
-      push([k, cur, date, amount.toFixed(2), str(balance), desc].join('|'), clean({ acct, date, time: '', amount, currency: cur, desc, party: memo && memo !== desc ? memo : undefined }));
+      const balance = parseUbotAmount(r.Balance), descOf = keep => maskUbotText(r.TraSum, keep) || maskUbotText(r.Memo, keep) || '聯邦外幣交易', desc = descOf(TEXT_TAIL), memo = maskUbotText(r.Memo, TEXT_TAIL);
+      push([k, cur, date, amount.toFixed(2), str(balance), descOf(4)].join('|'), clean({ acct, date, time: '', amount, currency: cur, desc, party: memo && memo !== desc ? memo : undefined }));
     }
   }
 }

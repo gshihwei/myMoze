@@ -65,7 +65,9 @@ export async function walkBack(chunks, read, { fatal = e => e?.needUser || !(e i
 }
 
 // Long digit runs in descriptions are account or card numbers: keep only the last four.
-export function maskDigits(s) { return str(s).replace(/\d[\d -]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 8 ? `…${d.slice(-4)}` : m; }).replace(/\s+/g, ' ').trim(); }
+// Digits of an account number kept in a deposit row's text. Row keys keep using four: they decide the ids already synced.
+export const TEXT_TAIL = 5;
+export function maskDigits(s, keep = 4) { return str(s).replace(/\d[\d -]{6,}\d/g, m => { const d = m.replace(/\D/g, ''); return d.length >= 8 ? `…${d.slice(-keep)}` : m; }).replace(/\s+/g, ' ').trim(); }
 
 // RSA PKCS#1 v1.5 encryption with BigInt, so odd exponents and bare moduli work without OpenSSL key parsing.
 export function rsaPkcs1Encrypt(modulus, exponent, message, rand = n => crypto.randomBytes(n)) {

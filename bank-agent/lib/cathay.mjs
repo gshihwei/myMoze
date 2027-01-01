@@ -12,7 +12,7 @@
 // See bank-agent/LICENSE-ALLSET.txt.
 import { createHash } from 'node:crypto';
 import { assertLoginPageAvailable, launchBankBrowser, openLoginPage, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, hasText, hhmm, isoDate, isRecord, NeedUserError, num, rec, str, taipeiNow, uniqueId } from './util.mjs';
+import { arr, BankError, hasText, hhmm, isoDate, isRecord, NeedUserError, num, rec, str, taipeiNow, uniqueId, TEXT_TAIL } from './util.mjs';
 
 export const ORIGIN = 'https://www.cathaybk.com.tw';
 export const LOGIN_URL = `${ORIGIN}/MyBank/`;
@@ -48,7 +48,7 @@ export function isCathayAuthenticatedUrl(value) {
   } catch { return false; }
 }
 // Account, card and ID numbers in bank text: only the last four digits stay.
-export const maskCathayText = v => str(v).replace(/\b[A-Z][12]\d{8}\b/gi, '**********').replace(/\d[\d*-]{6,}\d/g, m => { const d = digitsOnly(m); return d.length >= 6 ? `****${d.slice(-4)}` : m; }).replace(/\s+/g, ' ').trim();
+export const maskCathayText = (v, keep = 4) => str(v).replace(/\b[A-Z][12]\d{8}\b/gi, '**********').replace(/\d[\d*-]{6,}\d/g, m => { const d = digitsOnly(m); return d.length >= 6 ? `****${d.slice(-keep)}` : m; }).replace(/\s+/g, ' ').trim();
 // Takes the user's ID number (the exact value and anything shaped like a Taiwan ID) out of every string kept as raw output.
 export function maskIdentity(value, ids = []) {
   const exact = ids.filter(hasText).map(s => new RegExp(s.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'));
@@ -227,9 +227,9 @@ export function parseCathay(raw, now = new Date(), { full = false } = {}) {
       const source = d.txnDateTime ?? d.accountDate, date = isoDate(source); if (!date || date < cutoff) continue;
       const income = num(d.incomeAmt) ?? 0, expend = num(d.expendAmt) ?? 0;
       const amount = income > 0 ? round2(income) : expend > 0 ? round2(-expend) : 0; if (amount === 0) continue;
-      const time = d.txnDateTime ? hhmm(d.txnDateTime) : '', memo = maskCathayText(d.memo);
-      const desc = maskCathayText(d.description) || memo || '國泰世華交易';
-      const identity = [n, cur, date, time, amount.toFixed(2), desc].join('|'), o = (occ.get(identity) ?? 0) + 1; occ.set(identity, o);
+      const time = d.txnDateTime ? hhmm(d.txnDateTime) : '', memo = maskCathayText(d.memo, TEXT_TAIL);
+      const desc = maskCathayText(d.description, TEXT_TAIL) || memo || '國泰世華交易', keyDesc = maskCathayText(d.description) || maskCathayText(d.memo) || '國泰世華交易';
+      const identity = [n, cur, date, time, amount.toFixed(2), keyDesc].join('|'), o = (occ.get(identity) ?? 0) + 1; occ.set(identity, o);
       const t = { key: `cathay-dep:${sha16(identity)}:${o}`, acct, date, time, amount, currency: cur, desc };
       if (memo && memo !== desc) t.party = memo; tx.push(t);
     }

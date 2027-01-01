@@ -5,7 +5,7 @@
 // through `launch`, see bank-agent/worker), a fresh login each run (no stored cookies), output in 帳小簿's feed shape.
 // See bank-agent/LICENSE-ALLSET.txt.
 import { launchBankBrowser } from './browser.mjs';
-import { BankError, dateChunks, hasText, hhmm, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiDate, taipeiNow, uniqueId, walkBack } from './util.mjs';
+import { BankError, dateChunks, hasText, hhmm, isoDate, last4, maskDigits, NeedUserError, num, str, taipeiDate, taipeiNow, uniqueId, walkBack, TEXT_TAIL } from './util.mjs';
 
 const PORTAL_URL = 'https://ebank.esunbank.com.tw/esb/';
 const IESC_ORIGIN = 'https://iesc.esunbank.com';
@@ -178,6 +178,13 @@ function monthDay(year, md) { const m = str(md).trim().replace(/\./g, '/').match
 const REFUND = /退款|退貨|折抵|折讓|回饋|沖銷|貸方|繳款|自動轉帳扣繳|refund|credit|payment/i;
 const round2 = v => Math.round(v * 100) / 100;
 
+// passbookRemark comes with the other side's account already masked to four digits (****5095…); oppositeAccount holds the
+// whole number, so the mask gets TEXT_TAIL digits when both end the same. A remark without an account gets the masked one added.
+function remarkTail(remark, account, own) {
+  const n = str(account).replace(/\D/g, ''); if (n.length < 8 || /^0+$/.test(n) || n === str(own).replace(/\D/g, '')) return remark;
+  if (!/[*＊]{2,}\d{4}|\d{8}/.test(remark)) return `${remark} ****${n.slice(-TEXT_TAIL)}`.trim();
+  return remark.replace(/([*＊]{2,})(\d{4})(?!\d)/g, (m, stars, l4) => (n.endsWith(l4) ? stars + n.slice(-TEXT_TAIL) : m));
+}
 export function parseEsun(s, { full = false } = {}) {
   const used = new Set(), accounts = [], tx = [];
   // credit cards: realtime (pending) and the last year's history, posted rows replacing their pending twins
@@ -239,7 +246,7 @@ export function parseEsun(s, { full = false } = {}) {
       const time = str(d.txTime).slice(0, 5) || hhmm(d.date);
       const credit = str(d.debitCredit).toUpperCase() === 'CR', amt = round2(Math.abs(num(String(d.amount ?? '0').replace(/^-/, '')) ?? 0)) * (credit ? 1 : -1), desc = str(d.detailTitle).trim() || '玉山銀行交易';
       if (amt === 0) continue;
-      const remark = str(d.passbookRemark || d.additionalRemark || d.remark).trim();
+      const remark = remarkTail(str(d.passbookRemark || d.additionalRemark || d.remark).trim(), d.oppositeAccount, a.accountNo);
       // the key keeps the bank's raw txTime and passbookRemark, so ids already synced stay the same
       const key = ['esun-dep', date, str(d.txTime) || time, a.accountNo, a.currency, desc, amt, str(d.balance), str(d.passbookRemark ?? d.additionalRemark ?? d.remark)].join(':'), o = (occ.get(key) ?? 0) + 1; occ.set(key, o);
       tx.push({ key: `${key}:${o}`, acct: id, date, time, amount: amt, currency: d.currency || a.currency, desc, party: remark || undefined });

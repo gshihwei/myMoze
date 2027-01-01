@@ -10,7 +10,7 @@
 // sessions, no extra npm packages (hashes with node:crypto), output in 帳小簿's feed shape. See bank-agent/LICENSE-ALLSET.txt.
 import { createHash } from 'node:crypto';
 import { launchBankBrowser, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, dateChunks, hasText, isRecord, NeedUserError, rec, str, taipeiDate, uniqueId, walkBack } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, isRecord, NeedUserError, rec, str, taipeiDate, uniqueId, walkBack, TEXT_TAIL } from './util.mjs';
 
 export const ORIGIN = 'https://ebank.taipeifubon.com.tw';
 export const LOGIN_URL = `${ORIGIN}/B2C/cmfqu/cmfqu021/CMFQU021_Home.faces?menuId=CMF06&showLogin=true`;
@@ -132,7 +132,7 @@ const digitsOnly = v => str(v).replace(/\D/g, '');
 // Account numbers without the web bank's leading zeros (overview 14 digits, transaction menu 16 digits).
 export const normalizeFubonAccountNo = v => digitsOnly(v).replace(/^0+/, '');
 // Account, card and ID numbers in bank text: only the last four digits stay.
-export const maskFubonText = v => str(v).replace(/\b[A-Z][12]\d{8}\b/g, '**********').replace(/\d[\d*-]{6,}\d/g, m => { const d = digitsOnly(m); return d.length >= 6 ? `****${d.slice(-4)}` : m; });
+export const maskFubonText = (v, keep = 4) => str(v).replace(/\b[A-Z][12]\d{8}\b/g, '**********').replace(/\d[\d*-]{6,}\d/g, m => { const d = digitsOnly(m); return d.length >= 6 ? `****${d.slice(-keep)}` : m; });
 
 // ---- query periods (Taiwan dates, YYYY/MM/DD) ----
 const slash = d => d.toISOString().slice(0, 10).replace(/-/g, '/');
@@ -350,7 +350,7 @@ export function parseFubon(raw, now = new Date(), { full = false } = {}) {
         const o = (occ.get(identity) ?? 0) + 1; occ.set(identity, o);
         const key = `fubon-dep:${sha16(identity)}:${o}`; // the same row on overlapping pages is one transaction
         if (keys.has(key) || r.bookingDate < cutoff || r.amount === 0) continue; keys.add(key);
-        const memo = maskFubonText(r.memo), desc = maskFubonText(r.summary) || memo || '台北富邦交易';
+        const memo = maskFubonText(r.memo, TEXT_TAIL), desc = maskFubonText(r.summary, TEXT_TAIL) || memo || '台北富邦交易';
         const t = { key, acct, date: r.bookingDate, time: r.transactedAt ? r.transactedAt.slice(11, 16) : '', amount: r.amount, currency: cur, desc };
         if (memo && memo !== desc) t.party = memo; tx.push(t);
       }

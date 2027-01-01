@@ -2,7 +2,7 @@
 // isolated Edge window with username and password (no picture captcha), reads deposit accounts/transactions and
 // credit card summaries via the web bank's own API calls in the same window, then logs out and closes.
 import { assertLoginPageAvailable, launchBankBrowser, openLoginPage, waitForManualLogin } from './browser.mjs';
-import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, last4, maskDigits, NeedUserError, num, rec, str, taipeiDate, taipeiNow, uniqueId } from './util.mjs';
+import { arr, BankError, dateChunks, hasText, hhmm, isoDate, isRecord, last4, maskDigits, NeedUserError, num, rec, str, taipeiDate, taipeiNow, uniqueId, TEXT_TAIL } from './util.mjs';
 
 export const ORIGIN = 'https://internet-banking.dbs.com.tw';
 export const LOGIN_URL = `${ORIGIN}/digitw/`;
@@ -164,13 +164,13 @@ export function parseDbs(raw, { full = false } = {}) {
       if (rawAmt === undefined) continue;
       const ind = str(d.creditDebitIndicator ?? d.debitCredit ?? d.drCr ?? d.side).toUpperCase();
       const amount = ind === 'DBIT' || ind === 'DR' || ind === 'D' ? -Math.abs(rawAmt) : ind === 'CRDT' || ind === 'CR' || ind === 'C' ? Math.abs(rawAmt) : rawAmt;
-      const desc = maskDigits(str(d.transactionDescription || tv(d.description) || d.narrative || d.remarks || '星展交易')).slice(0, 80);
-      const party = maskDigits(str(d.customerEnrichedDescription || d.remarks || d.counterpartyName || '')).slice(0, 80);
+      const text = str(d.transactionDescription || tv(d.description) || d.narrative || d.remarks || '星展交易'), desc = maskDigits(text, TEXT_TAIL).slice(0, 80), keyDesc = maskDigits(text).slice(0, 80);
+      const party = maskDigits(str(d.customerEnrichedDescription || d.remarks || d.counterpartyName || ''), TEXT_TAIL).slice(0, 80);
       // the posted time only means something when the bank posted it on that same day
       const posted = dv(d.postedDate), time = hhmm(d.transactionTime ?? d.txnTime ?? d.time) || (posted && isoDate(posted) === date ? hhmm(posted) : '');
       const cur = (str(d.currencyCode || d.currency || batchCur) || batchCur).toUpperCase();
       const ref = str(d.transactionReferenceNumber || d.referenceNumber || d.transactionId);
-      const key = nextKey(ref ? `dbs-dep:${acctId}:${ref}:${date}:${Math.round(amount * 100)}` : `dbs-dep:${acctId}:${date}:${Math.round(amount * 100)}:${desc}`);
+      const key = nextKey(ref ? `dbs-dep:${acctId}:${ref}:${date}:${Math.round(amount * 100)}` : `dbs-dep:${acctId}:${date}:${Math.round(amount * 100)}:${keyDesc}`);
       tx.push({ key, acct: acctId, date, ...(time ? { time } : {}), amount: round2(amount), currency: cur, desc, ...(party && party !== desc ? { party } : {}) });
     }
   }
